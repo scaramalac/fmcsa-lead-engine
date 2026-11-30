@@ -7,6 +7,12 @@ const state = {
   loading: false,
 };
 
+const currentUrl = new URL(window.location.href);
+if (currentUrl.searchParams.has('access_token')) {
+  currentUrl.searchParams.delete('access_token');
+  window.history.replaceState({}, '', currentUrl.pathname + currentUrl.search + currentUrl.hash);
+}
+
 const $ = (id) => document.getElementById(id);
 const els = {
   statsGrid: $('statsGrid'), leadsBody: $('leadsBody'), resultsCount: $('resultsCount'), resultsNote: $('resultsNote'),

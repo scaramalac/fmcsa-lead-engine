@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +22,20 @@ STATIC = ROOT / "static"
 
 app = FastAPI(title="FMCSA Lead Engine MVP")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+
+@app.middleware("http")
+async def public_access_guard(request, call_next):
+    token = os.environ.get("PUBLIC_ACCESS_TOKEN")
+    if not token:
+        return await call_next(request)
+    valid_query_token = request.query_params.get("access_token") == token
+    if request.cookies.get("fmcsa_access") == token or valid_query_token:
+        response = await call_next(request)
+        if valid_query_token:
+            response.set_cookie("fmcsa_access", token, max_age=30 * 24 * 3600, httponly=True, samesite="lax")
+        return response
+    return PlainTextResponse("Missing or invalid access token", status_code=401)
 
 refresh_state: dict[str, Any] = {"running": False, "started_at": None, "finished_at": None, "returncode": None, "log_tail": ""}
 
