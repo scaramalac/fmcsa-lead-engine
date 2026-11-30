@@ -16,6 +16,11 @@
         <p class="subtitle">Daily FMCSA census + authority history. Universe: active authorized-for-hire carriers with 1–10 power units.</p>
       </div>
       <div class="top-actions">
+        <select id="exportScope" aria-label="CSV export scope">
+          <option value="filtered">Export: all filtered</option>
+          <option value="page">Export: current page</option>
+          <option value="selected">Export: selected leads</option>
+        </select>
         <button id="exportBtn" class="button secondary">Export CSV</button>
         <button id="refreshBtn" class="button primary">Refresh FMCSA data</button>
       </div>
@@ -165,7 +170,9 @@
           <span id="selectedCount">0 selected</span>
           <input id="bulkCampaign" value="default" aria-label="Campaign name" />
           <select id="bulkSequence" aria-label="Funnel"></select>
+          <select id="bulkTemplate" aria-label="Email template"></select>
           <button id="queueSelectedBtn" class="button primary">Queue selected</button>
+          <button id="sendSelectedBtn" class="button secondary">Send email now</button>
         </div>
 
         <div class="table-wrap">

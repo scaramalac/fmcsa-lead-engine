@@ -166,6 +166,10 @@ def query_leads(args: dict[str, Any], paginate: bool = True) -> tuple[list[dict[
         args.get("months"), args.get("fleet_min"), args.get("fleet_max"), args.get("state"),
         args.get("fit"), args.get("contact"), args.get("authority"), args.get("freight"), args.get("q"), args.get("country"), args.get("source"), args.get("pipeline"),
     )
+    dot_numbers = [str(x) for x in (args.get("dot_numbers") or []) if str(x).strip()][:500]
+    if dot_numbers:
+        where.append(f"leads.dot_number IN ({','.join('?' for _ in dot_numbers)})")
+        params.extend(dot_numbers)
     sql_where = " AND ".join(where)
     conn = db()
     try:
@@ -296,9 +300,17 @@ def export_csv(
     pipeline: str | None = Query("all"),
     q: str | None = None,
     sort: str = Query("newest"),
+    scope: str = Query("filtered"),
+    dots: str | None = None,
+    page: int = Query(1),
+    page_size: int = Query(50),
 ):
     args = locals().copy()
-    rows, total = query_leads(args, paginate=False)
+    if scope == "selected":
+        args["dot_numbers"] = [x.strip() for x in (dots or "").split(",") if x.strip()]
+        if not args["dot_numbers"]:
+            raise HTTPException(status_code=400, detail="No leads selected for export")
+    rows, total = query_leads(args, paginate=(scope == "page"))
     output = io.StringIO()
     fields = [
         "dot_number", "docket_number", "legal_name", "dba_name", "company_officer",
@@ -316,7 +328,7 @@ def export_csv(
             flat[key] = "; ".join(flat.get(key) or [])
         writer.writerow({k: flat.get(k, "") for k in fields})
     output.seek(0)
-    filename = f"fmcsa-leads-{date.today().isoformat()}.csv"
+    filename = f"fmcsa-leads-{scope}-{date.today().isoformat()}.csv"
     return StreamingResponse(iter([output.getvalue()]), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 

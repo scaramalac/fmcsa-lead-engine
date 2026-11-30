@@ -233,6 +233,115 @@ def record_event(conn: sqlite3.Connection, dot: str, event_type: str, channel: s
     )
 
 
+@router.post("/api/ses/send-now")
+def send_now(payload: dict[str, Any]):
+    if not FMCSA_DB_PATH.exists():
+        raise HTTPException(status_code=503, detail="FMCSA database not built")
+    dots = [str(x).strip() for x in (payload.get("dot_numbers") or []) if str(x).strip()]
+    template_id = payload.get("template_id")
+    dry_run = bool(payload.get("dry_run", False))
+    if not dots:
+        raise HTTPException(status_code=400, detail="dot_numbers is required")
+    if len(dots) > 500:
+        raise HTTPException(status_code=400, detail="Direct sends are limited to 500 leads")
+    if not template_id:
+        raise HTTPException(status_code=400, detail="template_id is required")
+    conn = connect()
+    result: dict[str, Any] = {"dry_run": dry_run, "sent": 0, "failed": 0, "skipped": 0, "items": []}
+    try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        settings = ses_settings(conn)
+        template = conn.execute("SELECT * FROM templates WHERE id=? AND active=1", (template_id,)).fetchone()
+        if not template or template["channel"] != "email":
+            raise HTTPException(status_code=404, detail="Active email template not found")
+        client = None
+        if not dry_run:
+            require_sender(settings)
+            client = ses_client(settings)
+        daily_limit = max(1, min(int(settings.get("daily_limit") or 20), 100))
+        already_sent = sent_today(conn)
+        remaining = max(0, daily_limit - already_sent)
+        result["daily_limit"] = daily_limit
+        result["already_sent_today"] = already_sent
+        placeholders = ",".join("?" for _ in dots)
+        leads = {
+            row["dot_number"]: row
+            for row in rows(
+                conn,
+                f"""
+                SELECT l.dot_number,l.legal_name,l.company_officer,l.email_address,l.phy_state,l.power_units,l.docket_number,
+                       ol.status outreach_status,ol.sequence_id
+                FROM fmcsa.leads l LEFT JOIN outreach_leads ol ON ol.dot_number=l.dot_number
+                WHERE l.dot_number IN ({placeholders})
+                """,
+                tuple(dots),
+            )
+        }
+        for dot in dots:
+            lead = leads.get(dot)
+            if not lead:
+                result["skipped"] += 1
+                result["items"].append({"dot_number": dot, "status": "skipped", "reason": "lead not found"})
+                continue
+            if lead.get("outreach_status") in {"do_not_contact", "not_interested"}:
+                result["skipped"] += 1
+                result["items"].append({"dot_number": dot, "status": "skipped", "reason": lead["outreach_status"]})
+                continue
+            email = (lead.get("email_address") or "").strip()
+            if not email or "@" not in email:
+                result["skipped"] += 1
+                result["items"].append({"dot_number": dot, "status": "skipped", "reason": "missing email"})
+                continue
+            extra = {"sender_name": settings.get("sender_name"), "sender_postal_address": settings.get("postal_address")}
+            subject = render_text(template["subject"], lead, extra)
+            body = render_text(template["body"], lead, extra)
+            item = {"dot_number": dot, "recipient": email, "subject": subject}
+            if dry_run:
+                item["status"] = "would_send"
+                result["items"].append(item)
+                continue
+            if result["sent"] >= remaining:
+                item["status"] = "skipped"
+                item["reason"] = "daily limit reached"
+                result["skipped"] += 1
+                result["items"].append(item)
+                continue
+            try:
+                message_id = send_email(client, settings, email, subject, body)
+                ts = now_iso()
+                existing = conn.execute("SELECT dot_number FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
+                if existing:
+                    conn.execute("UPDATE outreach_leads SET status='contacted',last_contacted_at=?,updated_at=? WHERE dot_number=?", (ts, ts, dot))
+                else:
+                    conn.execute(
+                        "INSERT INTO outreach_leads(dot_number,status,assigned_campaign,notes,last_contacted_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+                        (dot, "contacted", "direct-send", "", ts, ts, ts),
+                    )
+                conn.execute(
+                    "INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,provider_message_id,status,error,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (dot, template_id, lead.get("sequence_id"), 0, email, subject, body, message_id, "sent", "", ts),
+                )
+                record_event(conn, dot, "direct_email_sent", "email", template_id, lead.get("sequence_id"), f"SES message {message_id}")
+                result["sent"] += 1
+                item["status"] = "sent"
+                item["message_id"] = message_id
+            except Exception as exc:
+                error = clean_aws_error(exc)
+                conn.execute(
+                    "INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,provider_message_id,status,error,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (dot, template_id, lead.get("sequence_id"), 0, email, subject, body, "", "failed", error, now_iso()),
+                )
+                record_event(conn, dot, "direct_email_failed", "email", template_id, lead.get("sequence_id"), error)
+                result["failed"] += 1
+                item["status"] = "failed"
+                item["error"] = error
+            result["items"].append(item)
+        conn.commit()
+        return result
+    finally:
+        conn.close()
+
+
 @router.post("/api/ses/run")
 def run_due_sending(payload: dict[str, Any]):
     if not FMCSA_DB_PATH.exists():

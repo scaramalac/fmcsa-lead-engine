@@ -22,12 +22,12 @@ const els = {
   pageInfo: $('pageInfo'), prevPage: $('prevPage'), nextPage: $('nextPage'), searchInput: $('searchInput'),
   stateFilter: $('stateFilter'), countryFilter: $('countryFilter'), fitFilter: $('fitFilter'), contactFilter: $('contactFilter'), authorityFilter: $('authorityFilter'), sourceFilter: $('sourceFilter'), pipelineFilter: $('pipelineFilter'),
   freightFilter: $('freightFilter'), sortFilter: $('sortFilter'), fleetMin: $('fleetMin'), fleetMax: $('fleetMax'), pageSize: $('pageSize'),
-  exportBtn: $('exportBtn'), refreshBtn: $('refreshBtn'), resetBtn: $('resetBtn'), toast: $('toast'),
+  exportBtn: $('exportBtn'), exportScope: $('exportScope'), refreshBtn: $('refreshBtn'), resetBtn: $('resetBtn'), toast: $('toast'),
   drawerBackdrop: $('drawerBackdrop'), drawerClose: $('drawerClose'), detailContent: $('detailContent'),
   outreachBody: $('outreachBody'), queueStatus: $('queueStatus'), queueSearch: $('queueSearch'), exportQueueBtn: $('exportQueueBtn'), queueCount: $('queueCount'),
   templateList: $('templateList'), templateId: $('templateId'), templateChannel: $('templateChannel'), templateName: $('templateName'), templateSubject: $('templateSubject'), templateBody: $('templateBody'), saveTemplateBtn: $('saveTemplateBtn'), newTemplateBtn: $('newTemplateBtn'),
   sequenceList: $('sequenceList'), sequenceId: $('sequenceId'), sequenceName: $('sequenceName'), sequenceDescription: $('sequenceDescription'), sequenceSteps: $('sequenceSteps'), saveSequenceBtn: $('saveSequenceBtn'), newSequenceBtn: $('newSequenceBtn'),
-  bulkBar: $('bulkBar'), selectedCount: $('selectedCount'), bulkCampaign: $('bulkCampaign'), bulkSequence: $('bulkSequence'), queueSelectedBtn: $('queueSelectedBtn'), selectPage: $('selectPage'),
+  bulkBar: $('bulkBar'), selectedCount: $('selectedCount'), bulkCampaign: $('bulkCampaign'), bulkSequence: $('bulkSequence'), bulkTemplate: $('bulkTemplate'), queueSelectedBtn: $('queueSelectedBtn'), sendSelectedBtn: $('sendSelectedBtn'), selectPage: $('selectPage'),
   sesStatusCards: $('sesStatusCards'), sesRegion: $('sesRegion'), sesDailyLimit: $('sesDailyLimit'), sesSenderName: $('sesSenderName'), sesSenderEmail: $('sesSenderEmail'), sesReplyTo: $('sesReplyTo'), sesTestRecipient: $('sesTestRecipient'), sesPostalAddress: $('sesPostalAddress'),
   saveSesBtn: $('saveSesBtn'), sendSesTestBtn: $('sendSesTestBtn'), checkSesBtn: $('checkSesBtn'), dryRunSesBtn: $('dryRunSesBtn'), runSesBtn: $('runSesBtn'), pollSesBtn: $('pollSesBtn'), sesRunLimit: $('sesRunLimit'), sesRunOutput: $('sesRunOutput'), sesMessages: $('sesMessages'),
 };
@@ -287,6 +287,7 @@ async function openDetail(dot) {
         <label class="filter-label">Template</label>
         <select id="previewTemplate">${(crmMeta.templates || []).filter(t => t.active).map(t => `<option value="${t.id}">${esc(t.channel)} · ${esc(t.name)}</option>`).join('')}</select>
         <div id="templatePreview" class="template-preview">Choose a template to preview it with this lead.</div>
+        <div class="form-actions"><button id="sendNowBtn" class="button primary">Send email now</button></div>
       </div>
 
       <div class="detail-section"><h3>Outreach history</h3><div id="outreachEvents" class="status-note">Loading…</div></div>
@@ -328,8 +329,20 @@ function wireEvents() {
   els.prevPage.addEventListener('click', () => { if (state.page > 1) { state.page--; loadLeads(); } });
   els.nextPage.addEventListener('click', () => { if (state.page < state.pages) { state.page++; loadLeads(); } });
   els.exportBtn.addEventListener('click', () => {
+    const scope = els.exportScope.value || 'filtered';
+    if (scope === 'selected' && !state.selectedDots.size) {
+      showToast('Select at least one lead first');
+      return;
+    }
     const p = params();
-    p.delete('page'); p.delete('page_size');
+    p.set('scope', scope);
+    if (scope === 'page') {
+      p.set('page', state.page);
+      p.set('page_size', els.pageSize.value || state.pageSize);
+    } else {
+      p.delete('page'); p.delete('page_size');
+    }
+    if (scope === 'selected') p.set('dots', Array.from(state.selectedDots).join(','));
     window.location.href = '/api/export.csv?' + p.toString();
   });
   els.resetBtn.addEventListener('click', () => {
@@ -351,6 +364,7 @@ function wireEvents() {
     updateBulkBar();
   });
   els.queueSelectedBtn.addEventListener('click', queueSelectedLeads);
+  els.sendSelectedBtn.addEventListener('click', sendSelectedNow);
   els.drawerClose.addEventListener('click', closeDrawer);
   els.drawerBackdrop.addEventListener('click', closeDrawer);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
@@ -418,6 +432,10 @@ function updateQueueCount() {
   const activeSequences = (crmMeta.sequences || []).filter(s => s.active);
   els.bulkSequence.innerHTML = '<option value="">No funnel</option>' + activeSequences.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
   els.bulkSequence.value = current || activeSequences[0]?.id || '';
+  const currentTemplate = els.bulkTemplate.value;
+  const emailTemplates = (crmMeta.templates || []).filter(t => t.active && t.channel === 'email');
+  els.bulkTemplate.innerHTML = emailTemplates.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
+  els.bulkTemplate.value = currentTemplate || emailTemplates[0]?.id || '';
 }
 
 function updateBulkBar() {
@@ -427,6 +445,32 @@ function updateBulkBar() {
   if (els.selectPage) {
     const boxes = Array.from(document.querySelectorAll('.lead-select'));
     els.selectPage.checked = boxes.length > 0 && boxes.every(box => box.checked);
+  }
+}
+
+async function sendSelectedNow() {
+  const dots = Array.from(state.selectedDots);
+  if (!dots.length) return;
+  if (!els.bulkTemplate.value) {
+    showToast('Choose an email template first');
+    return;
+  }
+  if (!window.confirm(`Send the selected email template now to ${dots.length} selected lead(s) through AWS SES?`)) return;
+  els.sendSelectedBtn.disabled = true;
+  try {
+    const result = await postJson('/api/ses/send-now', {
+      dot_numbers: dots,
+      template_id: Number(els.bulkTemplate.value),
+      dry_run: false,
+    });
+    showToast(`${result.sent} sent, ${result.failed} failed, ${result.skipped} skipped`);
+    state.selectedDots.clear();
+    await Promise.all([ensureCrmMeta(true), loadLeads(), loadOutreachQueue()]);
+  } catch (e) {
+    showToast(e.message);
+  } finally {
+    els.sendSelectedBtn.disabled = false;
+    updateBulkBar();
   }
 }
 
@@ -505,6 +549,21 @@ function wireDetailCrm(lead) {
   $('saveOutreachBtn')?.addEventListener('click', () => save());
   $('queueLeadBtn')?.addEventListener('click', () => save({status: 'queued', event_type: 'queued'}, 'Lead queued'));
   $('logContactBtn')?.addEventListener('click', () => save({status: 'contacted', last_contacted_at: new Date().toISOString(), event_type: 'contact_logged', channel: 'email'}, 'Contact logged'));
+  $('sendNowBtn')?.addEventListener('click', async () => {
+    const templateId = $('previewTemplate')?.value;
+    if (!templateId) return showToast('Choose a template first');
+    if (!window.confirm('Send this email now through AWS SES?')) return;
+    $('sendNowBtn').disabled = true;
+    try {
+      const result = await postJson('/api/ses/send-now', {dot_numbers: [dot], template_id: Number(templateId), dry_run: false});
+      const item = (result.items || [])[0] || {};
+      showToast(item.status === 'sent' ? 'Email sent' : (item.reason || item.error || item.status || 'Not sent'));
+      await Promise.all([ensureCrmMeta(true), loadOutreachEvents(dot)]);
+      loadOutreachQueue();
+      loadLeads();
+    } catch (e) { showToast(e.message); }
+    finally { $('sendNowBtn').disabled = false; }
+  });
   $('removeOutreachBtn')?.addEventListener('click', async () => {
     if (!window.confirm('Remove this lead from outreach? Notes and status will be deleted.')) return;
     try {
