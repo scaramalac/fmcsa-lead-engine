@@ -28,7 +28,7 @@ const els = {
   templateList: $('templateList'), templateId: $('templateId'), templateChannel: $('templateChannel'), templateName: $('templateName'), templateSubject: $('templateSubject'), templateBody: $('templateBody'), saveTemplateBtn: $('saveTemplateBtn'), newTemplateBtn: $('newTemplateBtn'),
   sequenceList: $('sequenceList'), sequenceId: $('sequenceId'), sequenceName: $('sequenceName'), sequenceDescription: $('sequenceDescription'), sequenceSteps: $('sequenceSteps'), saveSequenceBtn: $('saveSequenceBtn'), newSequenceBtn: $('newSequenceBtn'),
   bulkBar: $('bulkBar'), selectedCount: $('selectedCount'), bulkCampaign: $('bulkCampaign'), bulkSequence: $('bulkSequence'), bulkTemplate: $('bulkTemplate'), queueSelectedBtn: $('queueSelectedBtn'), sendSelectedBtn: $('sendSelectedBtn'), selectPage: $('selectPage'),
-  sesStatusCards: $('sesStatusCards'), sesRegion: $('sesRegion'), sesDailyLimit: $('sesDailyLimit'), sesSenderName: $('sesSenderName'), sesSenderEmail: $('sesSenderEmail'), sesReplyTo: $('sesReplyTo'), sesTestRecipient: $('sesTestRecipient'), sesPostalAddress: $('sesPostalAddress'),
+  sesStatusCards: $('sesStatusCards'), sesProvider: $('sesProvider'), sesRegion: $('sesRegion'), sesDailyLimit: $('sesDailyLimit'), sesSenderName: $('sesSenderName'), sesSenderEmail: $('sesSenderEmail'), sesSmtpUsername: $('sesSmtpUsername'), sesReplyTo: $('sesReplyTo'), sesTestRecipient: $('sesTestRecipient'), sesPostalAddress: $('sesPostalAddress'),
   saveSesBtn: $('saveSesBtn'), sendSesTestBtn: $('sendSesTestBtn'), checkSesBtn: $('checkSesBtn'), dryRunSesBtn: $('dryRunSesBtn'), runSesBtn: $('runSesBtn'), pollSesBtn: $('pollSesBtn'), sesRunLimit: $('sesRunLimit'), sesRunOutput: $('sesRunOutput'), sesMessages: $('sesMessages'),
 };
 
@@ -455,7 +455,7 @@ async function sendSelectedNow() {
     showToast('Choose an email template first');
     return;
   }
-  if (!window.confirm(`Send the selected email template now to ${dots.length} selected lead(s) through AWS SES?`)) return;
+  if (!window.confirm(`Send the selected email template now to ${dots.length} selected lead(s)?`)) return;
   els.sendSelectedBtn.disabled = true;
   try {
     const result = await postJson('/api/ses/send-now', {
@@ -552,7 +552,7 @@ function wireDetailCrm(lead) {
   $('sendNowBtn')?.addEventListener('click', async () => {
     const templateId = $('previewTemplate')?.value;
     if (!templateId) return showToast('Choose a template first');
-    if (!window.confirm('Send this email now through AWS SES?')) return;
+    if (!window.confirm('Send this email now through the selected provider?')) return;
     $('sendNowBtn').disabled = true;
     try {
       const result = await postJson('/api/ses/send-now', {dot_numbers: [dot], template_id: Number(templateId), dry_run: false});
@@ -695,10 +695,12 @@ let sesSettingsLoaded = false;
 
 function fillSesSettings(settings) {
   if (sesSettingsLoaded) return;
+  els.sesProvider.value = settings.provider || 'ses';
   els.sesRegion.value = settings.region || 'us-east-1';
   els.sesDailyLimit.value = settings.daily_limit || '20';
   els.sesSenderName.value = settings.sender_name || 'Stan';
   els.sesSenderEmail.value = settings.sender_email || '';
+  els.sesSmtpUsername.value = settings.smtp_username || '';
   els.sesReplyTo.value = settings.reply_to || '';
   els.sesTestRecipient.value = settings.test_recipient || '';
   els.sesPostalAddress.value = settings.postal_address || '';
@@ -708,7 +710,8 @@ function fillSesSettings(settings) {
 function renderSesStatus(data) {
   const s = data.settings || {};
   const cards = [
-    ['AWS credentials', s.aws_credentials_configured ? 'Configured' : 'Missing'],
+    ['Provider', data.provider === 'google_workspace' ? 'Google Workspace SMTP' : 'AWS SES'],
+    [data.provider === 'google_workspace' ? 'Google app password' : 'AWS credentials', (data.provider === 'google_workspace' ? s.google_credentials_configured : s.aws_credentials_configured) ? 'Configured' : 'Missing'],
     ['Ready to send', data.ready ? 'Yes' : 'Not yet'],
     ['Production access', data.checked ? (data.production_access ? 'Enabled' : 'Sandbox / missing') : 'Not checked'],
     ['Sender identity', data.checked ? (data.sender_identity_status || 'missing') : 'Not checked'],
@@ -733,10 +736,12 @@ async function loadSesStatus(check=false) {
 
 function sesPayload() {
   return {
+    provider: els.sesProvider.value || 'ses',
     region: els.sesRegion.value.trim() || 'us-east-1',
     daily_limit: els.sesDailyLimit.value || '20',
     sender_name: els.sesSenderName.value.trim(),
     sender_email: els.sesSenderEmail.value.trim(),
+    smtp_username: els.sesSmtpUsername.value.trim(),
     reply_to: els.sesReplyTo.value.trim(),
     test_recipient: els.sesTestRecipient.value.trim(),
     postal_address: els.sesPostalAddress.value.trim(),
@@ -762,7 +767,7 @@ async function sendSesTest() {
 }
 
 async function runSesBatch(dryRun) {
-  if (!dryRun && !window.confirm('Send real emails through AWS SES to due funnel leads?')) return;
+  if (!dryRun && !window.confirm('Send real emails through the selected provider to due funnel leads?')) return;
   const btn = dryRun ? els.dryRunSesBtn : els.runSesBtn;
   btn.disabled = true;
   els.sesRunOutput.textContent = dryRun ? 'Previewing due sends…' : 'Sending due emails…';

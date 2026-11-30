@@ -10,8 +10,12 @@ import html
 import json
 import os
 import secrets
+import smtplib
 import sqlite3
+import time
 from datetime import date, datetime, timedelta
+from email.message import EmailMessage
+from email.utils import formataddr
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -40,6 +44,8 @@ SETTING_KEYS = {
     "webhook_token",
     "configuration_set",
     "sqs_queue_url",
+    "provider",
+    "smtp_username",
 }
 
 DEFAULT_SETTINGS = {
@@ -53,6 +59,8 @@ DEFAULT_SETTINGS = {
     "webhook_token": "",
     "configuration_set": "fmcsa-lead-engine",
     "sqs_queue_url": "",
+    "provider": "ses",
+    "smtp_username": "",
 }
 
 
@@ -67,6 +75,7 @@ def ses_settings(conn: sqlite3.Connection | None = None) -> dict[str, str]:
     try:
         data = {key: get_setting(conn, key) for key in sorted(SETTING_KEYS)}
         data["aws_credentials_configured"] = bool(os.environ.get("AWS_ACCESS_KEY_ID") and os.environ.get("AWS_SECRET_ACCESS_KEY"))
+        data["google_credentials_configured"] = bool(os.environ.get("GOOGLE_WORKSPACE_APP_PASSWORD"))
         return data
     finally:
         if own:
@@ -114,11 +123,45 @@ def require_sender(settings: dict[str, str]) -> None:
         raise HTTPException(status_code=400, detail="Postal address must be configured before live sending")
 
 
+def email_provider(settings: dict[str, str]) -> str:
+    return (settings.get("provider") or "ses").strip().lower()
+
+
+def mail_client(settings: dict[str, str]):
+    provider = email_provider(settings)
+    if provider in {"gmail", "google", "google_workspace", "workspace"}:
+        if not os.environ.get("GOOGLE_WORKSPACE_APP_PASSWORD"):
+            raise HTTPException(status_code=400, detail="GOOGLE_WORKSPACE_APP_PASSWORD is not configured in the app environment")
+        return None
+    return ses_client(settings)
+
+
 def send_email(client, settings: dict[str, str], recipient: str, subject: str, body: str) -> str:
     require_sender(settings)
     sender_name = settings.get("sender_name") or "Stan"
-    sender = f"{sender_name} <{settings['sender_email']}>"
     html_body = "<html><body>" + html.escape(body).replace("\n", "<br>") + "</body></html>"
+    provider = email_provider(settings)
+    if provider in {"gmail", "google", "google_workspace", "workspace"}:
+        username = (settings.get("smtp_username") or settings["sender_email"]).strip()
+        password = os.environ.get("GOOGLE_WORKSPACE_APP_PASSWORD", "").replace(" ", "")
+        if not password:
+            raise HTTPException(status_code=400, detail="GOOGLE_WORKSPACE_APP_PASSWORD is not configured in the app environment")
+        msg = EmailMessage()
+        msg["From"] = formataddr((sender_name, settings["sender_email"]))
+        msg["To"] = recipient
+        msg["Subject"] = subject
+        if settings.get("reply_to"):
+            msg["Reply-To"] = settings["reply_to"]
+        msg.set_content(body)
+        msg.add_alternative(html_body, subtype="html")
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20) as smtp:
+            smtp.login(username, password)
+            refused = smtp.send_message(msg)
+        if refused:
+            raise RuntimeError(f"SMTP recipients refused: {', '.join(refused)}")
+        return f"google-smtp-{int(time.time() * 1000)}"
+
+    sender = f"{sender_name} <{settings['sender_email']}>"
     args = {
         "FromEmailAddress": sender,
         "Destination": {"ToAddresses": [recipient]},
@@ -158,12 +201,18 @@ def generate_webhook_token():
 @router.get("/api/ses/status")
 def ses_status(check: int = 0):
     settings = ses_settings()
+    provider = email_provider(settings)
+    provider_ready = settings.get("google_credentials_configured") if provider in {"gmail", "google", "google_workspace", "workspace"} else settings.get("aws_credentials_configured")
     result = {
         "settings": settings,
-        "ready": bool(settings.get("aws_credentials_configured") and settings.get("sender_email") and "[Add your postal address]" not in settings.get("postal_address", "")),
+        "provider": provider,
+        "ready": bool(provider_ready and settings.get("sender_email") and "[Add your postal address]" not in settings.get("postal_address", "")),
         "checked": False,
     }
     if not check:
+        return result
+    if provider in {"gmail", "google", "google_workspace", "workspace"}:
+        result.update({"checked": True, "sender_identity_status": "SMTP account", "production_access": True, "note": "Google Workspace SMTP does not use SES identity or production access checks"})
         return result
     try:
         client = ses_client(settings)
@@ -197,8 +246,8 @@ def send_test_email(payload: dict[str, Any]):
     recipient = (payload.get("recipient") or settings.get("test_recipient") or "").strip()
     if not recipient:
         raise HTTPException(status_code=400, detail="Test recipient is required")
-    client = ses_client(settings)
-    subject = "FMCSA Lead Engine SES test"
+    client = mail_client(settings)
+    subject = "FMCSA Lead Engine test"
     body = (
         "This is a test email from the FMCSA Lead Engine.\n\n"
         f"Sender: {settings.get('sender_name')}\n"
@@ -257,7 +306,7 @@ def send_now(payload: dict[str, Any]):
         client = None
         if not dry_run:
             require_sender(settings)
-            client = ses_client(settings)
+            client = mail_client(settings)
         daily_limit = max(1, min(int(settings.get("daily_limit") or 20), 100))
         already_sent = sent_today(conn)
         remaining = max(0, daily_limit - already_sent)
@@ -379,7 +428,7 @@ def run_due_sending(payload: dict[str, Any]):
             """,
             (limit * 4,),
         )
-        client = None if dry_run else ses_client(settings)
+        client = None if dry_run else mail_client(settings)
         today = date.today()
         for lead in leads:
             if result["sent"] >= limit:
