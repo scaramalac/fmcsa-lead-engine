@@ -104,12 +104,39 @@ def init_outreach_db() -> None:
                 template_id INTEGER,
                 instructions TEXT NOT NULL DEFAULT ''
             );
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS sent_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                dot_number TEXT NOT NULL,
+                template_id INTEGER,
+                sequence_id INTEGER,
+                step_order INTEGER,
+                recipient TEXT NOT NULL,
+                subject TEXT NOT NULL DEFAULT '',
+                body TEXT NOT NULL DEFAULT '',
+                provider_message_id TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL,
+                error TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS ses_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_type TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
             CREATE INDEX IF NOT EXISTS idx_outreach_status ON outreach_leads(status);
             CREATE INDEX IF NOT EXISTS idx_outreach_followup ON outreach_leads(next_follow_up);
             CREATE INDEX IF NOT EXISTS idx_events_dot ON outreach_events(dot_number, created_at);
+            CREATE INDEX IF NOT EXISTS idx_sent_messages_created ON sent_messages(created_at);
             """
         )
         seed_defaults(conn)
+        update_offer_templates(conn)
         conn.commit()
     finally:
         conn.close()
@@ -123,32 +150,32 @@ def seed_defaults(conn: sqlite3.Connection) -> None:
         (
             "email",
             "New authority — capacity question",
-            "Are you already covered for dispatch support?",
-            "Hi {{officer_first_name}},\n\nI saw {{company_name}} recently received operating authority in {{state}}.\n\nAre you already covered for dispatch and back-office support, or are you handling that yourself right now?\n\nIf useful, I can send a short breakdown of how we help new small carriers get loads, paperwork, and setup organized.\n\nBest,\n{{sender_name}}\n{{sender_postal_address}}\n\nIf this is not relevant, reply \"no thanks\" and I will remove you.",
+            "Flatbed/step-deck dispatch — 15% of gross",
+            "Hi {{officer_first_name}},\n\nI saw {{company_name}} recently received operating authority in {{state}}.\n\nQuick question: are you already running flatbed or step-deck freight, or are you still getting set up?\n\nTruck Provider works only with flatbed and step-deck carriers. We provide dispatch and back-office support for 15% of gross. Trailer rental is available, and we generally target roughly $12k–$15k weekly gross with rates averaging around $4/mile depending on lanes and market conditions.\n\nWorth a quick conversation?\n\nBest,\n{{sender_name}}\n{{sender_postal_address}}\n\nIf this is not relevant, reply \"no thanks\" and I will remove you.",
         ),
         (
             "email",
             "Same-thread bump",
             "Re: {{previous_subject}}",
-            "Hi {{officer_first_name}},\n\nJust bringing this back up. Are you handling dispatch/back-office internally, or is that still open?\n\nA simple yes or no is fine.\n\nBest,\n{{sender_name}}\n{{sender_postal_address}}\n\nIf this is not relevant, reply \"no thanks\" and I will remove you.",
+            "Hi {{officer_first_name}},\n\nJust bringing this back up. If you are running flatbed or step-deck, Truck Provider can handle dispatch and back-office support for 15% of gross, with trailer rental available.\n\nWe generally target about $12k–$15k weekly gross and around $4/mile depending on the market. Are you already covered, or open to seeing the details?\n\nA simple yes or no is fine.\n\nBest,\n{{sender_name}}\n{{sender_postal_address}}\n\nIf this is not relevant, reply \"no thanks\" and I will remove you.",
         ),
         (
             "email",
             "Close the loop",
             "Should I close this out?",
-            "Hi {{officer_first_name}},\n\nI do not want to keep cluttering your inbox. Should I close this out for now, or would it help to see the quick overview for {{company_name}}?\n\nBest,\n{{sender_name}}\n{{sender_postal_address}}\n\nIf this is not relevant, reply \"no thanks\" and I will remove you.",
+            "Hi {{officer_first_name}},\n\nI do not want to keep cluttering your inbox. Should I close this out for now?\n\nIf flatbed or step-deck dispatch is relevant for {{company_name}}, I can send the details on the 15%-of-gross program, trailer rental, target weekly gross, and back-office support.\n\nBest,\n{{sender_name}}\n{{sender_postal_address}}\n\nIf this is not relevant, reply \"no thanks\" and I will remove you.",
         ),
         (
             "sms",
             "Positive reply — scheduling",
             "",
-            "Hi {{officer_first_name}}, thanks for your reply. This is {{sender_name}}. Would you prefer a quick call today/tomorrow, or should I send the short overview here first?",
+            "Hi {{officer_first_name}}, thanks for your reply. This is {{sender_name}} from Truck Provider. The flatbed/step-deck dispatch program is 15% of gross, with back-office support and trailer rental available. Would you prefer a quick call today/tomorrow, or should I send the details here first?",
         ),
         (
             "call",
             "Manual call opener",
             "",
-            "Hi {{officer_first_name}}, this is {{sender_name}}. I emailed because {{company_name}} recently received authority. Quick question: are you already covered for dispatch and back-office support, or are you handling that yourself?",
+            "Hi {{officer_first_name}}, this is {{sender_name}} from Truck Provider. I emailed because {{company_name}} recently received authority. We only work with flatbed and step-deck carriers: dispatch and back-office support are 15% of gross, trailer rental is available, and we generally target $12k–$15k weekly gross at around $4/mile depending on lanes and market. Is that potentially relevant for you?",
         ),
     ]
     ids = {}
@@ -160,7 +187,7 @@ def seed_defaults(conn: sqlite3.Connection) -> None:
         ids[name] = cur.lastrowid
     cur = conn.execute(
         "INSERT INTO sequences(name,description,active,created_at,updated_at) VALUES(?,?,1,?,?)",
-        ("New authority email-first funnel", "Cold email sequence; SMS only after a positive reply or explicit opt-in.", ts, ts),
+        ("New authority email-first funnel", "Truck Provider flatbed/step-deck offer. Cold email first; SMS only after a positive reply or explicit opt-in.", ts, ts),
     )
     seq_id = cur.lastrowid
     steps = [
@@ -173,6 +200,45 @@ def seed_defaults(conn: sqlite3.Connection) -> None:
     conn.executemany(
         "INSERT INTO sequence_steps(sequence_id,step_order,delay_days,channel,template_id,instructions) VALUES(?,?,?,?,?,?)",
         [(seq_id, *step) for step in steps],
+    )
+
+
+def update_offer_templates(conn: sqlite3.Connection) -> None:
+    marker = conn.execute("SELECT value FROM settings WHERE key='offer_templates_v1'").fetchone()
+    if marker:
+        return
+    offer_updates = {
+        "New authority — capacity question": (
+            "Flatbed/step-deck dispatch — 15% of gross",
+            "Hi {{officer_first_name}},\n\nI saw {{company_name}} recently received operating authority in {{state}}.\n\nQuick question: are you already running flatbed or step-deck freight, or are you still getting set up?\n\nTruck Provider works only with flatbed and step-deck carriers. We provide dispatch and back-office support for 15% of gross. Trailer rental is available, and we generally target roughly $12k–$15k weekly gross with rates averaging around $4/mile depending on lanes and market conditions.\n\nWorth a quick conversation?\n\nBest,\n{{sender_name}}\n{{sender_postal_address}}\n\nIf this is not relevant, reply \"no thanks\" and I will remove you.",
+        ),
+        "Same-thread bump": (
+            "Re: {{previous_subject}}",
+            "Hi {{officer_first_name}},\n\nJust bringing this back up. If you are running flatbed or step-deck, Truck Provider can handle dispatch and back-office support for 15% of gross, with trailer rental available.\n\nWe generally target about $12k–$15k weekly gross and around $4/mile depending on the market. Are you already covered, or open to seeing the details?\n\nA simple yes or no is fine.\n\nBest,\n{{sender_name}}\n{{sender_postal_address}}\n\nIf this is not relevant, reply \"no thanks\" and I will remove you.",
+        ),
+        "Close the loop": (
+            "Should I close this out?",
+            "Hi {{officer_first_name}},\n\nI do not want to keep cluttering your inbox. Should I close this out for now?\n\nIf flatbed or step-deck dispatch is relevant for {{company_name}}, I can send the details on the 15%-of-gross program, trailer rental, target weekly gross, and back-office support.\n\nBest,\n{{sender_name}}\n{{sender_postal_address}}\n\nIf this is not relevant, reply \"no thanks\" and I will remove you.",
+        ),
+        "Positive reply — scheduling": (
+            "",
+            "Hi {{officer_first_name}}, thanks for your reply. This is {{sender_name}} from Truck Provider. The flatbed/step-deck dispatch program is 15% of gross, with back-office support and trailer rental available. Would you prefer a quick call today/tomorrow, or should I send the details here first?",
+        ),
+        "Manual call opener": (
+            "",
+            "Hi {{officer_first_name}}, this is {{sender_name}} from Truck Provider. I emailed because {{company_name}} recently received authority. We only work with flatbed and step-deck carriers: dispatch and back-office support are 15% of gross, trailer rental is available, and we generally target $12k–$15k weekly gross at around $4/mile depending on lanes and market. Is that potentially relevant for you?",
+        ),
+    }
+    ts = now_iso()
+    for name, (subject, body) in offer_updates.items():
+        conn.execute("UPDATE templates SET subject=?,body=?,updated_at=? WHERE name=?", (subject, body, ts, name))
+    conn.execute(
+        "UPDATE sequences SET description=?,updated_at=? WHERE name=?",
+        ("Truck Provider flatbed/step-deck offer. Cold email first; SMS only after a positive reply or explicit opt-in.", ts, "New authority email-first funnel"),
+    )
+    conn.execute(
+        "INSERT INTO settings(key,value,updated_at) VALUES('offer_templates_v1','1',?) ON CONFLICT(key) DO UPDATE SET value='1',updated_at=excluded.updated_at",
+        (ts,),
     )
 
 
@@ -462,7 +528,7 @@ def render_text(text: str, lead: dict[str, Any], extra: dict[str, Any] | None = 
             "officer_first_name": first_name(lead.get("company_officer")),
             "state": lead.get("phy_state") or "your state",
             "sender_name": (extra or {}).get("sender_name") or "Stan",
-            "previous_subject": (extra or {}).get("previous_subject") or "Are you already covered for dispatch support?",
+            "previous_subject": (extra or {}).get("previous_subject") or "Flatbed/step-deck dispatch — 15% of gross",
             "sender_postal_address": (extra or {}).get("sender_postal_address") or "[Add your postal address]",
         }
     )

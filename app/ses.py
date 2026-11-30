@@ -1,0 +1,514 @@
+"""AWS SES sending integration.
+
+AWS credentials are read from the process environment only. This module stores
+non-secret sender settings in the durable outreach database and keeps SES webhook
+events locally for bounce/complaint suppression.
+"""
+from __future__ import annotations
+
+import html
+import json
+import os
+import secrets
+import sqlite3
+from datetime import date, datetime, timedelta
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Request
+
+try:
+    import boto3
+    from botocore.config import Config
+    from botocore.exceptions import BotoCoreError, ClientError
+except Exception:  # pragma: no cover - dependency may be absent in minimal dev envs
+    boto3 = None
+    Config = None
+    BotoCoreError = ClientError = Exception
+
+from app.outreach import FMCSA_DB_PATH, connect, now_iso, render_text, rows
+
+router = APIRouter()
+
+SETTING_KEYS = {
+    "region",
+    "sender_name",
+    "sender_email",
+    "reply_to",
+    "postal_address",
+    "test_recipient",
+    "daily_limit",
+    "webhook_token",
+    "configuration_set",
+    "sqs_queue_url",
+}
+
+DEFAULT_SETTINGS = {
+    "region": "us-east-1",
+    "sender_name": "Stan",
+    "sender_email": "",
+    "reply_to": "",
+    "postal_address": "[Add your postal address]",
+    "test_recipient": "",
+    "daily_limit": "20",
+    "webhook_token": "",
+    "configuration_set": "fmcsa-lead-engine",
+    "sqs_queue_url": "",
+}
+
+
+def get_setting(conn: sqlite3.Connection, key: str) -> str:
+    row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else DEFAULT_SETTINGS.get(key, "")
+
+
+def ses_settings(conn: sqlite3.Connection | None = None) -> dict[str, str]:
+    own = conn is None
+    conn = conn or connect()
+    try:
+        data = {key: get_setting(conn, key) for key in sorted(SETTING_KEYS)}
+        data["aws_credentials_configured"] = bool(os.environ.get("AWS_ACCESS_KEY_ID") and os.environ.get("AWS_SECRET_ACCESS_KEY"))
+        return data
+    finally:
+        if own:
+            conn.close()
+
+
+def save_settings(payload: dict[str, Any]) -> dict[str, str]:
+    conn = connect()
+    try:
+        ts = now_iso()
+        for key in SETTING_KEYS:
+            if key in payload:
+                conn.execute(
+                    "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+                    (key, str(payload.get(key) or "").strip(), ts),
+                )
+        conn.commit()
+        return ses_settings(conn)
+    finally:
+        conn.close()
+
+
+def ses_client(settings: dict[str, str]):
+    if boto3 is None:
+        raise HTTPException(status_code=503, detail="boto3 is not installed")
+    if not os.environ.get("AWS_ACCESS_KEY_ID") or not os.environ.get("AWS_SECRET_ACCESS_KEY"):
+        raise HTTPException(status_code=400, detail="AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY are not configured in the app environment")
+    kwargs = {"region_name": settings.get("region") or "us-east-1"}
+    if Config is not None:
+        kwargs["config"] = Config(connect_timeout=5, read_timeout=10, retries={"max_attempts": 2})
+    return boto3.client("sesv2", **kwargs)
+
+
+def clean_aws_error(exc: Exception) -> str:
+    if isinstance(exc, ClientError):
+        err = exc.response.get("Error", {})
+        return f"{err.get('Code', 'AWS error')}: {err.get('Message', 'request failed')}"
+    return str(exc)
+
+
+def require_sender(settings: dict[str, str]) -> None:
+    if not settings.get("sender_email"):
+        raise HTTPException(status_code=400, detail="Sender email is not configured")
+    if not settings.get("postal_address") or "[Add your postal address]" in settings.get("postal_address", ""):
+        raise HTTPException(status_code=400, detail="Postal address must be configured before live sending")
+
+
+def send_email(client, settings: dict[str, str], recipient: str, subject: str, body: str) -> str:
+    require_sender(settings)
+    sender_name = settings.get("sender_name") or "Stan"
+    sender = f"{sender_name} <{settings['sender_email']}>"
+    html_body = "<html><body>" + html.escape(body).replace("\n", "<br>") + "</body></html>"
+    args = {
+        "FromEmailAddress": sender,
+        "Destination": {"ToAddresses": [recipient]},
+        "Content": {
+            "Simple": {
+                "Subject": {"Data": subject, "Charset": "UTF-8"},
+                "Body": {
+                    "Text": {"Data": body, "Charset": "UTF-8"},
+                    "Html": {"Data": html_body, "Charset": "UTF-8"},
+                },
+            }
+        },
+    }
+    if settings.get("reply_to"):
+        args["ReplyToAddresses"] = [settings["reply_to"]]
+    if settings.get("configuration_set"):
+        args["ConfigurationSetName"] = settings["configuration_set"]
+    response = client.send_email(**args)
+    return response.get("MessageId", "")
+
+
+@router.get("/api/ses/settings")
+def read_ses_settings():
+    return ses_settings()
+
+
+@router.post("/api/ses/settings")
+def write_ses_settings(payload: dict[str, Any]):
+    return save_settings(payload)
+
+
+@router.post("/api/ses/webhook-token")
+def generate_webhook_token():
+    return save_settings({"webhook_token": secrets.token_urlsafe(24)})
+
+
+@router.get("/api/ses/status")
+def ses_status(check: int = 0):
+    settings = ses_settings()
+    result = {
+        "settings": settings,
+        "ready": bool(settings.get("aws_credentials_configured") and settings.get("sender_email") and "[Add your postal address]" not in settings.get("postal_address", "")),
+        "checked": False,
+    }
+    if not check:
+        return result
+    try:
+        client = ses_client(settings)
+        account = client.get_account()
+        identities = client.list_email_identities(PageSize=100).get("EmailIdentities", [])
+        sender_status = "missing"
+        for identity in identities:
+            if identity.get("IdentityName") == settings.get("sender_email") or identity.get("IdentityName") == settings.get("sender_email", "").split("@")[-1]:
+                sender_status = identity.get("VerificationStatus") or identity.get("Status") or "present"
+        result.update(
+            {
+                "checked": True,
+                "production_access": bool(account.get("ProductionAccessEnabled")),
+                "send_quota": account.get("SendQuota", {}),
+                "sender_identity_status": sender_status,
+                "identity_count": len(identities),
+            }
+        )
+    except Exception as exc:
+        result["aws_error"] = clean_aws_error(exc)
+    return result
+
+
+@router.post("/api/ses/test")
+def send_test_email(payload: dict[str, Any]):
+    conn = connect()
+    try:
+        settings = ses_settings(conn)
+    finally:
+        conn.close()
+    recipient = (payload.get("recipient") or settings.get("test_recipient") or "").strip()
+    if not recipient:
+        raise HTTPException(status_code=400, detail="Test recipient is required")
+    client = ses_client(settings)
+    subject = "FMCSA Lead Engine SES test"
+    body = (
+        "This is a test email from the FMCSA Lead Engine.\n\n"
+        f"Sender: {settings.get('sender_name')}\n"
+        f"Postal address: {settings.get('postal_address')}\n\n"
+        "If you did not expect this test, ignore it."
+    )
+    try:
+        message_id = send_email(client, settings, recipient, subject, body)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=clean_aws_error(exc))
+    return {"ok": True, "message_id": message_id, "recipient": recipient}
+
+
+def sent_today(conn: sqlite3.Connection) -> int:
+    today = date.today().isoformat()
+    return int(conn.execute("SELECT count(*) FROM sent_messages WHERE status='sent' AND substr(created_at,1,10)=?", (today,)).fetchone()[0])
+
+
+def next_step(conn: sqlite3.Connection, sequence_id: int, step_order: int) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT * FROM sequence_steps WHERE sequence_id=? AND step_order>? ORDER BY step_order LIMIT 1",
+        (sequence_id, step_order),
+    ).fetchone()
+
+
+def record_event(conn: sqlite3.Connection, dot: str, event_type: str, channel: str = "email", template_id: int | None = None, sequence_id: int | None = None, notes: str = "") -> None:
+    conn.execute(
+        "INSERT INTO outreach_events(dot_number,event_type,channel,template_id,sequence_id,notes,created_at) VALUES(?,?,?,?,?,?,?)",
+        (dot, event_type, channel, template_id, sequence_id, notes, now_iso()),
+    )
+
+
+@router.post("/api/ses/run")
+def run_due_sending(payload: dict[str, Any]):
+    if not FMCSA_DB_PATH.exists():
+        raise HTTPException(status_code=503, detail="FMCSA database not built")
+    dry_run = bool(payload.get("dry_run", True))
+    conn = connect()
+    result: dict[str, Any] = {"dry_run": dry_run, "sent": 0, "failed": 0, "skipped": 0, "items": []}
+    try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        settings = ses_settings(conn)
+        if not dry_run and settings.get("sqs_queue_url"):
+            try:
+                result["event_poll"] = poll_sqs_messages(settings, conn, 1)
+            except Exception as exc:
+                result["event_poll_error"] = clean_aws_error(exc)
+        daily_limit = max(1, min(int(settings.get("daily_limit") or 20), 100))
+        requested = max(1, min(int(payload.get("limit") or daily_limit), 100))
+        limit = min(requested, daily_limit)
+        already_sent = sent_today(conn)
+        remaining = max(0, daily_limit - already_sent)
+        if not dry_run and remaining <= 0:
+            return {**result, "message": "Daily SES limit reached"}
+        limit = min(limit, remaining if not dry_run else limit)
+        leads = rows(
+            conn,
+            """
+            SELECT ol.dot_number,ol.status,ol.sequence_id,ol.current_step,ol.next_follow_up,
+                   l.legal_name,l.company_officer,l.email_address,l.phy_state,l.power_units,l.docket_number
+            FROM outreach_leads ol JOIN fmcsa.leads l ON l.dot_number=ol.dot_number
+            WHERE ol.sequence_id IS NOT NULL
+              AND ol.status IN ('queued','follow_up')
+              AND coalesce(ol.next_follow_up, date('now')) <= date('now')
+            ORDER BY coalesce(ol.next_follow_up, date('now')) ASC, ol.updated_at ASC
+            LIMIT ?
+            """,
+            (limit * 4,),
+        )
+        client = None if dry_run else ses_client(settings)
+        today = date.today()
+        for lead in leads:
+            if result["sent"] >= limit:
+                break
+            dot = lead["dot_number"]
+            email = (lead.get("email_address") or "").strip()
+            current_order = int(lead.get("current_step") or 0)
+            step = next_step(conn, int(lead["sequence_id"]), current_order)
+            if not step:
+                result["skipped"] += 1
+                result["items"].append({"dot_number": dot, "status": "skipped", "reason": "sequence finished"})
+                continue
+            if step["channel"] != "email":
+                result["skipped"] += 1
+                result["items"].append({"dot_number": dot, "status": "manual_task", "reason": f"{step['channel']} step is manual"})
+                continue
+            if not email or "@" not in email:
+                result["skipped"] += 1
+                result["items"].append({"dot_number": dot, "status": "skipped", "reason": "missing email"})
+                continue
+            template = conn.execute("SELECT * FROM templates WHERE id=?", (step["template_id"],)).fetchone()
+            if not template or not template["active"]:
+                result["skipped"] += 1
+                result["items"].append({"dot_number": dot, "status": "skipped", "reason": "missing template"})
+                continue
+            extra = {"sender_name": settings.get("sender_name"), "sender_postal_address": settings.get("postal_address")}
+            subject = render_text(template["subject"], lead, extra)
+            body = render_text(template["body"], lead, extra)
+            item = {"dot_number": dot, "recipient": email, "step_order": step["step_order"], "subject": subject}
+            if dry_run:
+                item["status"] = "would_send"
+                result["items"].append(item)
+                continue
+            try:
+                require_sender(settings)
+                message_id = send_email(client, settings, email, subject, body)
+                ts = now_iso()
+                following = next_step(conn, int(lead["sequence_id"]), int(step["step_order"]))
+                if following:
+                    delay_delta = max(0, int(following["delay_days"] or 0) - int(step["delay_days"] or 0))
+                    follow_up = (today + timedelta(days=delay_delta)).isoformat()
+                    new_status = "follow_up"
+                else:
+                    follow_up = None
+                    new_status = "nurture"
+                conn.execute(
+                    "UPDATE outreach_leads SET status=?,current_step=?,next_follow_up=?,last_contacted_at=?,updated_at=? WHERE dot_number=?",
+                    (new_status, int(step["step_order"]), follow_up, ts, ts, dot),
+                )
+                conn.execute(
+                    "INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,provider_message_id,status,error,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (dot, step["template_id"], lead["sequence_id"], step["step_order"], email, subject, body, message_id, "sent", "", ts),
+                )
+                record_event(conn, dot, "email_sent", "email", step["template_id"], lead["sequence_id"], f"SES message {message_id}")
+                result["sent"] += 1
+                item["status"] = "sent"
+                item["message_id"] = message_id
+            except Exception as exc:
+                error = clean_aws_error(exc)
+                conn.execute(
+                    "INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,provider_message_id,status,error,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (dot, step["template_id"], lead["sequence_id"], step["step_order"], email, subject, body, "", "failed", error, now_iso()),
+                )
+                record_event(conn, dot, "email_send_failed", "email", step["template_id"], lead["sequence_id"], error)
+                result["failed"] += 1
+                item["status"] = "failed"
+                item["error"] = error
+            result["items"].append(item)
+        conn.commit()
+        result["already_sent_today"] = already_sent
+        result["daily_limit"] = daily_limit
+        return result
+    finally:
+        conn.close()
+
+
+def process_ses_payload(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, Any]:
+    event_type = payload.get("Type") or payload.get("notificationType") or payload.get("eventType") or "unknown"
+    conn.execute("INSERT INTO ses_events(event_type,payload,created_at) VALUES(?,?,?)", (event_type, json.dumps(payload)[:20000], now_iso()))
+    if payload.get("Type") == "SubscriptionConfirmation":
+        return {"event_type": event_type, "subscribe_url": payload.get("SubscribeURL"), "suppressed": 0}
+    message = payload
+    if payload.get("Type") == "Notification":
+        try:
+            message = json.loads(payload.get("Message") or "{}")
+        except Exception:
+            message = {}
+    notification_type = message.get("notificationType") or message.get("eventType")
+    recipients: list[str] = []
+    permanent = False
+    if notification_type == "Bounce":
+        bounce = message.get("bounce", {})
+        permanent = bounce.get("bounceType") == "Permanent"
+        recipients = [r.get("emailAddress", "") for r in bounce.get("recipients", [])]
+    elif notification_type == "Complaint":
+        recipients = [r.get("emailAddress", "") for r in message.get("complaint", {}).get("complainedRecipients", [])]
+        permanent = True
+    suppressed = 0
+    if permanent:
+        for email in recipients:
+            if email:
+                suppressed += suppress_email(conn, email, f"SES {notification_type} suppression")
+    return {
+        "event_type": event_type,
+        "notification_type": notification_type,
+        "recipients": recipients,
+        "permanent": permanent,
+        "suppressed": suppressed,
+    }
+
+
+def aws_client(service: str, settings: dict[str, str]):
+    if boto3 is None:
+        raise HTTPException(status_code=503, detail="boto3 is not installed")
+    kwargs = {"region_name": settings.get("region") or "us-east-1"}
+    if Config is not None:
+        kwargs["config"] = Config(connect_timeout=5, read_timeout=10, retries={"max_attempts": 2})
+    return boto3.client(service, **kwargs)
+
+
+def poll_sqs_messages(settings: dict[str, str], conn: sqlite3.Connection, max_batches: int = 2) -> dict[str, Any]:
+    queue_url = settings.get("sqs_queue_url")
+    if not queue_url:
+        return {"polled": 0, "processed": 0, "suppressed": 0, "skipped": "no SQS queue configured"}
+    sqs = aws_client("sqs", settings)
+    processed = 0
+    suppressed = 0
+    errors: list[str] = []
+    for _ in range(max(1, min(max_batches, 5))):
+        response = sqs.receive_message(
+            QueueUrl=queue_url,
+            MaxNumberOfMessages=10,
+            WaitTimeSeconds=1,
+            MessageSystemAttributeNames=["ApproximateReceiveCount"],
+        )
+        messages = response.get("Messages", [])
+        if not messages:
+            break
+        for msg in messages:
+            try:
+                try:
+                    payload = json.loads(msg.get("Body") or "{}")
+                except Exception:
+                    payload = {"eventType": "unparsed", "raw": msg.get("Body", "")[:1000]}
+                outcome = process_ses_payload(conn, payload)
+                processed += 1
+                suppressed += int(outcome.get("suppressed") or 0)
+                sqs.delete_message(QueueUrl=queue_url, ReceiptHandle=msg["ReceiptHandle"])
+            except Exception as exc:
+                errors.append(clean_aws_error(exc))
+    return {"polled": 1, "processed": processed, "suppressed": suppressed, "errors": errors[:5]}
+
+
+def suppress_email(conn: sqlite3.Connection, email: str, reason: str) -> int:
+    matches = rows(conn, "SELECT dot_number FROM fmcsa.leads WHERE lower(email_address)=lower(?)", (email,))
+    ts = now_iso()
+    changed = 0
+    for match in matches:
+        dot = match["dot_number"]
+        existing = conn.execute("SELECT dot_number FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
+        if existing:
+            conn.execute("UPDATE outreach_leads SET status='do_not_contact',notes=?,updated_at=? WHERE dot_number=?", (reason, ts, dot))
+        else:
+            conn.execute(
+                "INSERT INTO outreach_leads(dot_number,status,assigned_campaign,notes,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                (dot, "do_not_contact", "suppression", reason, ts, ts),
+            )
+        record_event(conn, dot, "ses_suppression", "email", None, None, f"{email}: {reason}")
+        changed += 1
+    return changed
+
+
+@router.post("/api/ses/poll-events")
+def poll_ses_events(payload: dict[str, Any] | None = None):
+    if not FMCSA_DB_PATH.exists():
+        raise HTTPException(status_code=503, detail="FMCSA database not built")
+    conn = connect()
+    try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        settings = ses_settings(conn)
+        result = poll_sqs_messages(settings, conn, int((payload or {}).get("max_batches") or 2))
+        conn.commit()
+        return result
+    except Exception as exc:
+        if isinstance(exc, HTTPException):
+            raise
+        raise HTTPException(status_code=502, detail=clean_aws_error(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/api/ses/events")
+async def receive_ses_events(request: Request):
+    expected = os.environ.get("SES_WEBHOOK_TOKEN") or ses_settings().get("webhook_token")
+    if not expected or request.query_params.get("token") != expected:
+        raise HTTPException(status_code=401, detail="Invalid SES webhook token")
+    payload = await request.json()
+    conn = connect()
+    suppressed = 0
+    event_type = payload.get("Type") or "unknown"
+    detail: dict[str, Any] = {}
+    try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        raw = json.dumps(payload)[:20000]
+        conn.execute("INSERT INTO ses_events(event_type,payload,created_at) VALUES(?,?,?)", (event_type, raw, now_iso()))
+        if payload.get("Type") == "SubscriptionConfirmation":
+            detail["subscribe_url"] = payload.get("SubscribeURL")
+        elif payload.get("Type") == "Notification":
+            try:
+                message = json.loads(payload.get("Message") or "{}")
+            except Exception:
+                message = {}
+            notification_type = message.get("notificationType") or message.get("eventType")
+            recipients: list[str] = []
+            permanent = False
+            if notification_type == "Bounce":
+                bounce = message.get("bounce", {})
+                permanent = bounce.get("bounceType") == "Permanent"
+                recipients = [r.get("emailAddress", "") for r in bounce.get("recipients", [])]
+            elif notification_type == "Complaint":
+                recipients = [r.get("emailAddress", "") for r in message.get("complaint", {}).get("complainedRecipients", [])]
+                permanent = True
+            detail = {"notification_type": notification_type, "recipients": recipients, "permanent": permanent}
+            if permanent:
+                for email in recipients:
+                    if email:
+                        suppressed += suppress_email(conn, email, f"SES {notification_type} suppression")
+        conn.commit()
+        return {"ok": True, "event_type": event_type, "suppressed": suppressed, **detail}
+    finally:
+        conn.close()
+
+
+@router.get("/api/ses/messages")
+def list_sent_messages(limit: int = 50):
+    conn = connect()
+    try:
+        limit = max(1, min(limit, 200))
+        return {"rows": rows(conn, "SELECT * FROM sent_messages ORDER BY id DESC LIMIT ?", (limit,))}
+    finally:
+        conn.close()

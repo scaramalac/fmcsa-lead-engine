@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 
 from app.outreach import OUTREACH_DB_PATH, init_outreach_db, router as outreach_router
+from app.ses import router as ses_router
 
 ROOT = Path(__file__).resolve().parents[1]
 DB_PATH = ROOT / "data" / "fmcsa_leads.db"
@@ -26,12 +27,13 @@ init_outreach_db()
 app = FastAPI(title="FMCSA Lead Engine MVP")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 app.include_router(outreach_router)
+app.include_router(ses_router)
 
 
 @app.middleware("http")
 async def public_access_guard(request, call_next):
     token = os.environ.get("PUBLIC_ACCESS_TOKEN")
-    if not token:
+    if not token or request.url.path == "/api/ses/events":
         return await call_next(request)
     valid_query_token = request.query_params.get("access_token") == token
     if request.cookies.get("fmcsa_access") == token or valid_query_token:

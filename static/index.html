@@ -25,6 +25,7 @@
       <button class="nav-tab active" data-view="leadsView">Lead search</button>
       <button class="nav-tab" data-view="outreachView">Outreach queue <span id="queueCount" class="nav-count"></span></button>
       <button class="nav-tab" data-view="templatesView">Templates & funnels</button>
+      <button class="nav-tab" data-view="sendingView">AWS SES sending</button>
     </nav>
 
     <section class="stats-grid" id="statsGrid">
@@ -270,6 +271,53 @@
             <textarea id="sequenceSteps" rows="10" spellcheck="false"></textarea>
             <div class="form-actions"><button id="saveSequenceBtn" class="button primary">Save funnel</button></div>
             <p class="help-text">Each step: {"delay_days":0,"channel":"email","template_id":1,"instructions":"optional"}</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="view-section hidden crm-panel" id="sendingView">
+      <div class="section-header">
+        <div>
+          <h2>AWS SES sending</h2>
+          <p>Configure sender identity, test SES, and process due email funnel steps. AWS credentials stay in server environment variables and are never stored here.</p>
+        </div>
+        <div class="section-actions"><button id="checkSesBtn" class="button secondary">Check AWS status</button></div>
+      </div>
+      <div id="sesStatusCards" class="ses-status-grid"></div>
+      <div class="template-grid">
+        <div class="crm-card">
+          <div class="card-heading"><h3>Sender settings</h3></div>
+          <div class="editor-form outreach-form">
+            <div><label class="filter-label">AWS region</label><input id="sesRegion" placeholder="us-east-1" /></div>
+            <div><label class="filter-label">Daily sending limit</label><input id="sesDailyLimit" type="number" min="1" max="100" value="20" /></div>
+            <div><label class="filter-label">Sender name</label><input id="sesSenderName" placeholder="Stan" /></div>
+            <div><label class="filter-label">Sender email</label><input id="sesSenderEmail" placeholder="you@yourdomain.com" /></div>
+            <div><label class="filter-label">Reply-to email</label><input id="sesReplyTo" placeholder="optional" /></div>
+            <div><label class="filter-label">Test recipient</label><input id="sesTestRecipient" placeholder="you@example.com" /></div>
+            <div class="wide"><label class="filter-label">Postal address</label><textarea id="sesPostalAddress" rows="3" placeholder="Required for CAN-SPAM"></textarea></div>
+          </div>
+          <div class="form-actions ses-actions">
+            <button id="saveSesBtn" class="button primary">Save settings</button>
+            <button id="sendSesTestBtn" class="button secondary">Send test email</button>
+          </div>
+          <p class="help-text">Before live sending, the sender domain/address must be verified in SES, production access must be enabled, and DNS records must authenticate the domain.</p>
+        </div>
+        <div class="crm-card">
+          <div class="card-heading"><h3>Due funnel sending</h3></div>
+          <div class="editor-form">
+            <label class="filter-label">Batch size</label>
+            <input id="sesRunLimit" type="number" min="1" max="100" value="10" />
+            <div class="form-actions ses-actions">
+              <button id="dryRunSesBtn" class="button secondary">Preview due sends</button>
+              <button id="runSesBtn" class="button primary">Send due emails</button>
+              <button id="pollSesBtn" class="button secondary">Poll bounces</button>
+            </div>
+            <div id="sesRunOutput" class="template-preview">No sending run yet.</div>
+          </div>
+          <div class="editor-form">
+            <label class="filter-label">Recent SES messages</label>
+            <div id="sesMessages" class="template-preview">Loading…</div>
           </div>
         </div>
       </div>

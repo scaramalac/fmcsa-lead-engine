@@ -28,6 +28,8 @@ const els = {
   templateList: $('templateList'), templateId: $('templateId'), templateChannel: $('templateChannel'), templateName: $('templateName'), templateSubject: $('templateSubject'), templateBody: $('templateBody'), saveTemplateBtn: $('saveTemplateBtn'), newTemplateBtn: $('newTemplateBtn'),
   sequenceList: $('sequenceList'), sequenceId: $('sequenceId'), sequenceName: $('sequenceName'), sequenceDescription: $('sequenceDescription'), sequenceSteps: $('sequenceSteps'), saveSequenceBtn: $('saveSequenceBtn'), newSequenceBtn: $('newSequenceBtn'),
   bulkBar: $('bulkBar'), selectedCount: $('selectedCount'), bulkCampaign: $('bulkCampaign'), bulkSequence: $('bulkSequence'), queueSelectedBtn: $('queueSelectedBtn'), selectPage: $('selectPage'),
+  sesStatusCards: $('sesStatusCards'), sesRegion: $('sesRegion'), sesDailyLimit: $('sesDailyLimit'), sesSenderName: $('sesSenderName'), sesSenderEmail: $('sesSenderEmail'), sesReplyTo: $('sesReplyTo'), sesTestRecipient: $('sesTestRecipient'), sesPostalAddress: $('sesPostalAddress'),
+  saveSesBtn: $('saveSesBtn'), sendSesTestBtn: $('sendSesTestBtn'), checkSesBtn: $('checkSesBtn'), dryRunSesBtn: $('dryRunSesBtn'), runSesBtn: $('runSesBtn'), pollSesBtn: $('pollSesBtn'), sesRunLimit: $('sesRunLimit'), sesRunOutput: $('sesRunOutput'), sesMessages: $('sesMessages'),
 };
 
 function esc(value) {
@@ -413,8 +415,9 @@ function updateQueueCount() {
   const total = Object.values(crmMeta.counts || {}).reduce((a,b) => a + Number(b || 0), 0);
   els.queueCount.textContent = total ? fmtNum(total) : '';
   const current = els.bulkSequence.value;
-  els.bulkSequence.innerHTML = '<option value="">No funnel</option>' + (crmMeta.sequences || []).filter(s => s.active).map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
-  els.bulkSequence.value = current;
+  const activeSequences = (crmMeta.sequences || []).filter(s => s.active);
+  els.bulkSequence.innerHTML = '<option value="">No funnel</option>' + activeSequences.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
+  els.bulkSequence.value = current || activeSequences[0]?.id || '';
 }
 
 function updateBulkBar() {
@@ -629,6 +632,122 @@ async function saveSequence() {
   } catch (e) { showToast(e.message); }
 }
 
+let sesSettingsLoaded = false;
+
+function fillSesSettings(settings) {
+  if (sesSettingsLoaded) return;
+  els.sesRegion.value = settings.region || 'us-east-1';
+  els.sesDailyLimit.value = settings.daily_limit || '20';
+  els.sesSenderName.value = settings.sender_name || 'Stan';
+  els.sesSenderEmail.value = settings.sender_email || '';
+  els.sesReplyTo.value = settings.reply_to || '';
+  els.sesTestRecipient.value = settings.test_recipient || '';
+  els.sesPostalAddress.value = settings.postal_address || '';
+  sesSettingsLoaded = true;
+}
+
+function renderSesStatus(data) {
+  const s = data.settings || {};
+  const cards = [
+    ['AWS credentials', s.aws_credentials_configured ? 'Configured' : 'Missing'],
+    ['Ready to send', data.ready ? 'Yes' : 'Not yet'],
+    ['Production access', data.checked ? (data.production_access ? 'Enabled' : 'Sandbox / missing') : 'Not checked'],
+    ['Sender identity', data.checked ? (data.sender_identity_status || 'missing') : 'Not checked'],
+    ['Event queue', s.sqs_queue_url ? 'Configured' : 'Missing'],
+    ['Configuration set', s.configuration_set || 'Missing'],
+  ];
+  if (data.aws_error) cards.push(['AWS error', data.aws_error]);
+  els.sesStatusCards.innerHTML = cards.map(([label, value]) => `<div class="ses-status-card"><strong>${esc(label)}</strong><span>${esc(value)}</span></div>`).join('');
+}
+
+async function loadSesStatus(check=false) {
+  try {
+    const data = await fetchJson('/api/ses/status' + (check ? '?check=1' : ''));
+    fillSesSettings(data.settings || {});
+    renderSesStatus(data);
+    return data;
+  } catch (e) {
+    els.sesStatusCards.innerHTML = `<div class="ses-status-card"><strong>SES status</strong><span>${esc(e.message)}</span></div>`;
+    throw e;
+  }
+}
+
+function sesPayload() {
+  return {
+    region: els.sesRegion.value.trim() || 'us-east-1',
+    daily_limit: els.sesDailyLimit.value || '20',
+    sender_name: els.sesSenderName.value.trim(),
+    sender_email: els.sesSenderEmail.value.trim(),
+    reply_to: els.sesReplyTo.value.trim(),
+    test_recipient: els.sesTestRecipient.value.trim(),
+    postal_address: els.sesPostalAddress.value.trim(),
+  };
+}
+
+async function saveSesSettings() {
+  const data = await postJson('/api/ses/settings', sesPayload());
+  sesSettingsLoaded = false;
+  fillSesSettings(data);
+  showToast('SES settings saved');
+}
+
+async function sendSesTest() {
+  els.sendSesTestBtn.disabled = true;
+  try {
+    await saveSesSettings();
+    const result = await postJson('/api/ses/test', {recipient: els.sesTestRecipient.value.trim()});
+    showToast(`Test sent to ${result.recipient}`);
+    await loadSesMessages();
+  } catch (e) { showToast(e.message); }
+  finally { els.sendSesTestBtn.disabled = false; }
+}
+
+async function runSesBatch(dryRun) {
+  if (!dryRun && !window.confirm('Send real emails through AWS SES to due funnel leads?')) return;
+  const btn = dryRun ? els.dryRunSesBtn : els.runSesBtn;
+  btn.disabled = true;
+  els.sesRunOutput.textContent = dryRun ? 'Previewing due sends…' : 'Sending due emails…';
+  try {
+    const result = await postJson('/api/ses/run', {dry_run: dryRun, limit: Number(els.sesRunLimit.value || 10)});
+    const lines = [
+      `${dryRun ? 'Preview' : 'Run'} complete: ${result.sent || 0} sent, ${result.failed || 0} failed, ${result.skipped || 0} skipped`,
+      `Daily limit: ${result.daily_limit || '—'} · already sent today: ${result.already_sent_today || 0}`,
+      '',
+      ...(result.items || []).map(item => `${item.status || ''} · DOT ${item.dot_number || ''} · ${item.recipient || item.reason || ''}${item.error ? ' · ' + item.error : ''}`),
+    ];
+    els.sesRunOutput.textContent = lines.join('\n');
+    await Promise.all([ensureCrmMeta(true), loadOutreachQueue(), loadSesMessages()]);
+  } catch (e) {
+    els.sesRunOutput.textContent = e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function pollSesEvents() {
+  els.pollSesBtn.disabled = true;
+  try {
+    const result = await postJson('/api/ses/poll-events', {max_batches: 3});
+    els.sesRunOutput.textContent = `Bounce/complaint poll complete: ${result.processed || 0} events processed, ${result.suppressed || 0} leads suppressed${result.errors?.length ? '\nErrors: ' + result.errors.join('\n') : ''}`;
+    await Promise.all([ensureCrmMeta(true), loadOutreachQueue()]);
+  } catch (e) {
+    els.sesRunOutput.textContent = e.message;
+  } finally {
+    els.pollSesBtn.disabled = false;
+  }
+}
+
+async function loadSesMessages() {
+  try {
+    const data = await fetchJson('/api/ses/messages?limit=25');
+    els.sesMessages.textContent = data.rows.length
+      ? data.rows.map(m => `${m.created_at?.slice(0,16).replace('T',' ') || ''} · ${m.status} · DOT ${m.dot_number} · ${m.recipient}${m.error ? ' · ' + m.error : ''}`).join('\n')
+      : 'No SES messages yet.';
+  } catch (e) {
+    els.sesMessages.textContent = e.message;
+  }
+}
+
 function switchView(viewId) {
   document.querySelectorAll('.view-section').forEach(v => v.classList.toggle('hidden', v.id !== viewId));
   document.querySelectorAll('.nav-tab').forEach(t => t.classList.toggle('active', t.dataset.view === viewId));
@@ -639,6 +758,9 @@ function switchView(viewId) {
       renderTemplateList(els.templateId.value || null);
       renderSequenceList(els.sequenceId.value || null);
     }).catch(e => showToast(e.message));
+  } else if (viewId === 'sendingView') {
+    loadSesStatus(false).catch(() => {});
+    loadSesMessages();
   }
 }
 
@@ -654,6 +776,16 @@ function wireCrmEvents() {
   els.newTemplateBtn.addEventListener('click', newTemplate);
   els.saveSequenceBtn.addEventListener('click', saveSequence);
   els.newSequenceBtn.addEventListener('click', newSequence);
+  els.saveSesBtn.addEventListener('click', () => saveSesSettings().catch(e => showToast(e.message)));
+  els.sendSesTestBtn.addEventListener('click', sendSesTest);
+  els.checkSesBtn.addEventListener('click', async () => {
+    els.checkSesBtn.disabled = true;
+    try { await loadSesStatus(true); } catch (e) { showToast(e.message); }
+    finally { els.checkSesBtn.disabled = false; }
+  });
+  els.dryRunSesBtn.addEventListener('click', () => runSesBatch(true));
+  els.runSesBtn.addEventListener('click', () => runSesBatch(false));
+  els.pollSesBtn.addEventListener('click', pollSesEvents);
 }
 
 wireEvents();

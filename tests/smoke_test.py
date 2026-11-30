@@ -38,6 +38,12 @@ def main():
     assert meta["sequences"], "no outreach sequences seeded"
     preview = get_json(f"/api/outreach/preview?template_id={meta['templates'][0]['id']}&dot_number={first['dot_number']}")
     assert first["legal_name"].lower() in preview["body"].lower()
+    assert "Truck Provider" in preview["body"]
+    assert "15%" in preview["body"]
+    ses_settings = get_json("/api/ses/settings")
+    assert "sender_email" in ses_settings
+    messages = get_json("/api/ses/messages")
+    assert "rows" in messages
     print("smoke checks passed", {"total_leads": stats["total_leads"], "target_3m": leads["total"], "templates": len(meta["templates"])})
 
 
