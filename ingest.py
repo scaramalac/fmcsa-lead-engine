@@ -26,6 +26,7 @@ import httpx
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data"
 DB_PATH = ROOT / "data" / "fmcsa_leads.db"
+BUILD_DB_PATH = ROOT / "data" / "fmcsa_leads.building.db"
 CENSUS_ID = "az4n-8mr2"
 MOTUS_AUTHHIST_ID = "yu5v-wbh6"
 LEGACY_AUTHHIST_ID = "9mw4-x3tu"
@@ -633,9 +634,9 @@ def run_ingest(months: int = 9, refresh: bool = False, include_authority_only: b
     authority_index = build_authority_index(wanted_dots=wanted_dots)
     log(f"Authority index contains {len(authority_index):,} DOT numbers")
 
-    if DB_PATH.exists():
-        DB_PATH.unlink()
-    conn = sqlite3.connect(DB_PATH)
+    if BUILD_DB_PATH.exists():
+        BUILD_DB_PATH.unlink()
+    conn = sqlite3.connect(BUILD_DB_PATH)
     create_schema(conn, reset=True)
     written = 0
     census_seen: set[str] = set()
@@ -697,6 +698,7 @@ def run_ingest(months: int = 9, refresh: bool = False, include_authority_only: b
     conn.commit()
     counts = conn.execute("SELECT fit_category,count(*) FROM leads GROUP BY fit_category").fetchall()
     conn.close()
+    os.replace(BUILD_DB_PATH, DB_PATH)
     log(f"Wrote {written:,} leads to {DB_PATH}")
     log(f"Fit distribution: {dict(counts)}")
 
