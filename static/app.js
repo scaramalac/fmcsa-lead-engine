@@ -1,5 +1,5 @@
 const state = {
-  months: 9,
+  days: 90,
   page: 1,
   pageSize: 50,
   total: 0,
@@ -21,7 +21,7 @@ const els = {
   statsGrid: $('statsGrid'), leadsBody: $('leadsBody'), resultsCount: $('resultsCount'), resultsNote: $('resultsNote'),
   pageInfo: $('pageInfo'), prevPage: $('prevPage'), nextPage: $('nextPage'), searchInput: $('searchInput'),
   stateFilter: $('stateFilter'), countryFilter: $('countryFilter'), fitFilter: $('fitFilter'), contactFilter: $('contactFilter'), authorityFilter: $('authorityFilter'), sourceFilter: $('sourceFilter'), pipelineFilter: $('pipelineFilter'),
-  freightFilter: $('freightFilter'), sortFilter: $('sortFilter'), fleetMin: $('fleetMin'), fleetMax: $('fleetMax'), pageSize: $('pageSize'),
+  freightFilter: $('freightFilter'), sortFilter: $('sortFilter'), fleetMin: $('fleetMin'), fleetMax: $('fleetMax'), dateFrom: $('dateFrom'), dateTo: $('dateTo'), pageSize: $('pageSize'),
   exportBtn: $('exportBtn'), exportScope: $('exportScope'), refreshBtn: $('refreshBtn'), resetBtn: $('resetBtn'), toast: $('toast'),
   drawerBackdrop: $('drawerBackdrop'), drawerClose: $('drawerClose'), detailContent: $('detailContent'),
   outreachBody: $('outreachBody'), queueStatus: $('queueStatus'), queueSearch: $('queueSearch'), exportQueueBtn: $('exportQueueBtn'), queueCount: $('queueCount'),
@@ -84,7 +84,9 @@ function outreachBadge(status) {
 
 function params() {
   const p = new URLSearchParams();
-  p.set('months', state.months);
+  if (!els.dateFrom.value && !els.dateTo.value) p.set('days', state.days);
+  if (els.dateFrom.value) p.set('date_from', els.dateFrom.value);
+  if (els.dateTo.value) p.set('date_to', els.dateTo.value);
   p.set('fleet_min', els.fleetMin.value || 1);
   p.set('fleet_max', els.fleetMax.value || 5);
   if (els.stateFilter.value) p.set('state', els.stateFilter.value);
@@ -317,11 +319,13 @@ function wireEvents() {
     btn.addEventListener('click', () => {
       document.querySelectorAll('#monthsSegment button').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
-      state.months = Number(btn.dataset.months);
+      state.days = Number(btn.dataset.days);
+      els.dateFrom.value = '';
+      els.dateTo.value = '';
       resetPageAndLoad();
     });
   });
-  [els.stateFilter, els.countryFilter, els.fitFilter, els.contactFilter, els.authorityFilter, els.sourceFilter, els.pipelineFilter, els.freightFilter, els.sortFilter, els.fleetMin, els.fleetMax].forEach(el => {
+  [els.stateFilter, els.countryFilter, els.fitFilter, els.contactFilter, els.authorityFilter, els.sourceFilter, els.pipelineFilter, els.freightFilter, els.sortFilter, els.fleetMin, els.fleetMax, els.dateFrom, els.dateTo].forEach(el => {
     el.addEventListener('change', resetPageAndLoad);
   });
   els.searchInput.addEventListener('input', debounce(resetPageAndLoad, 400));
@@ -346,8 +350,9 @@ function wireEvents() {
     window.location.href = '/api/export.csv?' + p.toString();
   });
   els.resetBtn.addEventListener('click', () => {
-    state.months = 9; state.page = 1;
-    document.querySelectorAll('#monthsSegment button').forEach(b => b.classList.toggle('active', b.dataset.months === '9'));
+    state.days = 90; state.page = 1;
+    document.querySelectorAll('#monthsSegment button').forEach(b => b.classList.toggle('active', b.dataset.days === '90'));
+    els.dateFrom.value = ''; els.dateTo.value = '';
     els.fleetMin.value = 1; els.fleetMax.value = 5; els.stateFilter.value = ''; els.countryFilter.value = 'US'; els.fitFilter.value = 'target';
     els.contactFilter.value = 'email_phone'; els.authorityFilter.value = 'active'; els.sourceFilter.value = 'all'; els.pipelineFilter.value = 'all'; els.freightFilter.value = 'all';
     els.sortFilter.value = 'newest'; els.searchInput.value = ''; els.pageSize.value = '50';

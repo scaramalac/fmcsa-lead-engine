@@ -77,6 +77,15 @@ def cutoff_for_months(months: int | None) -> str | None:
     return (date.today() - timedelta(days=days)).isoformat()
 
 
+def valid_iso_date(value: str | None, field: str) -> str | None:
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(value).isoformat()
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"{field} must be YYYY-MM-DD")
+
+
 def build_filters(
     months: int | None,
     fleet_min: int | None,
@@ -90,13 +99,30 @@ def build_filters(
     country: str | None,
     source: str | None,
     pipeline: str | None,
+    days: int | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
 ) -> tuple[list[str], list[Any]]:
     where = ["1=1"]
     params: list[Any] = []
-    cutoff = cutoff_for_months(months)
-    if cutoff:
+    start_date = valid_iso_date(date_from, "date_from")
+    end_date = valid_iso_date(date_to, "date_to")
+    if start_date:
         where.append("qualifying_date >= ?")
-        params.append(cutoff)
+        params.append(start_date)
+    if end_date:
+        where.append("qualifying_date <= ?")
+        params.append(end_date)
+    if not start_date and not end_date:
+        cutoff = None
+        if days is not None:
+            if days > 0:
+                cutoff = (date.today() - timedelta(days=min(days, 3650))).isoformat()
+        else:
+            cutoff = cutoff_for_months(months)
+        if cutoff:
+            where.append("qualifying_date >= ?")
+            params.append(cutoff)
     if fleet_min is not None:
         where.append("power_units >= ?")
         params.append(fleet_min)
@@ -165,6 +191,7 @@ def query_leads(args: dict[str, Any], paginate: bool = True) -> tuple[list[dict[
     where, params = build_filters(
         args.get("months"), args.get("fleet_min"), args.get("fleet_max"), args.get("state"),
         args.get("fit"), args.get("contact"), args.get("authority"), args.get("freight"), args.get("q"), args.get("country"), args.get("source"), args.get("pipeline"),
+        args.get("days"), args.get("date_from"), args.get("date_to"),
     )
     dot_numbers = [str(x) for x in (args.get("dot_numbers") or []) if str(x).strip()][:500]
     if dot_numbers:
@@ -214,6 +241,9 @@ def api_leads(
     pipeline: str | None = Query("all"),
     q: str | None = None,
     sort: str = Query("newest"),
+    days: int | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
     page: int = Query(1),
     page_size: int = Query(50),
 ):
@@ -300,6 +330,9 @@ def export_csv(
     pipeline: str | None = Query("all"),
     q: str | None = None,
     sort: str = Query("newest"),
+    days: int | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
     scope: str = Query("filtered"),
     dots: str | None = None,
     page: int = Query(1),

@@ -46,10 +46,22 @@
 
         <label class="filter-label">Authority age</label>
         <div class="segmented" id="monthsSegment">
-          <button data-months="3">3 mo</button>
-          <button data-months="6">6 mo</button>
-          <button data-months="9" class="active">9 mo</button>
-          <button data-months="0">All</button>
+          <button data-days="15">15 d</button>
+          <button data-days="30">30 d</button>
+          <button data-days="60">2 mo</button>
+          <button data-days="90" class="active">3 mo</button>
+          <button data-days="0">All</button>
+        </div>
+
+        <div class="two-col">
+          <div>
+            <label class="filter-label" for="dateFrom">From date</label>
+            <input id="dateFrom" type="date" />
+          </div>
+          <div>
+            <label class="filter-label" for="dateTo">To date</label>
+            <input id="dateTo" type="date" />
+          </div>
         </div>
 
         <div class="two-col">
