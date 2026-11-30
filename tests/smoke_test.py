@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Basic HTTP smoke checks for a running local FMCSA Lead Engine instance."""
+import json
+import sys
+import urllib.request
+
+BASE = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8000"
+
+
+def get(path):
+    with urllib.request.urlopen(BASE + path, timeout=30) as response:
+        body = response.read()
+        assert response.status == 200, (path, response.status)
+        return body
+
+
+def get_json(path):
+    return json.loads(get(path))
+
+
+def main():
+    assert b"FMCSA Lead Engine" in get("/")
+    stats = get_json("/api/stats")
+    assert stats["total_leads"] > 1_000_000, stats["total_leads"]
+    assert stats["new_3m"] > 10_000, stats["new_3m"]
+    filters = get_json("/api/filters")
+    assert "TX" in filters["states"]
+    leads = get_json("/api/leads?months=3&fleet_min=1&fleet_max=5&country=US&authority=active&contact=email_phone&fit=target&page_size=5")
+    assert leads["total"] > 5_000, leads["total"]
+    assert leads["rows"], "no rows returned"
+    first = leads["rows"][0]
+    detail = get_json("/api/leads/" + first["dot_number"])
+    assert detail["dot_number"] == first["dot_number"]
+    csv_body = get("/api/export.csv?months=3&fleet_min=1&fleet_max=5&country=US&authority=active&contact=email_phone")
+    assert b"dot_number" in csv_body[:500]
+    print("smoke checks passed", {"total_leads": stats["total_leads"], "target_3m": leads["total"]})
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,309 @@
+from __future__ import annotations
+
+import csv
+import io
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import threading
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+ROOT = Path(__file__).resolve().parents[1]
+DB_PATH = ROOT / "data" / "fmcsa_leads.db"
+STATIC = ROOT / "static"
+
+app = FastAPI(title="FMCSA Lead Engine MVP")
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+refresh_state: dict[str, Any] = {"running": False, "started_at": None, "finished_at": None, "returncode": None, "log_tail": ""}
+
+
+def db() -> sqlite3.Connection:
+    if not DB_PATH.exists():
+        raise HTTPException(status_code=503, detail="Database not built yet. Run ingestion first.")
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def parse_json_list(value: str | None) -> list[str]:
+    try:
+        return json.loads(value or "[]")
+    except Exception:
+        return []
+
+
+def lead_dict(row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    for key in ("cargo_types", "freight_tags", "exclusion_tags"):
+        d[key] = parse_json_list(d.get(key))
+    d.pop("raw_json", None)
+    return d
+
+
+def cutoff_for_months(months: int | None) -> str | None:
+    if not months or months <= 0:
+        return None
+    days = {3: 92, 6: 183, 9: 274}.get(months, round(months * 30.4))
+    return (date.today() - timedelta(days=days)).isoformat()
+
+
+def build_filters(
+    months: int | None,
+    fleet_min: int | None,
+    fleet_max: int | None,
+    state: str | None,
+    fit: str | None,
+    contact: str | None,
+    authority: str | None,
+    freight: str | None,
+    q: str | None,
+    country: str | None,
+    source: str | None,
+) -> tuple[list[str], list[Any]]:
+    where = ["1=1"]
+    params: list[Any] = []
+    cutoff = cutoff_for_months(months)
+    if cutoff:
+        where.append("qualifying_date >= ?")
+        params.append(cutoff)
+    if fleet_min is not None:
+        where.append("power_units >= ?")
+        params.append(fleet_min)
+    if fleet_max is not None:
+        where.append("power_units <= ?")
+        params.append(fleet_max)
+    if state:
+        where.append("phy_state = ?")
+        params.append(state.upper())
+    if country:
+        where.append("phy_country = ?")
+        params.append(country.upper())
+    if source in {"dot", "authority"}:
+        where.append("qualifying_source = ?")
+        params.append(source)
+    if fit == "target":
+        where.append("fit_category IN ('high_confidence','qualified')")
+    elif fit and fit != "all":
+        where.append("fit_category = ?")
+        params.append(fit)
+    if authority == "active":
+        where.append("authority_status = 'Active'")
+    elif authority == "not_active":
+        where.append("coalesce(authority_status,'') != 'Active'")
+    elif authority == "missing":
+        where.append("coalesce(authority_status,'') = ''")
+    if contact == "email":
+        where.append("has_email = 1")
+    elif contact == "phone":
+        where.append("has_phone = 1")
+    elif contact == "cell":
+        where.append("has_cell = 1")
+    elif contact == "email_phone":
+        where.append("has_email = 1 AND has_phone = 1")
+    elif contact == "email_cell":
+        where.append("has_email = 1 AND has_cell = 1")
+    if freight and freight != "all":
+        where.append("freight_tags LIKE ?")
+        params.append(f"%{freight}%")
+    if q:
+        like = f"%{q.strip()}%"
+        where.append("(legal_name LIKE ? OR dba_name LIKE ? OR dot_number LIKE ? OR docket_number LIKE ? OR email_address LIKE ? OR phone LIKE ? OR cell_phone LIKE ? OR company_officer LIKE ?)")
+        params.extend([like] * 8)
+    return where, params
+
+
+SORTS = {
+    "newest": "qualifying_date DESC, dot_number DESC",
+    "oldest": "qualifying_date ASC, dot_number ASC",
+    "fleet_asc": "power_units ASC, qualifying_date DESC",
+    "fleet_desc": "power_units DESC, qualifying_date DESC",
+    "name": "legal_name ASC",
+    "state": "phy_state ASC, legal_name ASC",
+    "contact": "contact_score DESC, qualifying_date DESC",
+}
+
+
+def query_leads(args: dict[str, Any], paginate: bool = True) -> tuple[list[dict[str, Any]], int]:
+    where, params = build_filters(
+        args.get("months"), args.get("fleet_min"), args.get("fleet_max"), args.get("state"),
+        args.get("fit"), args.get("contact"), args.get("authority"), args.get("freight"), args.get("q"), args.get("country"), args.get("source"),
+    )
+    sql_where = " AND ".join(where)
+    conn = db()
+    try:
+        total = conn.execute(f"SELECT count(*) FROM leads WHERE {sql_where}", params).fetchone()[0]
+        order = SORTS.get(args.get("sort") or "newest", SORTS["newest"])
+        sql = f"SELECT * FROM leads WHERE {sql_where} ORDER BY {order}"
+        qparams = list(params)
+        if paginate:
+            page = max(int(args.get("page") or 1), 1)
+            page_size = min(max(int(args.get("page_size") or 50), 10), 200)
+            sql += " LIMIT ? OFFSET ?"
+            qparams.extend([page_size, (page - 1) * page_size])
+        else:
+            sql += " LIMIT 50000"
+        rows = [lead_dict(r) for r in conn.execute(sql, qparams).fetchall()]
+        return rows, total
+    finally:
+        conn.close()
+
+
+@app.get("/", response_class=HTMLResponse)
+def index():
+    return FileResponse(STATIC / "index.html")
+
+
+@app.get("/api/leads")
+def api_leads(
+    months: int | None = Query(9),
+    fleet_min: int | None = Query(1),
+    fleet_max: int | None = Query(5),
+    state: str | None = None,
+    fit: str | None = Query("all"),
+    contact: str | None = Query("all"),
+    authority: str | None = Query("all"),
+    freight: str | None = Query("all"),
+    country: str | None = None,
+    source: str | None = Query("all"),
+    q: str | None = None,
+    sort: str = Query("newest"),
+    page: int = Query(1),
+    page_size: int = Query(50),
+):
+    args = locals().copy()
+    rows, total = query_leads(args, paginate=True)
+    return {
+        "rows": rows,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "pages": max((total + page_size - 1) // page_size, 1),
+    }
+
+
+@app.get("/api/leads/{dot_number}")
+def api_lead_detail(dot_number: str):
+    conn = db()
+    try:
+        row = conn.execute("SELECT * FROM leads WHERE dot_number = ?", (dot_number,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Lead not found")
+        return lead_dict(row)
+    finally:
+        conn.close()
+
+
+@app.get("/api/stats")
+def api_stats():
+    conn = db()
+    try:
+        def one(sql, params=()):
+            return conn.execute(sql, params).fetchone()[0]
+        stats = {
+            "total_leads": one("SELECT count(*) FROM leads"),
+            "fleet_1_5": one("SELECT count(*) FROM leads WHERE power_units BETWEEN 1 AND 5"),
+            "active_authority": one("SELECT count(*) FROM leads WHERE authority_status='Active'"),
+            "email_phone": one("SELECT count(*) FROM leads WHERE has_email=1 AND has_phone=1"),
+            "email_cell": one("SELECT count(*) FROM leads WHERE has_email=1 AND has_cell=1"),
+            "states": one("SELECT count(DISTINCT phy_state) FROM leads"),
+        }
+        for months in (3, 6, 9):
+            cutoff = cutoff_for_months(months)
+            stats[f"new_{months}m"] = one("SELECT count(*) FROM leads WHERE qualifying_date >= ? AND power_units BETWEEN 1 AND 5", (cutoff,))
+        stats["fit"] = {r["fit_category"] or "unknown": r["n"] for r in conn.execute("SELECT fit_category,count(*) n FROM leads GROUP BY fit_category")}
+        stats["top_states"] = [dict(r) for r in conn.execute("SELECT phy_state state,count(*) n FROM leads GROUP BY phy_state ORDER BY n DESC LIMIT 10")]
+        run = conn.execute("SELECT * FROM ingestion_runs ORDER BY id DESC LIMIT 1").fetchone()
+        stats["last_ingest"] = dict(run) if run else None
+        stats["refresh"] = refresh_state
+        return stats
+    finally:
+        conn.close()
+
+
+@app.get("/api/filters")
+def api_filters():
+    conn = db()
+    try:
+        states = [r[0] for r in conn.execute("SELECT DISTINCT phy_state FROM leads WHERE phy_state != '' ORDER BY phy_state")]
+        authority_statuses = [r[0] for r in conn.execute("SELECT DISTINCT authority_status FROM leads WHERE authority_status != '' ORDER BY authority_status")]
+        return {"states": states, "authority_statuses": authority_statuses}
+    finally:
+        conn.close()
+
+
+@app.get("/api/export.csv")
+def export_csv(
+    months: int | None = Query(9),
+    fleet_min: int | None = Query(1),
+    fleet_max: int | None = Query(5),
+    state: str | None = None,
+    fit: str | None = Query("all"),
+    contact: str | None = Query("all"),
+    authority: str | None = Query("all"),
+    freight: str | None = Query("all"),
+    country: str | None = None,
+    source: str | None = Query("all"),
+    q: str | None = None,
+    sort: str = Query("newest"),
+):
+    args = locals().copy()
+    rows, total = query_leads(args, paginate=False)
+    output = io.StringIO()
+    fields = [
+        "dot_number", "docket_number", "legal_name", "dba_name", "company_officer",
+        "email_address", "phone", "cell_phone", "power_units", "total_drivers",
+        "phy_city", "phy_state", "phy_zip", "qualifying_date", "qualifying_source",
+        "add_date", "authority_grant_date", "authority_status", "authority_type",
+        "fit_category", "freight_tags", "exclusion_tags", "cargo_types",
+    ]
+    writer = csv.DictWriter(output, fieldnames=fields)
+    writer.writeheader()
+    for row in rows:
+        flat = row.copy()
+        for key in ("freight_tags", "exclusion_tags", "cargo_types"):
+            flat[key] = "; ".join(flat.get(key) or [])
+        writer.writerow({k: flat.get(k, "") for k in fields})
+    output.seek(0)
+    filename = f"fmcsa-leads-{date.today().isoformat()}.csv"
+    return StreamingResponse(iter([output.getvalue()]), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+def refresh_worker():
+    refresh_state.update({"running": True, "started_at": datetime.utcnow().isoformat() + "Z", "finished_at": None, "returncode": None, "log_tail": ""})
+    proc = subprocess.Popen(
+        [sys.executable, str(ROOT / "ingest.py"), "--months", "9", "--refresh"],
+        cwd=ROOT,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    lines = []
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        lines.append(line.rstrip())
+        refresh_state["log_tail"] = "\n".join(lines[-20:])
+    code = proc.wait()
+    refresh_state.update({"running": False, "finished_at": datetime.utcnow().isoformat() + "Z", "returncode": code})
+
+
+@app.post("/api/refresh")
+def api_refresh():
+    if refresh_state.get("running"):
+        return {"ok": False, "message": "Refresh already running", "refresh": refresh_state}
+    thread = threading.Thread(target=refresh_worker, daemon=True)
+    thread.start()
+    return {"ok": True, "message": "Refresh started", "refresh": refresh_state}
+
+
+@app.get("/api/refresh")
+def api_refresh_status():
+    return refresh_state

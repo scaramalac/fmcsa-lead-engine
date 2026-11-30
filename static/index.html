@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>FMCSA Lead Engine</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='20' fill='%230d6efd'/%3E%3Ctext x='50' y='66' font-size='48' text-anchor='middle' fill='white' font-family='Arial'%3EF%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div>
+        <div class="eyebrow">Internal MVP</div>
+        <h1>FMCSA Lead Engine</h1>
+        <p class="subtitle">Daily FMCSA census + authority history. Universe: active authorized-for-hire carriers with 1–10 power units.</p>
+      </div>
+      <div class="top-actions">
+        <button id="exportBtn" class="button secondary">Export CSV</button>
+        <button id="refreshBtn" class="button primary">Refresh FMCSA data</button>
+      </div>
+    </header>
+
+    <section class="stats-grid" id="statsGrid">
+      <div class="stat-card skeleton"></div>
+      <div class="stat-card skeleton"></div>
+      <div class="stat-card skeleton"></div>
+      <div class="stat-card skeleton"></div>
+    </section>
+
+    <main class="workspace">
+      <aside class="filters-panel">
+        <div class="panel-title">Lead filters</div>
+
+        <label class="filter-label">Authority age</label>
+        <div class="segmented" id="monthsSegment">
+          <button data-months="3">3 mo</button>
+          <button data-months="6">6 mo</button>
+          <button data-months="9" class="active">9 mo</button>
+          <button data-months="0">All</button>
+        </div>
+
+        <div class="two-col">
+          <div>
+            <label class="filter-label" for="fleetMin">Fleet min</label>
+            <input id="fleetMin" type="number" min="1" value="1" />
+          </div>
+          <div>
+            <label class="filter-label" for="fleetMax">Fleet max</label>
+            <input id="fleetMax" type="number" min="1" value="5" />
+          </div>
+        </div>
+
+        <label class="filter-label" for="countryFilter">Country</label>
+        <select id="countryFilter">
+          <option value="US" selected>United States</option>
+          <option value="">All countries</option>
+          <option value="CA">Canada</option>
+          <option value="MX">Mexico</option>
+        </select>
+
+        <label class="filter-label" for="stateFilter">State / province</label>
+        <select id="stateFilter"><option value="">All states</option></select>
+
+        <label class="filter-label" for="fitFilter">Lead quality</label>
+        <select id="fitFilter">
+          <option value="target" selected>Target leads only</option>
+          <option value="all">All fit categories</option>
+          <option value="high_confidence">High confidence</option>
+          <option value="qualified">Qualified</option>
+          <option value="unclassified">Unclassified</option>
+          <option value="excluded">Excluded / bad fit</option>
+        </select>
+
+        <label class="filter-label" for="freightFilter">Freight signal</label>
+        <select id="freightFilter">
+          <option value="all">All freight signals</option>
+          <option value="flatbed">Flatbed</option>
+          <option value="reefer">Reefer</option>
+          <option value="dry_van">Dry van</option>
+          <option value="power_only">Power only</option>
+        </select>
+
+        <label class="filter-label" for="contactFilter">Contact data</label>
+        <select id="contactFilter">
+          <option value="all">Any contact status</option>
+          <option value="email_phone" selected>Email + phone</option>
+          <option value="email_cell">Email + cell</option>
+          <option value="email">Has email</option>
+          <option value="phone">Has phone</option>
+          <option value="cell">Has cell</option>
+        </select>
+
+        <label class="filter-label" for="authorityFilter">Authority status</label>
+        <select id="authorityFilter">
+          <option value="all">Any authority status</option>
+          <option value="active" selected>Active authority</option>
+          <option value="not_active">Not active</option>
+          <option value="missing">Missing authority</option>
+        </select>
+
+        <label class="filter-label" for="sourceFilter">Recency basis</label>
+        <select id="sourceFilter">
+          <option value="all" selected>DOT or MC authority</option>
+          <option value="dot">USDOT add date</option>
+          <option value="authority">MC authority grant</option>
+        </select>
+
+        <label class="filter-label" for="sortFilter">Sort</label>
+        <select id="sortFilter">
+          <option value="newest">Newest first</option>
+          <option value="contact">Best contact data</option>
+          <option value="fleet_asc">Fleet size low-high</option>
+          <option value="fleet_desc">Fleet size high-low</option>
+          <option value="name">Company name</option>
+          <option value="state">State</option>
+        </select>
+
+        <label class="filter-label" for="searchInput">Search</label>
+        <input id="searchInput" type="search" placeholder="Company, DOT, MC, email, phone…" />
+
+        <button id="resetBtn" class="button ghost full">Reset filters</button>
+      </aside>
+
+      <section class="results-panel">
+        <div class="results-toolbar">
+          <div>
+            <div class="results-count" id="resultsCount">Loading leads…</div>
+            <div class="results-note" id="resultsNote"></div>
+          </div>
+          <div class="page-size-wrap">
+            <label for="pageSize">Rows</label>
+            <select id="pageSize">
+              <option>25</option>
+              <option selected>50</option>
+              <option>100</option>
+              <option>200</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Company</th>
+                <th>DOT / MC</th>
+                <th>Age</th>
+                <th>Fleet</th>
+                <th>Contact</th>
+                <th>Location</th>
+                <th>Freight / fit</th>
+                <th>Authority</th>
+              </tr>
+            </thead>
+            <tbody id="leadsBody">
+              <tr><td colspan="8" class="empty">Loading…</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="pagination">
+          <button id="prevPage" class="button secondary">Previous</button>
+          <span id="pageInfo">Page 1</span>
+          <button id="nextPage" class="button secondary">Next</button>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="drawer-backdrop" id="drawerBackdrop"></div>
+  <aside class="detail-drawer" id="detailDrawer">
+    <button class="drawer-close" id="drawerClose">×</button>
+    <div id="detailContent" class="detail-content"></div>
+  </aside>
+
+  <div class="toast" id="toast"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
