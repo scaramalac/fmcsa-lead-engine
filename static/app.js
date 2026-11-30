@@ -5,7 +5,10 @@ const state = {
   total: 0,
   pages: 1,
   loading: false,
+  selectedDots: new Set(),
 };
+let crmMeta = { statuses: [], templates: [], sequences: [], counts: {} };
+let crmMetaPromise = null;
 
 const currentUrl = new URL(window.location.href);
 if (currentUrl.searchParams.has('access_token')) {
@@ -17,10 +20,14 @@ const $ = (id) => document.getElementById(id);
 const els = {
   statsGrid: $('statsGrid'), leadsBody: $('leadsBody'), resultsCount: $('resultsCount'), resultsNote: $('resultsNote'),
   pageInfo: $('pageInfo'), prevPage: $('prevPage'), nextPage: $('nextPage'), searchInput: $('searchInput'),
-  stateFilter: $('stateFilter'), countryFilter: $('countryFilter'), fitFilter: $('fitFilter'), contactFilter: $('contactFilter'), authorityFilter: $('authorityFilter'), sourceFilter: $('sourceFilter'),
+  stateFilter: $('stateFilter'), countryFilter: $('countryFilter'), fitFilter: $('fitFilter'), contactFilter: $('contactFilter'), authorityFilter: $('authorityFilter'), sourceFilter: $('sourceFilter'), pipelineFilter: $('pipelineFilter'),
   freightFilter: $('freightFilter'), sortFilter: $('sortFilter'), fleetMin: $('fleetMin'), fleetMax: $('fleetMax'), pageSize: $('pageSize'),
   exportBtn: $('exportBtn'), refreshBtn: $('refreshBtn'), resetBtn: $('resetBtn'), toast: $('toast'),
   drawerBackdrop: $('drawerBackdrop'), drawerClose: $('drawerClose'), detailContent: $('detailContent'),
+  outreachBody: $('outreachBody'), queueStatus: $('queueStatus'), queueSearch: $('queueSearch'), exportQueueBtn: $('exportQueueBtn'), queueCount: $('queueCount'),
+  templateList: $('templateList'), templateId: $('templateId'), templateChannel: $('templateChannel'), templateName: $('templateName'), templateSubject: $('templateSubject'), templateBody: $('templateBody'), saveTemplateBtn: $('saveTemplateBtn'), newTemplateBtn: $('newTemplateBtn'),
+  sequenceList: $('sequenceList'), sequenceId: $('sequenceId'), sequenceName: $('sequenceName'), sequenceDescription: $('sequenceDescription'), sequenceSteps: $('sequenceSteps'), saveSequenceBtn: $('saveSequenceBtn'), newSequenceBtn: $('newSequenceBtn'),
+  bulkBar: $('bulkBar'), selectedCount: $('selectedCount'), bulkCampaign: $('bulkCampaign'), bulkSequence: $('bulkSequence'), queueSelectedBtn: $('queueSelectedBtn'), selectPage: $('selectPage'),
 };
 
 function esc(value) {
@@ -67,6 +74,11 @@ function authorityBadge(status) {
   const cls = !status ? 'dark' : s.toLowerCase() === 'active' ? 'green' : s.toLowerCase() === 'pending' ? 'amber' : 'red';
   return badge(s, cls);
 }
+function outreachBadge(status) {
+  if (!status) return '<span class="muted" style="font-size:11px">not in outreach</span>';
+  const cls = status === 'positive' ? 'green' : status === 'do_not_contact' || status === 'not_interested' ? 'red' : status === 'queued' ? 'blue' : 'amber';
+  return badge(prettyTag(status), cls);
+}
 
 function params() {
   const p = new URLSearchParams();
@@ -79,6 +91,7 @@ function params() {
   p.set('contact', els.contactFilter.value || 'all');
   p.set('authority', els.authorityFilter.value || 'all');
   p.set('source', els.sourceFilter.value || 'all');
+  p.set('pipeline', els.pipelineFilter.value || 'all');
   p.set('freight', els.freightFilter.value || 'all');
   p.set('sort', els.sortFilter.value || 'newest');
   p.set('page', state.page);
@@ -149,6 +162,7 @@ function rowHtml(lead) {
   const company = lead.legal_name || 'Unknown carrier';
   const sub = [lead.dba_name && lead.dba_name !== lead.legal_name ? lead.dba_name : '', lead.company_officer || ''].filter(Boolean).join(' · ');
   return `<tr data-dot="${esc(lead.dot_number)}">
+    <td class="row-select"><input class="lead-select" type="checkbox" data-dot="${esc(lead.dot_number)}" ${state.selectedDots.has(String(lead.dot_number)) ? 'checked' : ''} aria-label="Select lead" /></td>
     <td class="company-cell"><div class="company-name">${esc(company)}</div><div class="company-sub">${esc(sub || '—')}</div></td>
     <td class="mono"><div class="stack"><span>DOT ${esc(lead.dot_number)}</span><span class="muted">${esc(lead.docket_number || 'No MC')}</span></div></td>
     <td>${ageLabel(lead)}</td>
@@ -156,14 +170,14 @@ function rowHtml(lead) {
     <td>${contactHtml(lead)}</td>
     <td class="nowrap"><strong>${esc(lead.phy_state || '—')}</strong><br><span class="muted">${esc(lead.phy_city || '')}${lead.phy_country && lead.phy_country !== 'US' ? ' · ' + esc(lead.phy_country) : ''}</span></td>
     <td>${freightHtml(lead)}</td>
-    <td>${authorityBadge(lead.authority_status)}<div class="muted" style="margin-top:5px;font-size:11px">${esc(lead.authority_grant_date || '')}</div></td>
+    <td>${authorityBadge(lead.authority_status)}<div class="muted" style="margin:5px 0;font-size:11px">${esc(lead.authority_grant_date || '')}</div>${outreachBadge(lead.outreach_status)}</td>
   </tr>`;
 }
 
 async function loadLeads() {
   if (state.loading) return;
   state.loading = true;
-  els.leadsBody.innerHTML = '<tr><td colspan="8" class="empty">Loading leads…</td></tr>';
+  els.leadsBody.innerHTML = '<tr><td colspan="9" class="empty">Loading leads…</td></tr>';
   try {
     const data = await fetchJson('/api/leads?' + params().toString());
     state.total = data.total;
@@ -171,7 +185,7 @@ async function loadLeads() {
     state.page = data.page;
     els.resultsCount.textContent = `${fmtNum(data.total)} matching leads`;
     if (!data.rows.length) {
-      els.leadsBody.innerHTML = '<tr><td colspan="8" class="empty">No leads match these filters.</td></tr>';
+      els.leadsBody.innerHTML = '<tr><td colspan="9" class="empty">No leads match these filters.</td></tr>';
     } else {
       els.leadsBody.innerHTML = data.rows.map(rowHtml).join('');
     }
@@ -181,8 +195,17 @@ async function loadLeads() {
     document.querySelectorAll('#leadsBody tr[data-dot]').forEach(tr => {
       tr.addEventListener('click', () => openDetail(tr.dataset.dot));
     });
+    document.querySelectorAll('.lead-select').forEach(box => {
+      box.addEventListener('click', ev => ev.stopPropagation());
+      box.addEventListener('change', () => {
+        if (box.checked) state.selectedDots.add(String(box.dataset.dot));
+        else state.selectedDots.delete(String(box.dataset.dot));
+        updateBulkBar();
+      });
+    });
+    updateBulkBar();
   } catch (e) {
-    els.leadsBody.innerHTML = `<tr><td colspan="8" class="empty">${esc(e.message)}</td></tr>`;
+    els.leadsBody.innerHTML = `<tr><td colspan="9" class="empty">${esc(e.message)}</td></tr>`;
     els.resultsCount.textContent = 'Could not load leads';
   } finally {
     state.loading = false;
@@ -240,12 +263,38 @@ async function openDetail(dot) {
         <div style="margin-bottom:10px"><strong>Exclusions</strong><br>${listBadges(lead.exclusion_tags, 'red')}</div>
         <div><strong>Cargo</strong><br>${listBadges(lead.cargo_types, 'dark')}</div>
       </div>
+
+      <div class="detail-section"><h3>Outreach</h3>
+        <div class="outreach-form">
+          <div><label class="filter-label">Stage</label><select id="detailStatus">${['queued','contacted','follow_up','positive','not_interested','nurture','do_not_contact','closed'].map(s => `<option value="${s}" ${lead.outreach_status === s ? 'selected' : ''}>${esc(prettyTag(s))}</option>`).join('')}</select></div>
+          <div><label class="filter-label">Campaign</label><input id="detailCampaign" value="${esc(lead.assigned_campaign || 'default')}" /></div>
+          <div><label class="filter-label">Next follow-up</label><input id="detailFollowUp" type="date" value="${esc((lead.next_follow_up || '').slice(0,10))}" /></div>
+          <div><label class="filter-label">Funnel</label><select id="detailSequence"><option value="">No funnel</option>${(crmMeta.sequences || []).map(s => `<option value="${s.id}" ${Number(lead.sequence_id) === Number(s.id) ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></div>
+          <div class="wide"><label class="filter-label">Notes</label><textarea id="detailNotes" rows="4">${esc(lead.outreach_notes || '')}</textarea></div>
+        </div>
+        <div class="outreach-actions">
+          <button id="saveOutreachBtn" class="button primary">Save outreach</button>
+          <button id="queueLeadBtn" class="button secondary">Queue lead</button>
+          <button id="logContactBtn" class="button secondary">Log contact</button>
+          <button id="removeOutreachBtn" class="button ghost">Remove</button>
+        </div>
+        <div class="status-note">Current stage: ${lead.outreach_status ? esc(prettyTag(lead.outreach_status)) : 'not in outreach'}${lead.last_contacted_at ? ' · last contacted ' + esc(lead.last_contacted_at.slice(0,10)) : ''}</div>
+      </div>
+
+      <div class="detail-section"><h3>Message preview</h3>
+        <label class="filter-label">Template</label>
+        <select id="previewTemplate">${(crmMeta.templates || []).filter(t => t.active).map(t => `<option value="${t.id}">${esc(t.channel)} · ${esc(t.name)}</option>`).join('')}</select>
+        <div id="templatePreview" class="template-preview">Choose a template to preview it with this lead.</div>
+      </div>
+
+      <div class="detail-section"><h3>Outreach history</h3><div id="outreachEvents" class="status-note">Loading…</div></div>
     `;
     document.querySelectorAll('[data-copy]').forEach(btn => btn.addEventListener('click', async (ev) => {
       ev.stopPropagation();
       await navigator.clipboard.writeText(btn.dataset.copy);
       showToast('Copied');
     }));
+    wireDetailCrm(lead);
   } catch (e) {
     els.detailContent.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
   }
@@ -269,7 +318,7 @@ function wireEvents() {
       resetPageAndLoad();
     });
   });
-  [els.stateFilter, els.countryFilter, els.fitFilter, els.contactFilter, els.authorityFilter, els.sourceFilter, els.freightFilter, els.sortFilter, els.fleetMin, els.fleetMax].forEach(el => {
+  [els.stateFilter, els.countryFilter, els.fitFilter, els.contactFilter, els.authorityFilter, els.sourceFilter, els.pipelineFilter, els.freightFilter, els.sortFilter, els.fleetMin, els.fleetMax].forEach(el => {
     el.addEventListener('change', resetPageAndLoad);
   });
   els.searchInput.addEventListener('input', debounce(resetPageAndLoad, 400));
@@ -285,11 +334,21 @@ function wireEvents() {
     state.months = 9; state.page = 1;
     document.querySelectorAll('#monthsSegment button').forEach(b => b.classList.toggle('active', b.dataset.months === '9'));
     els.fleetMin.value = 1; els.fleetMax.value = 5; els.stateFilter.value = ''; els.countryFilter.value = 'US'; els.fitFilter.value = 'target';
-    els.contactFilter.value = 'email_phone'; els.authorityFilter.value = 'active'; els.sourceFilter.value = 'all'; els.freightFilter.value = 'all';
+    els.contactFilter.value = 'email_phone'; els.authorityFilter.value = 'active'; els.sourceFilter.value = 'all'; els.pipelineFilter.value = 'all'; els.freightFilter.value = 'all';
     els.sortFilter.value = 'newest'; els.searchInput.value = ''; els.pageSize.value = '50';
     loadLeads();
   });
   els.refreshBtn.addEventListener('click', startRefresh);
+  els.selectPage.addEventListener('click', ev => ev.stopPropagation());
+  els.selectPage.addEventListener('change', () => {
+    document.querySelectorAll('.lead-select').forEach(box => {
+      box.checked = els.selectPage.checked;
+      if (box.checked) state.selectedDots.add(String(box.dataset.dot));
+      else state.selectedDots.delete(String(box.dataset.dot));
+    });
+    updateBulkBar();
+  });
+  els.queueSelectedBtn.addEventListener('click', queueSelectedLeads);
   els.drawerClose.addEventListener('click', closeDrawer);
   els.drawerBackdrop.addEventListener('click', closeDrawer);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
@@ -328,7 +387,281 @@ async function pollRefresh() {
   tick();
 }
 
+async function postJson(url, payload) {
+  return fetchJson(url, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(payload),
+  });
+}
+
+async function ensureCrmMeta(force=false) {
+  if (force) crmMetaPromise = null;
+  if (!crmMetaPromise) {
+    crmMetaPromise = fetchJson('/api/outreach/meta').then(meta => {
+      crmMeta = meta;
+      updateQueueCount();
+      return meta;
+    }).catch(e => {
+      crmMetaPromise = null;
+      throw e;
+    });
+  }
+  return crmMetaPromise;
+}
+function updateQueueCount() {
+  const total = Object.values(crmMeta.counts || {}).reduce((a,b) => a + Number(b || 0), 0);
+  els.queueCount.textContent = total ? fmtNum(total) : '';
+  const current = els.bulkSequence.value;
+  els.bulkSequence.innerHTML = '<option value="">No funnel</option>' + (crmMeta.sequences || []).filter(s => s.active).map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
+  els.bulkSequence.value = current;
+}
+
+function updateBulkBar() {
+  const count = state.selectedDots.size;
+  els.selectedCount.textContent = `${fmtNum(count)} selected`;
+  els.bulkBar.classList.toggle('hidden', count === 0);
+  if (els.selectPage) {
+    const boxes = Array.from(document.querySelectorAll('.lead-select'));
+    els.selectPage.checked = boxes.length > 0 && boxes.every(box => box.checked);
+  }
+}
+
+async function queueSelectedLeads() {
+  const dots = Array.from(state.selectedDots);
+  if (!dots.length) return;
+  els.queueSelectedBtn.disabled = true;
+  try {
+    await postJson('/api/outreach/bulk', {
+      dot_numbers: dots,
+      status: 'queued',
+      assigned_campaign: els.bulkCampaign.value || 'default',
+      sequence_id: els.bulkSequence.value ? Number(els.bulkSequence.value) : null,
+      event_type: 'bulk_queued',
+    });
+    showToast(`${fmtNum(dots.length)} leads queued`);
+    state.selectedDots.clear();
+    await ensureCrmMeta(true);
+    await Promise.all([loadLeads(), loadOutreachQueue()]);
+  } catch (e) {
+    showToast(e.message);
+  } finally {
+    els.queueSelectedBtn.disabled = false;
+  }
+}
+
+function detailPayload(existing={}) {
+  return {
+    status: $('detailStatus')?.value || 'queued',
+    assigned_campaign: $('detailCampaign')?.value || 'default',
+    next_follow_up: $('detailFollowUp')?.value || null,
+    sequence_id: $('detailSequence')?.value ? Number($('detailSequence').value) : null,
+    notes: $('detailNotes')?.value || '',
+    ...existing,
+  };
+}
+
+async function loadTemplatePreview(dot, templateId) {
+  const box = $('templatePreview');
+  if (!box || !templateId) return;
+  box.textContent = 'Loading preview…';
+  try {
+    const p = await fetchJson(`/api/outreach/preview?template_id=${encodeURIComponent(templateId)}&dot_number=${encodeURIComponent(dot)}`);
+    box.textContent = (p.subject ? `Subject: ${p.subject}\n\n` : '') + p.body;
+  } catch (e) {
+    box.textContent = e.message;
+  }
+}
+
+async function loadOutreachEvents(dot) {
+  const box = $('outreachEvents');
+  if (!box) return;
+  try {
+    const data = await fetchJson('/api/outreach/events/' + encodeURIComponent(dot));
+    if (!data.rows.length) {
+      box.textContent = 'No outreach events yet.';
+      return;
+    }
+    box.innerHTML = data.rows.map(ev => `<div style="margin-bottom:8px"><strong>${esc(prettyTag(ev.event_type))}</strong> · ${esc((ev.created_at || '').slice(0,16).replace('T',' '))}<br><span class="muted">${esc(ev.channel || '')}${ev.notes ? ' · ' + esc(ev.notes) : ''}</span></div>`).join('');
+  } catch {
+    box.textContent = 'No outreach events yet.';
+  }
+}
+
+function wireDetailCrm(lead) {
+  const dot = lead.dot_number;
+  const save = async (extra={}, message='Outreach saved') => {
+    try {
+      await postJson('/api/outreach/leads/' + encodeURIComponent(dot), detailPayload(extra));
+      showToast(message);
+      await Promise.all([ensureCrmMeta(true), loadOutreachEvents(dot)]);
+      loadOutreachQueue();
+      loadLeads();
+    } catch (e) { showToast(e.message); }
+  };
+  $('saveOutreachBtn')?.addEventListener('click', () => save());
+  $('queueLeadBtn')?.addEventListener('click', () => save({status: 'queued', event_type: 'queued'}, 'Lead queued'));
+  $('logContactBtn')?.addEventListener('click', () => save({status: 'contacted', last_contacted_at: new Date().toISOString(), event_type: 'contact_logged', channel: 'email'}, 'Contact logged'));
+  $('removeOutreachBtn')?.addEventListener('click', async () => {
+    if (!window.confirm('Remove this lead from outreach? Notes and status will be deleted.')) return;
+    try {
+      await fetchJson('/api/outreach/leads/' + encodeURIComponent(dot), {method: 'DELETE'});
+      showToast('Removed from outreach');
+      closeDrawer();
+      await ensureCrmMeta(true);
+      loadOutreachQueue();
+      loadLeads();
+    } catch (e) { showToast(e.message); }
+  });
+  const templateSelect = $('previewTemplate');
+  templateSelect?.addEventListener('change', () => loadTemplatePreview(dot, templateSelect.value));
+  if (templateSelect?.value) loadTemplatePreview(dot, templateSelect.value);
+  loadOutreachEvents(dot);
+}
+
+function outreachRowHtml(row) {
+  const company = row.legal_name || `DOT ${row.dot_number}`;
+  return `<tr data-dot="${esc(row.dot_number)}">
+    <td class="company-cell"><div class="company-name">${esc(company)}</div><div class="company-sub">${esc(row.company_officer || row.dot_number || '')}</div></td>
+    <td>${outreachBadge(row.status)}</td>
+    <td>${contactHtml(row)}</td>
+    <td class="nowrap"><strong>${esc((row.next_follow_up || '').slice(0,10) || '—')}</strong><br><span class="muted">${esc((row.last_contacted_at || '').slice(0,10) || '')}</span></td>
+    <td>${esc(row.assigned_campaign || 'default')}</td>
+    <td><span class="muted">${esc((row.notes || '').slice(0,140))}</span></td>
+  </tr>`;
+}
+
+async function loadOutreachQueue() {
+  if (!els.outreachBody) return;
+  els.outreachBody.innerHTML = '<tr><td colspan="6" class="empty">Loading outreach queue…</td></tr>';
+  try {
+    const p = new URLSearchParams({status: els.queueStatus.value || 'all', page_size: '500'});
+    if (els.queueSearch.value.trim()) p.set('q', els.queueSearch.value.trim());
+    const data = await fetchJson('/api/outreach/leads?' + p.toString());
+    els.outreachBody.innerHTML = data.rows.length ? data.rows.map(outreachRowHtml).join('') : '<tr><td colspan="6" class="empty">No leads in this outreach stage.</td></tr>';
+    document.querySelectorAll('#outreachBody tr[data-dot]').forEach(tr => tr.addEventListener('click', () => openDetail(tr.dataset.dot)));
+  } catch (e) {
+    els.outreachBody.innerHTML = `<tr><td colspan="6" class="empty">${esc(e.message)}</td></tr>`;
+  }
+}
+
+function renderTemplateList(selectedId=null) {
+  const templates = crmMeta.templates || [];
+  els.templateList.innerHTML = templates.map(t => `<div class="item-row ${Number(selectedId) === Number(t.id) ? 'active' : ''}" data-template-id="${t.id}"><div class="item-title">${esc(t.name)}</div><div class="item-sub">${esc(t.channel)} · ${esc(t.subject || 'no subject')}</div></div>`).join('') || '<div class="empty">No templates yet.</div>';
+  document.querySelectorAll('[data-template-id]').forEach(row => row.addEventListener('click', () => {
+    const t = templates.find(x => Number(x.id) === Number(row.dataset.templateId));
+    if (t) selectTemplate(t);
+  }));
+  if (!selectedId && templates.length && !els.templateId.value) selectTemplate(templates[0]);
+}
+function selectTemplate(t) {
+  els.templateId.value = t.id;
+  els.templateChannel.value = t.channel;
+  els.templateName.value = t.name;
+  els.templateSubject.value = t.subject || '';
+  els.templateBody.value = t.body || '';
+  renderTemplateList(t.id);
+}
+function newTemplate() {
+  els.templateId.value = '';
+  els.templateChannel.value = 'email';
+  els.templateName.value = '';
+  els.templateSubject.value = '';
+  els.templateBody.value = '';
+  renderTemplateList(-1);
+}
+async function saveTemplate() {
+  try {
+    await postJson('/api/templates', {
+      id: els.templateId.value ? Number(els.templateId.value) : undefined,
+      channel: els.templateChannel.value,
+      name: els.templateName.value,
+      subject: els.templateSubject.value,
+      body: els.templateBody.value,
+      active: 1,
+    });
+    await ensureCrmMeta(true);
+    renderTemplateList();
+    renderSequenceList();
+    showToast('Template saved');
+  } catch (e) { showToast(e.message); }
+}
+
+function renderSequenceList(selectedId=null) {
+  const sequences = crmMeta.sequences || [];
+  els.sequenceList.innerHTML = sequences.map(s => `<div class="item-row ${Number(selectedId) === Number(s.id) ? 'active' : ''}" data-sequence-id="${s.id}"><div class="item-title">${esc(s.name)}</div><div class="item-sub">${(s.steps || []).length} steps · ${esc(s.description || '')}</div></div>`).join('') || '<div class="empty">No funnels yet.</div>';
+  document.querySelectorAll('[data-sequence-id]').forEach(row => row.addEventListener('click', () => {
+    const s = sequences.find(x => Number(x.id) === Number(row.dataset.sequenceId));
+    if (s) selectSequence(s);
+  }));
+  if (!selectedId && sequences.length && !els.sequenceId.value) selectSequence(sequences[0]);
+}
+function selectSequence(s) {
+  els.sequenceId.value = s.id;
+  els.sequenceName.value = s.name;
+  els.sequenceDescription.value = s.description || '';
+  els.sequenceSteps.value = JSON.stringify((s.steps || []).map(step => ({delay_days: step.delay_days, channel: step.channel, template_id: step.template_id, instructions: step.instructions || ''})), null, 2);
+  renderSequenceList(s.id);
+}
+function newSequence() {
+  const firstTemplate = (crmMeta.templates || [])[0]?.id || null;
+  els.sequenceId.value = '';
+  els.sequenceName.value = '';
+  els.sequenceDescription.value = '';
+  els.sequenceSteps.value = JSON.stringify([{delay_days: 0, channel: 'email', template_id: firstTemplate, instructions: ''}], null, 2);
+  renderSequenceList(-1);
+}
+async function saveSequence() {
+  try {
+    let steps;
+    try { steps = JSON.parse(els.sequenceSteps.value || '[]'); } catch { throw new Error('Steps JSON is invalid'); }
+    if (!Array.isArray(steps)) throw new Error('Steps JSON must be an array');
+    await postJson('/api/sequences', {
+      id: els.sequenceId.value ? Number(els.sequenceId.value) : undefined,
+      name: els.sequenceName.value,
+      description: els.sequenceDescription.value,
+      steps,
+      active: 1,
+    });
+    await ensureCrmMeta(true);
+    renderSequenceList();
+    showToast('Funnel saved');
+  } catch (e) { showToast(e.message); }
+}
+
+function switchView(viewId) {
+  document.querySelectorAll('.view-section').forEach(v => v.classList.toggle('hidden', v.id !== viewId));
+  document.querySelectorAll('.nav-tab').forEach(t => t.classList.toggle('active', t.dataset.view === viewId));
+  if (viewId === 'outreachView') {
+    ensureCrmMeta().then(loadOutreachQueue).catch(e => showToast(e.message));
+  } else if (viewId === 'templatesView') {
+    ensureCrmMeta().then(() => {
+      renderTemplateList(els.templateId.value || null);
+      renderSequenceList(els.sequenceId.value || null);
+    }).catch(e => showToast(e.message));
+  }
+}
+
+function wireCrmEvents() {
+  document.querySelectorAll('.nav-tab').forEach(btn => btn.addEventListener('click', () => switchView(btn.dataset.view)));
+  els.queueStatus.addEventListener('change', loadOutreachQueue);
+  els.queueSearch.addEventListener('input', debounce(loadOutreachQueue, 400));
+  els.exportQueueBtn.addEventListener('click', () => {
+    const p = new URLSearchParams({status: els.queueStatus.value || 'all'});
+    window.location.href = '/api/outreach/export.csv?' + p.toString();
+  });
+  els.saveTemplateBtn.addEventListener('click', saveTemplate);
+  els.newTemplateBtn.addEventListener('click', newTemplate);
+  els.saveSequenceBtn.addEventListener('click', saveSequence);
+  els.newSequenceBtn.addEventListener('click', newSequence);
+}
+
 wireEvents();
+wireCrmEvents();
+ensureCrmMeta().then(() => {
+  renderTemplateList();
+  renderSequenceList();
+}).catch(() => {});
 loadStats();
 loadFilterOptions();
 loadLeads();

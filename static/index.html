@@ -21,6 +21,12 @@
       </div>
     </header>
 
+    <nav class="app-nav" aria-label="Workspace navigation">
+      <button class="nav-tab active" data-view="leadsView">Lead search</button>
+      <button class="nav-tab" data-view="outreachView">Outreach queue <span id="queueCount" class="nav-count"></span></button>
+      <button class="nav-tab" data-view="templatesView">Templates & funnels</button>
+    </nav>
+
     <section class="stats-grid" id="statsGrid">
       <div class="stat-card skeleton"></div>
       <div class="stat-card skeleton"></div>
@@ -28,7 +34,7 @@
       <div class="stat-card skeleton"></div>
     </section>
 
-    <main class="workspace">
+    <main class="workspace view-section" id="leadsView">
       <aside class="filters-panel">
         <div class="panel-title">Lead filters</div>
 
@@ -91,6 +97,21 @@
           <option value="cell">Has cell</option>
         </select>
 
+        <label class="filter-label" for="pipelineFilter">Outreach stage</label>
+        <select id="pipelineFilter">
+          <option value="all" selected>Any outreach stage</option>
+          <option value="not_in_outreach">Not in outreach</option>
+          <option value="in_outreach">In outreach</option>
+          <option value="queued">Queued</option>
+          <option value="contacted">Contacted</option>
+          <option value="follow_up">Follow-up due</option>
+          <option value="positive">Positive</option>
+          <option value="not_interested">Not interested</option>
+          <option value="nurture">Nurture</option>
+          <option value="do_not_contact">Do not contact</option>
+          <option value="closed">Closed</option>
+        </select>
+
         <label class="filter-label" for="authorityFilter">Authority status</label>
         <select id="authorityFilter">
           <option value="all">Any authority status</option>
@@ -139,10 +160,18 @@
           </div>
         </div>
 
+        <div id="bulkBar" class="bulk-bar hidden">
+          <span id="selectedCount">0 selected</span>
+          <input id="bulkCampaign" value="default" aria-label="Campaign name" />
+          <select id="bulkSequence" aria-label="Funnel"></select>
+          <button id="queueSelectedBtn" class="button primary">Queue selected</button>
+        </div>
+
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
+                <th class="select-col"><input id="selectPage" type="checkbox" aria-label="Select page" /></th>
                 <th>Company</th>
                 <th>DOT / MC</th>
                 <th>Age</th>
@@ -154,7 +183,7 @@
               </tr>
             </thead>
             <tbody id="leadsBody">
-              <tr><td colspan="8" class="empty">Loading…</td></tr>
+              <tr><td colspan="9" class="empty">Loading…</td></tr>
             </tbody>
           </table>
         </div>
@@ -166,6 +195,85 @@
         </div>
       </section>
     </main>
+
+    <section class="view-section hidden crm-panel" id="outreachView">
+      <div class="section-header">
+        <div>
+          <h2>Outreach queue</h2>
+          <p>Saved leads, pipeline stages, notes, and follow-up dates. This data survives FMCSA refreshes.</p>
+        </div>
+        <div class="section-actions">
+          <select id="queueStatus">
+            <option value="all">All stages</option>
+            <option value="queued" selected>Queued</option>
+            <option value="contacted">Contacted</option>
+            <option value="follow_up">Follow-up due</option>
+            <option value="positive">Positive</option>
+            <option value="not_interested">Not interested</option>
+            <option value="nurture">Nurture</option>
+            <option value="do_not_contact">Do not contact</option>
+            <option value="closed">Closed</option>
+          </select>
+          <input id="queueSearch" type="search" placeholder="Search queue…" />
+          <button id="exportQueueBtn" class="button secondary">Export queue CSV</button>
+        </div>
+      </div>
+      <div class="table-wrap queue-table-wrap">
+        <table>
+          <thead><tr><th>Company</th><th>Stage</th><th>Contact</th><th>Next follow-up</th><th>Campaign</th><th>Notes</th></tr></thead>
+          <tbody id="outreachBody"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="view-section hidden crm-panel" id="templatesView">
+      <div class="section-header">
+        <div>
+          <h2>Templates & follow-up funnels</h2>
+          <p>Original editable messaging. SMS templates are intended only after positive reply or explicit opt-in.</p>
+        </div>
+      </div>
+      <div class="template-grid">
+        <div class="crm-card">
+          <div class="card-heading">
+            <h3>Templates</h3>
+            <button id="newTemplateBtn" class="button secondary">New template</button>
+          </div>
+          <div id="templateList" class="item-list"></div>
+          <div class="editor-form">
+            <input type="hidden" id="templateId" />
+            <label class="filter-label">Channel</label>
+            <select id="templateChannel"><option value="email">Email</option><option value="sms">SMS after opt-in</option><option value="call">Call script</option></select>
+            <label class="filter-label">Name</label>
+            <input id="templateName" />
+            <label class="filter-label">Subject</label>
+            <input id="templateSubject" placeholder="Email only" />
+            <label class="filter-label">Body</label>
+            <textarea id="templateBody" rows="9"></textarea>
+            <div class="form-actions"><button id="saveTemplateBtn" class="button primary">Save template</button></div>
+            <p class="help-text">Variables: {{company_name}}, {{officer_first_name}}, {{state}}, {{power_units}}, {{dot_number}}, {{docket_number}}, {{sender_name}}, {{sender_postal_address}}</p>
+          </div>
+        </div>
+        <div class="crm-card">
+          <div class="card-heading">
+            <h3>Funnels</h3>
+            <button id="newSequenceBtn" class="button secondary">New funnel</button>
+          </div>
+          <div id="sequenceList" class="item-list"></div>
+          <div class="editor-form">
+            <input type="hidden" id="sequenceId" />
+            <label class="filter-label">Name</label>
+            <input id="sequenceName" />
+            <label class="filter-label">Description</label>
+            <textarea id="sequenceDescription" rows="3"></textarea>
+            <label class="filter-label">Steps JSON</label>
+            <textarea id="sequenceSteps" rows="10" spellcheck="false"></textarea>
+            <div class="form-actions"><button id="saveSequenceBtn" class="button primary">Save funnel</button></div>
+            <p class="help-text">Each step: {"delay_days":0,"channel":"email","template_id":1,"instructions":"optional"}</p>
+          </div>
+        </div>
+      </div>
+    </section>
   </div>
 
   <div class="drawer-backdrop" id="drawerBackdrop"></div>

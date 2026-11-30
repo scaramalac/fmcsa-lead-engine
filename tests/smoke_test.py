@@ -33,7 +33,12 @@ def main():
     assert detail["dot_number"] == first["dot_number"]
     csv_body = get("/api/export.csv?months=3&fleet_min=1&fleet_max=5&country=US&authority=active&contact=email_phone")
     assert b"dot_number" in csv_body[:500]
-    print("smoke checks passed", {"total_leads": stats["total_leads"], "target_3m": leads["total"]})
+    meta = get_json("/api/outreach/meta")
+    assert len(meta["templates"]) >= 3
+    assert meta["sequences"], "no outreach sequences seeded"
+    preview = get_json(f"/api/outreach/preview?template_id={meta['templates'][0]['id']}&dot_number={first['dot_number']}")
+    assert first["legal_name"].lower() in preview["body"].lower()
+    print("smoke checks passed", {"total_leads": stats["total_leads"], "target_3m": leads["total"], "templates": len(meta["templates"])})
 
 
 if __name__ == "__main__":

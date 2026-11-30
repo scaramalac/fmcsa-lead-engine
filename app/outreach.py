@@ -1,0 +1,504 @@
+"""Durable outreach CRM layer.
+
+Kept in a separate SQLite database because the FMCSA lead database is rebuilt
+atomically during refreshes. User-owned pipeline state must survive those rebuilds.
+"""
+from __future__ import annotations
+
+import csv
+import io
+import json
+import re
+import sqlite3
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import StreamingResponse
+
+ROOT = Path(__file__).resolve().parents[1]
+OUTREACH_DB_PATH = ROOT / "data" / "outreach.db"
+FMCSA_DB_PATH = ROOT / "data" / "fmcsa_leads.db"
+
+STATUSES = [
+    "queued",
+    "contacted",
+    "follow_up",
+    "positive",
+    "not_interested",
+    "nurture",
+    "do_not_contact",
+    "closed",
+]
+
+router = APIRouter()
+
+
+def now_iso() -> str:
+    return datetime.utcnow().isoformat(timespec="seconds") + "Z"
+
+
+def connect() -> sqlite3.Connection:
+    conn = sqlite3.connect(OUTREACH_DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def rows(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
+    return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+
+def init_outreach_db() -> None:
+    OUTREACH_DB_PATH.parent.mkdir(exist_ok=True)
+    conn = connect()
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS outreach_leads (
+                dot_number TEXT PRIMARY KEY,
+                status TEXT NOT NULL DEFAULT 'queued',
+                assigned_campaign TEXT NOT NULL DEFAULT 'default',
+                notes TEXT NOT NULL DEFAULT '',
+                next_follow_up TEXT,
+                last_contacted_at TEXT,
+                sequence_id INTEGER,
+                current_step INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS outreach_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                dot_number TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                channel TEXT,
+                template_id INTEGER,
+                sequence_id INTEGER,
+                notes TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS templates (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                channel TEXT NOT NULL CHECK(channel IN ('email','sms','call')),
+                name TEXT NOT NULL,
+                subject TEXT NOT NULL DEFAULT '',
+                body TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS sequences (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS sequence_steps (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                sequence_id INTEGER NOT NULL,
+                step_order INTEGER NOT NULL,
+                delay_days INTEGER NOT NULL DEFAULT 0,
+                channel TEXT NOT NULL CHECK(channel IN ('email','sms','call')),
+                template_id INTEGER,
+                instructions TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_outreach_status ON outreach_leads(status);
+            CREATE INDEX IF NOT EXISTS idx_outreach_followup ON outreach_leads(next_follow_up);
+            CREATE INDEX IF NOT EXISTS idx_events_dot ON outreach_events(dot_number, created_at);
+            """
+        )
+        seed_defaults(conn)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def seed_defaults(conn: sqlite3.Connection) -> None:
+    if conn.execute("SELECT count(*) FROM templates").fetchone()[0]:
+        return
+    ts = now_iso()
+    templates = [
+        (
+            "email",
+            "New authority — capacity question",
+            "Are you already covered for dispatch support?",
+            "Hi {{officer_first_name}},\n\nI saw {{company_name}} recently received operating authority in {{state}}.\n\nAre you already covered for dispatch and back-office support, or are you handling that yourself right now?\n\nIf useful, I can send a short breakdown of how we help new small carriers get loads, paperwork, and setup organized.\n\nBest,\n{{sender_name}}\n{{sender_postal_address}}\n\nIf this is not relevant, reply \"no thanks\" and I will remove you.",
+        ),
+        (
+            "email",
+            "Same-thread bump",
+            "Re: {{previous_subject}}",
+            "Hi {{officer_first_name}},\n\nJust bringing this back up. Are you handling dispatch/back-office internally, or is that still open?\n\nA simple yes or no is fine.\n\nBest,\n{{sender_name}}\n{{sender_postal_address}}\n\nIf this is not relevant, reply \"no thanks\" and I will remove you.",
+        ),
+        (
+            "email",
+            "Close the loop",
+            "Should I close this out?",
+            "Hi {{officer_first_name}},\n\nI do not want to keep cluttering your inbox. Should I close this out for now, or would it help to see the quick overview for {{company_name}}?\n\nBest,\n{{sender_name}}\n{{sender_postal_address}}\n\nIf this is not relevant, reply \"no thanks\" and I will remove you.",
+        ),
+        (
+            "sms",
+            "Positive reply — scheduling",
+            "",
+            "Hi {{officer_first_name}}, thanks for your reply. This is {{sender_name}}. Would you prefer a quick call today/tomorrow, or should I send the short overview here first?",
+        ),
+        (
+            "call",
+            "Manual call opener",
+            "",
+            "Hi {{officer_first_name}}, this is {{sender_name}}. I emailed because {{company_name}} recently received authority. Quick question: are you already covered for dispatch and back-office support, or are you handling that yourself?",
+        ),
+    ]
+    ids = {}
+    for channel, name, subject, body in templates:
+        cur = conn.execute(
+            "INSERT INTO templates(channel,name,subject,body,active,created_at,updated_at) VALUES(?,?,?,?,1,?,?)",
+            (channel, name, subject, body, ts, ts),
+        )
+        ids[name] = cur.lastrowid
+    cur = conn.execute(
+        "INSERT INTO sequences(name,description,active,created_at,updated_at) VALUES(?,?,1,?,?)",
+        ("New authority email-first funnel", "Cold email sequence; SMS only after a positive reply or explicit opt-in.", ts, ts),
+    )
+    seq_id = cur.lastrowid
+    steps = [
+        (1, 0, "email", ids["New authority — capacity question"], "Initial cold email. Honor unsubscribe immediately."),
+        (2, 1, "email", ids["Same-thread bump"], "Send as a same-thread reply."),
+        (3, 3, "email", ids["Close the loop"], "Final email for now."),
+        (4, 7, "call", ids["Manual call opener"], "Manual call only after DNC scrub; do not use automated voice or ringless voicemail."),
+        (5, 0, "sms", ids["Positive reply — scheduling"], "Use only after positive reply or explicit opt-in."),
+    ]
+    conn.executemany(
+        "INSERT INTO sequence_steps(sequence_id,step_order,delay_days,channel,template_id,instructions) VALUES(?,?,?,?,?,?)",
+        [(seq_id, *step) for step in steps],
+    )
+
+
+def template_list(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    return rows(conn, "SELECT * FROM templates ORDER BY active DESC, id")
+
+
+def sequence_list(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    seqs = rows(conn, "SELECT * FROM sequences ORDER BY active DESC, id")
+    for seq in seqs:
+        seq["steps"] = rows(conn, "SELECT * FROM sequence_steps WHERE sequence_id=? ORDER BY step_order", (seq["id"],))
+    return seqs
+
+
+def upsert_outreach(dot: str, payload: dict[str, Any], event_type: str | None = None) -> dict[str, Any]:
+    allowed = {"status", "assigned_campaign", "notes", "next_follow_up", "last_contacted_at", "sequence_id", "current_step"}
+    updates = {k: payload.get(k) for k in allowed if k in payload}
+    if "status" in updates and updates["status"] not in STATUSES:
+        raise HTTPException(status_code=400, detail="Invalid outreach status")
+    conn = connect()
+    try:
+        existing = conn.execute("SELECT * FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
+        ts = now_iso()
+        if updates.get("sequence_id") and "next_follow_up" not in updates:
+            sequence_changed = not existing or str(existing["sequence_id"] or "") != str(updates.get("sequence_id"))
+            if sequence_changed or not (existing and existing["next_follow_up"]):
+                step = conn.execute("SELECT delay_days FROM sequence_steps WHERE sequence_id=? ORDER BY step_order LIMIT 1", (updates["sequence_id"],)).fetchone()
+                updates["next_follow_up"] = (date.today() + timedelta(days=int(step["delay_days"] if step else 0))).isoformat()
+        if existing:
+            assignments = []
+            params = []
+            for key, value in updates.items():
+                assignments.append(f"{key}=?")
+                params.append(value)
+            assignments.append("updated_at=?")
+            params.extend([ts, dot])
+            conn.execute(f"UPDATE outreach_leads SET {','.join(assignments)} WHERE dot_number=?", params)
+        else:
+            conn.execute(
+                "INSERT INTO outreach_leads(dot_number,status,assigned_campaign,notes,next_follow_up,last_contacted_at,sequence_id,current_step,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (
+                    dot,
+                    updates.get("status") or "queued",
+                    updates.get("assigned_campaign") or "default",
+                    updates.get("notes") or "",
+                    updates.get("next_follow_up"),
+                    updates.get("last_contacted_at"),
+                    updates.get("sequence_id"),
+                    int(updates.get("current_step") or 0),
+                    ts,
+                    ts,
+                ),
+            )
+        if event_type:
+            conn.execute(
+                "INSERT INTO outreach_events(dot_number,event_type,channel,template_id,sequence_id,notes,created_at) VALUES(?,?,?,?,?,?,?)",
+                (dot, event_type, payload.get("channel"), payload.get("template_id"), payload.get("sequence_id"), payload.get("event_notes") or payload.get("notes") or "", ts),
+            )
+        conn.commit()
+        row = conn.execute("SELECT * FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
+        return dict(row)
+    finally:
+        conn.close()
+
+
+@router.get("/api/outreach/meta")
+def outreach_meta():
+    conn = connect()
+    try:
+        return {
+            "statuses": STATUSES,
+            "templates": template_list(conn),
+            "sequences": sequence_list(conn),
+            "counts": {r["status"]: r["n"] for r in conn.execute("SELECT status,count(*) n FROM outreach_leads GROUP BY status")},
+        }
+    finally:
+        conn.close()
+
+
+@router.post("/api/outreach/leads/{dot_number}")
+def save_outreach_lead(dot_number: str, payload: dict[str, Any]):
+    return upsert_outreach(dot_number, payload, payload.get("event_type"))
+
+
+@router.delete("/api/outreach/leads/{dot_number}")
+def remove_outreach_lead(dot_number: str):
+    conn = connect()
+    try:
+        conn.execute("DELETE FROM outreach_leads WHERE dot_number=?", (dot_number,))
+        conn.execute(
+            "INSERT INTO outreach_events(dot_number,event_type,notes,created_at) VALUES(?,?,?,?)",
+            (dot_number, "removed_from_outreach", "", now_iso()),
+        )
+        conn.commit()
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+@router.post("/api/outreach/bulk")
+def bulk_save_outreach(payload: dict[str, Any]):
+    dots = [str(x) for x in (payload.get("dot_numbers") or []) if str(x).strip()]
+    if not dots:
+        raise HTTPException(status_code=400, detail="dot_numbers is required")
+    if len(dots) > 500:
+        raise HTTPException(status_code=400, detail="Bulk updates are limited to 500 leads")
+    base = {
+        "status": payload.get("status") or "queued",
+        "assigned_campaign": payload.get("assigned_campaign") or "default",
+        "sequence_id": payload.get("sequence_id"),
+        "event_type": payload.get("event_type") or "bulk_queued",
+    }
+    for dot in dots:
+        upsert_outreach(dot, base, base["event_type"])
+    return {"ok": True, "updated": len(dots)}
+
+
+@router.post("/api/outreach/leads/{dot_number}/events")
+def add_outreach_event(dot_number: str, payload: dict[str, Any]):
+    event_type = payload.get("event_type") or "note"
+    result = upsert_outreach(dot_number, payload, event_type)
+    return {"ok": True, "lead": result}
+
+
+@router.get("/api/outreach/leads")
+def list_outreach_leads(
+    status: str | None = None,
+    campaign: str | None = None,
+    q: str | None = None,
+    page: int = Query(1),
+    page_size: int = Query(100),
+):
+    if not FMCSA_DB_PATH.exists():
+        raise HTTPException(status_code=503, detail="FMCSA database not built")
+    conn = connect()
+    try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        where = ["1=1"]
+        params: list[Any] = []
+        if status and status != "all":
+            where.append("ol.status=?")
+            params.append(status)
+        if campaign:
+            where.append("ol.assigned_campaign=?")
+            params.append(campaign)
+        if q:
+            like = f"%{q.strip()}%"
+            where.append("(l.legal_name LIKE ? OR l.dba_name LIKE ? OR l.email_address LIKE ? OR ol.dot_number LIKE ? OR l.docket_number LIKE ?)")
+            params.extend([like] * 5)
+        sql_where = " AND ".join(where)
+        total = conn.execute(f"SELECT count(*) FROM outreach_leads ol LEFT JOIN fmcsa.leads l ON l.dot_number=ol.dot_number WHERE {sql_where}", params).fetchone()[0]
+        page = max(page, 1)
+        page_size = min(max(page_size, 10), 500)
+        data = rows(
+            conn,
+            f"""
+            SELECT ol.*, l.legal_name,l.dba_name,l.company_officer,l.email_address,l.phone,l.cell_phone,l.power_units,l.phy_city,l.phy_state,l.qualifying_date,l.fit_category
+            FROM outreach_leads ol LEFT JOIN fmcsa.leads l ON l.dot_number=ol.dot_number
+            WHERE {sql_where}
+            ORDER BY CASE WHEN ol.next_follow_up IS NULL THEN 1 ELSE 0 END, ol.next_follow_up ASC, ol.updated_at DESC
+            LIMIT ? OFFSET ?
+            """,
+            (*params, page_size, (page - 1) * page_size),
+        )
+        return {"rows": data, "total": total, "page": page, "page_size": page_size, "pages": max((total + page_size - 1) // page_size, 1)}
+    finally:
+        conn.close()
+
+
+@router.get("/api/outreach/export.csv")
+def export_outreach(status: str | None = Query("queued"), campaign: str | None = None):
+    if not FMCSA_DB_PATH.exists():
+        raise HTTPException(status_code=503, detail="FMCSA database not built")
+    conn = connect()
+    try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        where = ["1=1"]
+        params: list[Any] = []
+        if status and status != "all":
+            where.append("ol.status=?")
+            params.append(status)
+        if campaign:
+            where.append("ol.assigned_campaign=?")
+            params.append(campaign)
+        data = rows(
+            conn,
+            f"""
+            SELECT ol.status,ol.assigned_campaign,ol.next_follow_up,ol.notes,l.*
+            FROM outreach_leads ol JOIN fmcsa.leads l ON l.dot_number=ol.dot_number
+            WHERE {' AND '.join(where)} ORDER BY ol.updated_at DESC LIMIT 50000
+            """,
+            params,
+        )
+    finally:
+        conn.close()
+    output = io.StringIO()
+    fields = ["email_address", "phone", "cell_phone", "company_officer", "legal_name", "dba_name", "dot_number", "docket_number", "power_units", "phy_city", "phy_state", "qualifying_date", "status", "assigned_campaign", "next_follow_up", "notes"]
+    writer = csv.DictWriter(output, fieldnames=fields)
+    writer.writeheader()
+    for row in data:
+        writer.writerow({k: row.get(k, "") for k in fields})
+    output.seek(0)
+    return StreamingResponse(iter([output.getvalue()]), media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="fmcsa-outreach-queue.csv"'})
+
+
+@router.post("/api/templates")
+def save_template(payload: dict[str, Any]):
+    channel = payload.get("channel") or "email"
+    if channel not in {"email", "sms", "call"}:
+        raise HTTPException(status_code=400, detail="Invalid template channel")
+    if not payload.get("name") or not payload.get("body"):
+        raise HTTPException(status_code=400, detail="Template name and body are required")
+    conn = connect()
+    try:
+        ts = now_iso()
+        template_id = payload.get("id")
+        if template_id:
+            conn.execute(
+                "UPDATE templates SET channel=?,name=?,subject=?,body=?,active=?,updated_at=? WHERE id=?",
+                (channel, payload["name"], payload.get("subject") or "", payload["body"], int(bool(payload.get("active", 1))), ts, template_id),
+            )
+        else:
+            cur = conn.execute(
+                "INSERT INTO templates(channel,name,subject,body,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+                (channel, payload["name"], payload.get("subject") or "", payload["body"], int(bool(payload.get("active", 1))), ts, ts),
+            )
+            template_id = cur.lastrowid
+        conn.commit()
+        return dict(conn.execute("SELECT * FROM templates WHERE id=?", (template_id,)).fetchone())
+    finally:
+        conn.close()
+
+
+@router.delete("/api/templates/{template_id}")
+def delete_template(template_id: int):
+    conn = connect()
+    try:
+        conn.execute("UPDATE templates SET active=0,updated_at=? WHERE id=?", (now_iso(), template_id))
+        conn.commit()
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+@router.post("/api/sequences")
+def save_sequence(payload: dict[str, Any]):
+    name = payload.get("name")
+    if not name:
+        raise HTTPException(status_code=400, detail="Sequence name is required")
+    steps = payload.get("steps") or []
+    conn = connect()
+    try:
+        ts = now_iso()
+        seq_id = payload.get("id")
+        if seq_id:
+            conn.execute("UPDATE sequences SET name=?,description=?,active=?,updated_at=? WHERE id=?", (name, payload.get("description") or "", int(bool(payload.get("active", 1))), ts, seq_id))
+            conn.execute("DELETE FROM sequence_steps WHERE sequence_id=?", (seq_id,))
+        else:
+            cur = conn.execute("INSERT INTO sequences(name,description,active,created_at,updated_at) VALUES(?,?,?,?,?)", (name, payload.get("description") or "", int(bool(payload.get("active", 1))), ts, ts))
+            seq_id = cur.lastrowid
+        for idx, step in enumerate(steps, start=1):
+            channel = step.get("channel") or "email"
+            if channel not in {"email", "sms", "call"}:
+                raise HTTPException(status_code=400, detail=f"Invalid step channel at step {idx}")
+            conn.execute(
+                "INSERT INTO sequence_steps(sequence_id,step_order,delay_days,channel,template_id,instructions) VALUES(?,?,?,?,?,?)",
+                (seq_id, idx, int(step.get("delay_days") or 0), channel, step.get("template_id"), step.get("instructions") or ""),
+            )
+        conn.commit()
+        return {"ok": True, "id": seq_id}
+    finally:
+        conn.close()
+
+
+def first_name(officer: str | None) -> str:
+    if not officer:
+        return "there"
+    cleaned = re.sub(r"[^A-Za-z .'-]", "", officer).strip()
+    return (cleaned.split() or ["there"])[0].title()
+
+
+def render_text(text: str, lead: dict[str, Any], extra: dict[str, Any] | None = None) -> str:
+    values = dict(lead)
+    values.update(
+        {
+            "company_name": lead.get("legal_name") or "your company",
+            "officer_first_name": first_name(lead.get("company_officer")),
+            "state": lead.get("phy_state") or "your state",
+            "sender_name": (extra or {}).get("sender_name") or "Stan",
+            "previous_subject": (extra or {}).get("previous_subject") or "Are you already covered for dispatch support?",
+            "sender_postal_address": (extra or {}).get("sender_postal_address") or "[Add your postal address]",
+        }
+    )
+
+    def repl(match):
+        return str(values.get(match.group(1).strip()) or "")
+
+    return re.sub(r"\{\{\s*([A-Za-z0-9_]+)\s*\}\}", repl, text or "")
+
+
+@router.get("/api/outreach/preview")
+def preview_template(template_id: int, dot_number: str):
+    if not FMCSA_DB_PATH.exists():
+        raise HTTPException(status_code=503, detail="FMCSA database not built")
+    conn = connect()
+    try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        template = conn.execute("SELECT * FROM templates WHERE id=?", (template_id,)).fetchone()
+        lead = conn.execute("SELECT * FROM fmcsa.leads WHERE dot_number=?", (dot_number,)).fetchone()
+        if not template or not lead:
+            raise HTTPException(status_code=404, detail="Template or lead not found")
+        ld = dict(lead)
+        return {
+            "template": dict(template),
+            "lead": ld,
+            "subject": render_text(template["subject"], ld),
+            "body": render_text(template["body"], ld),
+        }
+    finally:
+        conn.close()
+
+
+@router.get("/api/outreach/events/{dot_number}")
+def lead_events(dot_number: str):
+    conn = connect()
+    try:
+        return {"rows": rows(conn, "SELECT * FROM outreach_events WHERE dot_number=? ORDER BY created_at DESC,id DESC LIMIT 100", (dot_number,))}
+    finally:
+        conn.close()

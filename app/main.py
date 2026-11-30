@@ -16,12 +16,16 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.outreach import OUTREACH_DB_PATH, init_outreach_db, router as outreach_router
+
 ROOT = Path(__file__).resolve().parents[1]
 DB_PATH = ROOT / "data" / "fmcsa_leads.db"
 STATIC = ROOT / "static"
 
+init_outreach_db()
 app = FastAPI(title="FMCSA Lead Engine MVP")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
+app.include_router(outreach_router)
 
 
 @app.middleware("http")
@@ -45,6 +49,7 @@ def db() -> sqlite3.Connection:
         raise HTTPException(status_code=503, detail="Database not built yet. Run ingestion first.")
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
+    conn.execute("ATTACH DATABASE ? AS outreachdb", (str(OUTREACH_DB_PATH),))
     return conn
 
 
@@ -82,6 +87,7 @@ def build_filters(
     q: str | None,
     country: str | None,
     source: str | None,
+    pipeline: str | None,
 ) -> tuple[list[str], list[Any]]:
     where = ["1=1"]
     params: list[Any] = []
@@ -132,6 +138,13 @@ def build_filters(
         like = f"%{q.strip()}%"
         where.append("(legal_name LIKE ? OR dba_name LIKE ? OR dot_number LIKE ? OR docket_number LIKE ? OR email_address LIKE ? OR phone LIKE ? OR cell_phone LIKE ? OR company_officer LIKE ?)")
         params.extend([like] * 8)
+    if pipeline == "in_outreach":
+        where.append("EXISTS (SELECT 1 FROM outreachdb.outreach_leads ol WHERE ol.dot_number = leads.dot_number)")
+    elif pipeline == "not_in_outreach":
+        where.append("NOT EXISTS (SELECT 1 FROM outreachdb.outreach_leads ol WHERE ol.dot_number = leads.dot_number)")
+    elif pipeline and pipeline != "all":
+        where.append("EXISTS (SELECT 1 FROM outreachdb.outreach_leads ol WHERE ol.dot_number = leads.dot_number AND ol.status = ?)")
+        params.append(pipeline)
     return where, params
 
 
@@ -149,14 +162,18 @@ SORTS = {
 def query_leads(args: dict[str, Any], paginate: bool = True) -> tuple[list[dict[str, Any]], int]:
     where, params = build_filters(
         args.get("months"), args.get("fleet_min"), args.get("fleet_max"), args.get("state"),
-        args.get("fit"), args.get("contact"), args.get("authority"), args.get("freight"), args.get("q"), args.get("country"), args.get("source"),
+        args.get("fit"), args.get("contact"), args.get("authority"), args.get("freight"), args.get("q"), args.get("country"), args.get("source"), args.get("pipeline"),
     )
     sql_where = " AND ".join(where)
     conn = db()
     try:
         total = conn.execute(f"SELECT count(*) FROM leads WHERE {sql_where}", params).fetchone()[0]
         order = SORTS.get(args.get("sort") or "newest", SORTS["newest"])
-        sql = f"SELECT * FROM leads WHERE {sql_where} ORDER BY {order}"
+        sql = f"""
+            SELECT leads.*, ol.status outreach_status, ol.assigned_campaign, ol.next_follow_up, ol.last_contacted_at, ol.notes outreach_notes
+            FROM leads LEFT JOIN outreachdb.outreach_leads ol ON ol.dot_number = leads.dot_number
+            WHERE {sql_where} ORDER BY {order}
+        """
         qparams = list(params)
         if paginate:
             page = max(int(args.get("page") or 1), 1)
@@ -188,6 +205,7 @@ def api_leads(
     freight: str | None = Query("all"),
     country: str | None = None,
     source: str | None = Query("all"),
+    pipeline: str | None = Query("all"),
     q: str | None = None,
     sort: str = Query("newest"),
     page: int = Query(1),
@@ -208,7 +226,14 @@ def api_leads(
 def api_lead_detail(dot_number: str):
     conn = db()
     try:
-        row = conn.execute("SELECT * FROM leads WHERE dot_number = ?", (dot_number,)).fetchone()
+        row = conn.execute(
+            """
+            SELECT leads.*, ol.status outreach_status, ol.assigned_campaign, ol.next_follow_up, ol.last_contacted_at, ol.notes outreach_notes, ol.sequence_id, ol.current_step
+            FROM leads LEFT JOIN outreachdb.outreach_leads ol ON ol.dot_number = leads.dot_number
+            WHERE leads.dot_number = ?
+            """,
+            (dot_number,),
+        ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Lead not found")
         return lead_dict(row)
@@ -266,6 +291,7 @@ def export_csv(
     freight: str | None = Query("all"),
     country: str | None = None,
     source: str | None = Query("all"),
+    pipeline: str | None = Query("all"),
     q: str | None = None,
     sort: str = Query("newest"),
 ):
@@ -278,6 +304,7 @@ def export_csv(
         "phy_city", "phy_state", "phy_zip", "qualifying_date", "qualifying_source",
         "add_date", "authority_grant_date", "authority_status", "authority_type",
         "fit_category", "freight_tags", "exclusion_tags", "cargo_types",
+        "outreach_status", "assigned_campaign", "next_follow_up", "last_contacted_at", "outreach_notes",
     ]
     writer = csv.DictWriter(output, fieldnames=fields)
     writer.writeheader()
