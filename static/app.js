@@ -810,8 +810,8 @@ async function loadSesMessages() {
   try {
     const data = await fetchJson('/api/ses/messages?limit=25');
     els.sesMessages.textContent = data.rows.length
-      ? data.rows.map(m => `${m.created_at?.slice(0,16).replace('T',' ') || ''} · ${m.status} · DOT ${m.dot_number} · ${m.recipient}${m.error ? ' · ' + m.error : ''}`).join('\n')
-      : 'No SES messages yet.';
+      ? data.rows.map(m => `${m.created_at?.slice(0,16).replace('T',' ') || ''} · ${m.status} · DOT ${m.dot_number} · ${m.recipient} · ${m.open_count ? `opened ${m.open_count}x at ${m.last_opened_at?.slice(0,16).replace('T',' ')}` : 'not opened'}${m.error ? ' · ' + m.error : ''}`).join('\n')
+      : 'No sent messages yet.';
   } catch (e) {
     els.sesMessages.textContent = e.message;
   }

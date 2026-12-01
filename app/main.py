@@ -33,7 +33,7 @@ app.include_router(ses_router)
 @app.middleware("http")
 async def public_access_guard(request, call_next):
     token = os.environ.get("PUBLIC_ACCESS_TOKEN")
-    if not token or request.url.path == "/api/ses/events":
+    if not token or request.url.path == "/api/ses/events" or request.url.path.startswith("/api/track/open/"):
         return await call_next(request)
     valid_query_token = request.query_params.get("access_token") == token
     if request.cookies.get("fmcsa_access") == token or valid_query_token:

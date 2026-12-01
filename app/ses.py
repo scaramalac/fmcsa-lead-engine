@@ -6,6 +6,7 @@ events locally for bounce/complaint suppression.
 """
 from __future__ import annotations
 
+import base64
 import html
 import json
 import os
@@ -18,7 +19,7 @@ from email.message import EmailMessage
 from email.utils import formataddr
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 
 try:
     import boto3
@@ -136,10 +137,13 @@ def mail_client(settings: dict[str, str]):
     return ses_client(settings)
 
 
-def send_email(client, settings: dict[str, str], recipient: str, subject: str, body: str) -> str:
+def send_email(client, settings: dict[str, str], recipient: str, subject: str, body: str, tracking_pixel_url: str = "") -> str:
     require_sender(settings)
     sender_name = settings.get("sender_name") or "Stan"
     html_body = "<html><body>" + html.escape(body).replace("\n", "<br>") + "</body></html>"
+    if tracking_pixel_url:
+        pixel = html.escape(tracking_pixel_url, quote=True)
+        html_body = html_body.replace("</body></html>", f'<img src="{pixel}" width="1" height="1" alt="" style="display:none;border:0;" /></body></html>')
     provider = email_provider(settings)
     if provider in {"gmail", "google", "google_workspace", "workspace"}:
         username = (settings.get("smtp_username") or settings["sender_email"]).strip()
@@ -282,8 +286,16 @@ def record_event(conn: sqlite3.Connection, dot: str, event_type: str, channel: s
     )
 
 
+def tracking_pixel_url(request: Request, token: str) -> str:
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    scheme = request.headers.get("x-forwarded-proto") or request.url.scheme
+    if host.endswith(".trycloudflare.com") or host.endswith(".devinapps.com"):
+        scheme = "https"
+    return f"{scheme}://{host}/api/track/open/{token}.gif"
+
+
 @router.post("/api/ses/send-now")
-def send_now(payload: dict[str, Any]):
+def send_now(payload: dict[str, Any], request: Request):
     if not FMCSA_DB_PATH.exists():
         raise HTTPException(status_code=503, detail="FMCSA database not built")
     dots = [str(x).strip() for x in (payload.get("dot_numbers") or []) if str(x).strip()]
@@ -356,7 +368,8 @@ def send_now(payload: dict[str, Any]):
                 result["items"].append(item)
                 continue
             try:
-                message_id = send_email(client, settings, email, subject, body)
+                tracking_token = secrets.token_urlsafe(18)
+                message_id = send_email(client, settings, email, subject, body, tracking_pixel_url(request, tracking_token))
                 ts = now_iso()
                 existing = conn.execute("SELECT dot_number FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
                 if existing:
@@ -367,8 +380,8 @@ def send_now(payload: dict[str, Any]):
                         (dot, "contacted", "direct-send", "", ts, ts, ts),
                     )
                 conn.execute(
-                    "INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,provider_message_id,status,error,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                    (dot, template_id, lead.get("sequence_id"), 0, email, subject, body, message_id, "sent", "", ts),
+                    "INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,provider_message_id,tracking_token,status,error,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (dot, template_id, lead.get("sequence_id"), 0, email, subject, body, message_id, tracking_token, "sent", "", ts),
                 )
                 record_event(conn, dot, "direct_email_sent", "email", template_id, lead.get("sequence_id"), f"SES message {message_id}")
                 result["sent"] += 1
@@ -392,7 +405,7 @@ def send_now(payload: dict[str, Any]):
 
 
 @router.post("/api/ses/run")
-def run_due_sending(payload: dict[str, Any]):
+def run_due_sending(payload: dict[str, Any], request: Request):
     if not FMCSA_DB_PATH.exists():
         raise HTTPException(status_code=503, detail="FMCSA database not built")
     dry_run = bool(payload.get("dry_run", True))
@@ -464,7 +477,8 @@ def run_due_sending(payload: dict[str, Any]):
                 continue
             try:
                 require_sender(settings)
-                message_id = send_email(client, settings, email, subject, body)
+                tracking_token = secrets.token_urlsafe(18)
+                message_id = send_email(client, settings, email, subject, body, tracking_pixel_url(request, tracking_token))
                 ts = now_iso()
                 following = next_step(conn, int(lead["sequence_id"]), int(step["step_order"]))
                 if following:
@@ -479,8 +493,8 @@ def run_due_sending(payload: dict[str, Any]):
                     (new_status, int(step["step_order"]), follow_up, ts, ts, dot),
                 )
                 conn.execute(
-                    "INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,provider_message_id,status,error,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                    (dot, step["template_id"], lead["sequence_id"], step["step_order"], email, subject, body, message_id, "sent", "", ts),
+                    "INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,provider_message_id,tracking_token,status,error,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (dot, step["template_id"], lead["sequence_id"], step["step_order"], email, subject, body, message_id, tracking_token, "sent", "", ts),
                 )
                 record_event(conn, dot, "email_sent", "email", step["template_id"], lead["sequence_id"], f"SES message {message_id}")
                 result["sent"] += 1
@@ -660,6 +674,31 @@ async def receive_ses_events(request: Request):
         return {"ok": True, "event_type": event_type, "suppressed": suppressed, **detail}
     finally:
         conn.close()
+
+
+@router.get("/api/track/open/{token}.gif")
+def track_open(token: str):
+    conn = connect()
+    try:
+        row = conn.execute("SELECT * FROM sent_messages WHERE tracking_token=?", (token,)).fetchone()
+        if row:
+            ts = now_iso()
+            first_open = not row["opened_at"]
+            conn.execute(
+                "UPDATE sent_messages SET opened_at=coalesce(opened_at,?),open_count=coalesce(open_count,0)+1,last_opened_at=? WHERE id=?",
+                (ts, ts, row["id"]),
+            )
+            if first_open:
+                record_event(conn, row["dot_number"], "email_opened", "email", row["template_id"], row["sequence_id"], row["recipient"])
+            conn.commit()
+    finally:
+        conn.close()
+    pixel = base64.b64decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
+    return Response(
+        content=pixel,
+        media_type="image/gif",
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0", "Pragma": "no-cache"},
+    )
 
 
 @router.get("/api/ses/messages")

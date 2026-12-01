@@ -119,6 +119,10 @@ def init_outreach_db() -> None:
                 subject TEXT NOT NULL DEFAULT '',
                 body TEXT NOT NULL DEFAULT '',
                 provider_message_id TEXT NOT NULL DEFAULT '',
+                tracking_token TEXT NOT NULL DEFAULT '',
+                opened_at TEXT,
+                open_count INTEGER NOT NULL DEFAULT 0,
+                last_opened_at TEXT,
                 status TEXT NOT NULL,
                 error TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL
@@ -135,6 +139,17 @@ def init_outreach_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_sent_messages_created ON sent_messages(created_at);
             """
         )
+        sent_columns = {row["name"] for row in conn.execute("PRAGMA table_info(sent_messages)")}
+        sent_migrations = {
+            "tracking_token": "ALTER TABLE sent_messages ADD COLUMN tracking_token TEXT NOT NULL DEFAULT ''",
+            "opened_at": "ALTER TABLE sent_messages ADD COLUMN opened_at TEXT",
+            "open_count": "ALTER TABLE sent_messages ADD COLUMN open_count INTEGER NOT NULL DEFAULT 0",
+            "last_opened_at": "ALTER TABLE sent_messages ADD COLUMN last_opened_at TEXT",
+        }
+        for column, statement in sent_migrations.items():
+            if column not in sent_columns:
+                conn.execute(statement)
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_sent_messages_tracking ON sent_messages(tracking_token) WHERE tracking_token != ''")
         seed_defaults(conn)
         update_offer_templates(conn)
         conn.commit()
