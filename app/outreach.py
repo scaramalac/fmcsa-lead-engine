@@ -178,6 +178,8 @@ def init_outreach_db() -> None:
             "sender_account_id": "ALTER TABLE sent_messages ADD COLUMN sender_account_id INTEGER",
             "bounced_at": "ALTER TABLE sent_messages ADD COLUMN bounced_at TEXT",
             "replied_at": "ALTER TABLE sent_messages ADD COLUMN replied_at TEXT",
+            "clicked_at": "ALTER TABLE sent_messages ADD COLUMN clicked_at TEXT",
+            "click_count": "ALTER TABLE sent_messages ADD COLUMN click_count INTEGER NOT NULL DEFAULT 0",
         }
         for column, statement in sent_migrations.items():
             if column not in sent_columns:
@@ -185,6 +187,24 @@ def init_outreach_db() -> None:
         queue_columns = {row["name"] for row in conn.execute("PRAGMA table_info(send_queue)")}
         if "sender_account_id" not in queue_columns:
             conn.execute("ALTER TABLE send_queue ADD COLUMN sender_account_id INTEGER")
+        account_columns = {row["name"] for row in conn.execute("PRAGMA table_info(sender_accounts)")}
+        if "warmup_enabled" not in account_columns:
+            conn.execute("ALTER TABLE sender_accounts ADD COLUMN warmup_enabled INTEGER NOT NULL DEFAULT 0")
+        if "ramp_start" not in account_columns:
+            conn.execute("ALTER TABLE sender_accounts ADD COLUMN ramp_start TEXT NOT NULL DEFAULT ''")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS replies (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                dot_number TEXT NOT NULL DEFAULT '',
+                sender TEXT NOT NULL DEFAULT '',
+                subject TEXT NOT NULL DEFAULT '',
+                snippet TEXT NOT NULL DEFAULT '',
+                account_email TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            )
+            """
+        )
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_sent_messages_tracking ON sent_messages(tracking_token) WHERE tracking_token != ''")
         seed_defaults(conn)
         update_offer_templates(conn)

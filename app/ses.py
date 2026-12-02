@@ -58,6 +58,8 @@ SETTING_KEYS = {
     "send_window_end",
     "send_weekdays_only",
     "imap_enabled",
+    "sending_paused",
+    "spintax_enabled",
 }
 
 DEFAULT_SETTINGS = {
@@ -78,6 +80,8 @@ DEFAULT_SETTINGS = {
     "send_window_end": "18:00",
     "send_weekdays_only": "1",
     "imap_enabled": "1",
+    "sending_paused": "0",
+    "spintax_enabled": "1",
 }
 
 
@@ -140,6 +144,40 @@ def require_sender(settings: dict[str, str]) -> None:
         raise HTTPException(status_code=400, detail="Postal address must be configured before live sending")
 
 
+def spintax(text: str) -> str:
+    def repl(match: re.Match) -> str:
+        return random.choice(match.group(1).split("|"))
+    previous = None
+    while previous != text:
+        previous = text
+        text = re.sub(r"\{([^{}]*\|[^{}]*)\}", repl, text, count=1)
+    return text
+
+
+_mx_cache: dict[str, bool] = {}
+
+
+def recipient_valid(email: str) -> bool:
+    if not re.match(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$", email or ""):
+        return False
+    domain = email.rsplit("@", 1)[-1].lower()
+    if domain in _mx_cache:
+        return _mx_cache[domain]
+    ok = True
+    try:
+        import subprocess
+        mx = subprocess.run(["dig", "+short", "+time=3", "+tries=1", "MX", domain], capture_output=True, text=True, timeout=6).stdout.strip()
+        if mx and "communications error" not in mx.lower():
+            ok = True
+        else:
+            a_rec = subprocess.run(["dig", "+short", "+time=3", "+tries=1", "A", domain], capture_output=True, text=True, timeout=6).stdout.strip()
+            ok = bool(a_rec) and "communications error" not in a_rec.lower()
+    except Exception:
+        ok = True
+    _mx_cache[domain] = ok
+    return ok
+
+
 def email_provider(settings: dict[str, str]) -> str:
     return (settings.get("provider") or "ses").strip().lower()
 
@@ -153,7 +191,17 @@ def mail_client(settings: dict[str, str]):
     return ses_client(settings)
 
 
-def send_email(client, settings: dict[str, str], recipient: str, subject: str, body: str, tracking_pixel_url: str = "", unsubscribe_url: str = "", account: dict[str, Any] | None = None) -> str:
+def rewrite_links_for_click_tracking(html_body: str, click_base: str, skip_url: str = "") -> str:
+    def rewrite(match: re.Match) -> str:
+        url = match.group(2)
+        if not url.startswith("http") or (skip_url and url.startswith(skip_url.rsplit("/api/", 1)[0]) and "/api/unsub/" in url):
+            return match.group(0)
+        encoded = base64.urlsafe_b64encode(url.encode()).decode().rstrip("=")
+        return f'{match.group(1)}href="{click_base}?u={encoded}"'
+    return re.sub(r'(<a\s[^>]*?)href="([^"]+)"', rewrite, html_body)
+
+
+def send_email(client, settings: dict[str, str], recipient: str, subject: str, body: str, tracking_pixel_url: str = "", unsubscribe_url: str = "", account: dict[str, Any] | None = None, click_base: str = "") -> str:
     require_sender(settings)
     sender_name = settings.get("sender_name") or "Stan"
     sender_email = settings["sender_email"]
@@ -175,6 +223,8 @@ def send_email(client, settings: dict[str, str], recipient: str, subject: str, b
     if tracking_pixel_url:
         pixel = html.escape(tracking_pixel_url, quote=True)
         html_body = html_body.replace("</body></html>", f'<img src="{pixel}" width="1" height="1" alt="" style="display:none;border:0;" /></body></html>')
+    if click_base:
+        html_body = rewrite_links_for_click_tracking(html_body, click_base, unsubscribe_url)
     provider = email_provider(settings)
     if provider in {"gmail", "google", "google_workspace", "workspace"}:
         if not password:
@@ -627,6 +677,18 @@ def account_sent_today(conn: sqlite3.Connection, account_id: int) -> int:
     return int(conn.execute(f"SELECT COUNT(*) FROM sent_messages WHERE (sender_account_id=? {legacy}) AND status='sent' AND substr(created_at,1,10)=?", (account_id, account_id, today) if legacy else (account_id, today)).fetchone()[0])
 
 
+def effective_daily_cap(account: dict[str, Any]) -> int:
+    limit = int(account["daily_limit"] or 40)
+    if not int(account["warmup_enabled"] or 0):
+        return limit
+    start = (account["ramp_start"] or account["created_at"] or "")[:10]
+    try:
+        days = (date.today() - date.fromisoformat(start)).days
+    except Exception:
+        days = 0
+    return min(limit, 8 + max(0, days) * 4)
+
+
 def pick_sender_account(conn: sqlite3.Connection, settings: dict[str, str]) -> sqlite3.Row | None:
     ensure_sender_accounts(conn, settings)
     accounts = rows(conn, "SELECT * FROM sender_accounts WHERE enabled=1 ORDER BY id")
@@ -636,7 +698,7 @@ def pick_sender_account(conn: sqlite3.Connection, settings: dict[str, str]) -> s
         if not (account["app_password"] or "").strip():
             continue
         sent = account_sent_today(conn, int(account["id"]))
-        if sent >= int(account["daily_limit"] or 40):
+        if sent >= effective_daily_cap(account):
             continue
         if best is None or sent < best_sent:
             best = account
@@ -665,13 +727,13 @@ def extract_emails(text: str) -> list[str]:
     return re.findall(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", text or "")
 
 
-def mark_reply(conn: sqlite3.Connection, sender: str) -> bool:
+def mark_reply(conn: sqlite3.Connection, sender: str) -> str:
     match = conn.execute(
         "SELECT * FROM sent_messages WHERE lower(recipient)=lower(?) AND status='sent' ORDER BY id DESC LIMIT 1",
         (sender,),
     ).fetchone()
     if not match:
-        return False
+        return ""
     ts = now_iso()
     dot = match["dot_number"]
     conn.execute("UPDATE sent_messages SET replied_at=? WHERE id=? AND replied_at IS NULL", (ts, match["id"]))
@@ -685,7 +747,7 @@ def mark_reply(conn: sqlite3.Connection, sender: str) -> bool:
         )
     conn.execute("UPDATE send_queue SET status='cancelled',error='recipient replied',updated_at=? WHERE dot_number=? AND status='pending'", (ts, ts, dot))
     record_event(conn, dot, "reply_detected", "email", match["template_id"], match["sequence_id"], f"Reply from {sender}")
-    return True
+    return dot
 
 
 def mark_bounce(conn: sqlite3.Connection, recipient: str) -> bool:
@@ -761,9 +823,15 @@ def imap_poll_once() -> dict[str, Any]:
                                     result["bounces"] += 1
                                     hit = True
                                     break
-                        elif sender and sender != username.lower() and "auto-reply" not in subject and "automatic reply" not in subject:
-                            if mark_reply(conn, sender):
+                        elif sender and sender != username.lower() and "auto-reply" not in subject and "automatic reply" not in subject and "out of office" not in subject:
+                            reply_dot = mark_reply(conn, sender)
+                            if reply_dot:
                                 result["replies"] += 1
+                                snippet = re.sub(r"\s+", " ", payload_text).strip()[:400]
+                                conn.execute(
+                                    "INSERT INTO replies(dot_number,sender,subject,snippet,account_email,created_at) VALUES(?,?,?,?,?,?)",
+                                    (reply_dot, sender, (msg.get("Subject") or "")[:200], snippet, account["sender_email"], now_iso()),
+                                )
                         conn.commit()
                     except Exception as exc:
                         result["errors"].append(f"message: {str(exc)[:120]}")
@@ -788,8 +856,16 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
         conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
         settings = ses_settings(conn)
         daily_limit = max(1, min(int(settings.get("daily_limit") or 20), 2000))
+        if (settings.get("sending_paused") or "0") == "1":
+            return {"processed": 0, "items": [], "deferred": "sending paused in settings"}
         if not send_window_open(settings):
             return {"processed": 0, "items": [], "deferred": "outside send window"}
+        today_stat = conn.execute(
+            "SELECT count(*) total, sum(case when bounced_at is not null then 1 else 0 end) bnc FROM sent_messages WHERE status='sent' AND substr(created_at,1,10)=?",
+            (date.today().isoformat(),),
+        ).fetchone()
+        if today_stat and int(today_stat["total"] or 0) >= 10 and (int(today_stat["bnc"] or 0) / int(today_stat["total"])) > 0.08:
+            return {"processed": 0, "items": [], "deferred": "auto-paused: bounce rate above 8% today"}
         for _ in range(max(1, min(max_items, 20))):
             ts_now = now_iso()
             claim = conn.execute(
@@ -826,11 +902,32 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                 if not account:
                     raise RuntimeError("No enabled sender account with remaining daily capacity")
                 account_dict = dict(account)
+                if not recipient_valid(claim["recipient"]):
+                    ts_inv = now_iso()
+                    conn.execute(
+                        "UPDATE send_queue SET status='cancelled',error='invalid recipient domain',updated_at=? WHERE id=?",
+                        (ts_inv, claim["id"]),
+                    )
+                    conn.execute(
+                        "UPDATE send_queue SET status='cancelled',error='invalid recipient domain',updated_at=? WHERE lower(recipient)=lower(?) AND status='pending'",
+                        (ts_inv, claim["recipient"]),
+                    )
+                    suppress_email(conn, claim["recipient"], "invalid recipient domain")
+                    conn.commit()
+                    item.update({"status": "cancelled", "reason": "invalid recipient domain"})
+                    processed.append(item)
+                    continue
                 tracking_token = secrets.token_urlsafe(18)
                 base_url = public_base_url(settings)
                 pixel_url = tracking_pixel_url_from_base(base_url, tracking_token) if base_url else ""
                 unsub_url = unsubscribe_url(base_url, tracking_token) if base_url else ""
-                message_id = send_email(client, settings, claim["recipient"], claim["subject"], claim["body"], pixel_url, unsub_url, account_dict)
+                click_base = f"{base_url}/api/click/{tracking_token}" if base_url else ""
+                final_subject = claim["subject"]
+                final_body = claim["body"]
+                if (settings.get("spintax_enabled") or "0") == "1":
+                    final_subject = spintax(final_subject)
+                    final_body = spintax(final_body)
+                message_id = send_email(client, settings, claim["recipient"], final_subject, final_body, pixel_url, unsub_url, account_dict, click_base)
                 ts = now_iso()
                 dot = claim["dot_number"]
                 existing = conn.execute("SELECT dot_number FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
@@ -843,7 +940,7 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     )
                 cursor = conn.execute(
                     "INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,provider_message_id,tracking_token,status,error,created_at,sender_account_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (dot, claim["template_id"], claim["sequence_id"], claim["step_order"], claim["recipient"], claim["subject"], claim["body"], message_id, tracking_token, "sent", "", ts, account_dict["id"]),
+                    (dot, claim["template_id"], claim["sequence_id"], claim["step_order"], claim["recipient"], final_subject, final_body, message_id, tracking_token, "sent", "", ts, account_dict["id"]),
                 )
                 conn.execute(
                     "UPDATE send_queue SET status='sent',sent_message_id=?,error='',updated_at=? WHERE id=?",
@@ -977,7 +1074,7 @@ def list_sender_accounts():
         settings = ses_settings(conn)
         ensure_sender_accounts(conn, settings)
         accounts = rows(conn, "SELECT * FROM sender_accounts ORDER BY id")
-        return {"accounts": [{**dict(a), "sent_today": account_sent_today(conn, int(a["id"]))} for a in accounts]}
+        return {"accounts": [{**dict(a), "sent_today": account_sent_today(conn, int(a["id"])), "effective_cap": effective_daily_cap(a)} for a in accounts]}
     finally:
         conn.close()
 
@@ -991,17 +1088,20 @@ def upsert_sender_account(payload: dict[str, Any]):
     try:
         ts = now_iso()
         account_id = payload.get("id")
+        warmup = 1 if payload.get("warmup_enabled", True) else 0
         if account_id:
             conn.execute(
-                "UPDATE sender_accounts SET label=?,sender_email=?,sender_name=?,smtp_username=?,reply_to=?,daily_limit=?,enabled=? WHERE id=?",
-                (payload.get("label") or "", email, payload.get("sender_name") or "", payload.get("smtp_username") or email, payload.get("reply_to") or "", int(payload.get("daily_limit") or 40), 1 if payload.get("enabled", True) else 0, int(account_id)),
+                "UPDATE sender_accounts SET label=?,sender_email=?,sender_name=?,smtp_username=?,reply_to=?,daily_limit=?,enabled=?,warmup_enabled=? WHERE id=?",
+                (payload.get("label") or "", email, payload.get("sender_name") or "", payload.get("smtp_username") or email, payload.get("reply_to") or "", int(payload.get("daily_limit") or 40), 1 if payload.get("enabled", True) else 0, warmup, int(account_id)),
             )
+            if warmup:
+                conn.execute("UPDATE sender_accounts SET ramp_start=? WHERE id=? AND (ramp_start IS NULL OR ramp_start='')", (ts[:10], int(account_id)))
             if (payload.get("app_password") or "").strip():
                 conn.execute("UPDATE sender_accounts SET app_password=? WHERE id=?", ((payload["app_password"]).replace(" ", ""), int(account_id)))
         else:
             conn.execute(
-                "INSERT INTO sender_accounts(label,sender_email,sender_name,smtp_username,app_password,reply_to,daily_limit,enabled,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                (payload.get("label") or "", email, payload.get("sender_name") or "", payload.get("smtp_username") or email, (payload.get("app_password") or "").replace(" ", ""), payload.get("reply_to") or "", int(payload.get("daily_limit") or 40), 1, ts),
+                "INSERT INTO sender_accounts(label,sender_email,sender_name,smtp_username,app_password,reply_to,daily_limit,enabled,warmup_enabled,ramp_start,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (payload.get("label") or "", email, payload.get("sender_name") or "", payload.get("smtp_username") or email, (payload.get("app_password") or "").replace(" ", ""), payload.get("reply_to") or "", int(payload.get("daily_limit") or 40), 1, warmup, ts[:10], ts),
             )
         conn.commit()
         return {"ok": True}
@@ -1200,6 +1300,105 @@ def track_open(token: str):
         media_type="image/gif",
         headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0", "Pragma": "no-cache"},
     )
+
+
+@router.get("/api/click/{token}")
+def track_click(token: str, u: str = ""):
+    from fastapi.responses import RedirectResponse
+    conn = connect()
+    try:
+        row = conn.execute("SELECT * FROM sent_messages WHERE tracking_token=?", (token,)).fetchone()
+        if row:
+            ts = now_iso()
+            first_click = not row["clicked_at"]
+            conn.execute(
+                "UPDATE sent_messages SET clicked_at=coalesce(clicked_at,?),click_count=coalesce(click_count,0)+1 WHERE id=?",
+                (ts, row["id"]),
+            )
+            if first_click:
+                record_event(conn, row["dot_number"], "email_clicked", "email", row["template_id"], row["sequence_id"], row["recipient"])
+            conn.commit()
+    finally:
+        conn.close()
+    target = ""
+    try:
+        target = base64.urlsafe_b64decode((u + "==").encode()).decode()
+    except Exception:
+        target = ""
+    if not target.startswith("http"):
+        target = "https://truckprovider.com"
+    return RedirectResponse(target, status_code=302)
+
+
+@router.get("/api/ses/replies")
+def list_replies(limit: int = 50):
+    conn = connect()
+    try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        limit = max(1, min(limit, 200))
+        data = rows(
+            conn,
+            """
+            SELECT r.*, l.legal_name company_name, l.company_officer
+            FROM replies r LEFT JOIN fmcsa.leads l ON l.dot_number=r.dot_number
+            ORDER BY r.id DESC LIMIT ?
+            """,
+            (limit,),
+        )
+        unread = conn.execute("SELECT count(*) FROM replies WHERE created_at >= datetime('now','-2 days')").fetchone()[0]
+        return {"rows": data, "recent_count": int(unread)}
+    finally:
+        conn.close()
+
+
+@router.get("/api/ses/analytics")
+def ses_analytics():
+    conn = connect()
+    try:
+        per_template = rows(
+            conn,
+            """
+            SELECT coalesce(t.name,'(no template)') template_name, sm.template_id,
+                   count(*) sent,
+                   sum(case when sm.opened_at is not null then 1 else 0 end) opened,
+                   sum(case when sm.clicked_at is not null then 1 else 0 end) clicked,
+                   sum(case when sm.replied_at is not null then 1 else 0 end) replied,
+                   sum(case when sm.bounced_at is not null then 1 else 0 end) bounced
+            FROM sent_messages sm LEFT JOIN templates t ON t.id=sm.template_id
+            WHERE sm.status='sent'
+            GROUP BY sm.template_id ORDER BY sent DESC
+            """,
+        )
+        for row in per_template:
+            total = int(row["sent"] or 0)
+            row["open_rate"] = round(100.0 * int(row["opened"] or 0) / total, 1) if total else 0.0
+            row["reply_rate"] = round(100.0 * int(row["replied"] or 0) / total, 1) if total else 0.0
+            row["bounce_rate"] = round(100.0 * int(row["bounced"] or 0) / total, 1) if total else 0.0
+        totals = conn.execute(
+            """
+            SELECT count(*) sent,
+                   sum(case when opened_at is not null then 1 else 0 end) opened,
+                   sum(case when clicked_at is not null then 1 else 0 end) clicked,
+                   sum(case when replied_at is not null then 1 else 0 end) replied,
+                   sum(case when bounced_at is not null then 1 else 0 end) bounced
+            FROM sent_messages WHERE status='sent'
+            """,
+        ).fetchone()
+        per_day = rows(
+            conn,
+            """
+            SELECT substr(created_at,1,10) day, count(*) sent,
+                   sum(case when opened_at is not null then 1 else 0 end) opened,
+                   sum(case when replied_at is not null then 1 else 0 end) replied,
+                   sum(case when bounced_at is not null then 1 else 0 end) bounced
+            FROM sent_messages WHERE status='sent' AND created_at >= datetime('now','-14 days')
+            GROUP BY day ORDER BY day DESC
+            """,
+        )
+        queue_stat = dict(conn.execute("SELECT sum(case when status='pending' then 1 else 0 end) pending, sum(case when status='sent' then 1 else 0 end) sent, sum(case when status='failed' then 1 else 0 end) failed, sum(case when status='cancelled' then 1 else 0 end) cancelled FROM send_queue").fetchone())
+        return {"per_template": per_template, "totals": dict(totals) if totals else {}, "per_day": per_day, "queue": queue_stat}
+    finally:
+        conn.close()
 
 
 @router.get("/api/ses/messages")

@@ -31,7 +31,7 @@ const els = {
   sesStatusCards: $('sesStatusCards'), sesProvider: $('sesProvider'), sesRegion: $('sesRegion'), sesDailyLimit: $('sesDailyLimit'), sesSenderName: $('sesSenderName'), sesSenderEmail: $('sesSenderEmail'), sesSmtpUsername: $('sesSmtpUsername'), sesReplyTo: $('sesReplyTo'), sesTestRecipient: $('sesTestRecipient'), sesPostalAddress: $('sesPostalAddress'),
   saveSesBtn: $('saveSesBtn'), sendSesTestBtn: $('sendSesTestBtn'), checkSesBtn: $('checkSesBtn'), dryRunSesBtn: $('dryRunSesBtn'), runSesBtn: $('runSesBtn'), pollSesBtn: $('pollSesBtn'), sesRunLimit: $('sesRunLimit'), sesRunOutput: $('sesRunOutput'), sesMessages: $('sesMessages'),
   sesWindowStart: $('sesWindowStart'), sesWindowEnd: $('sesWindowEnd'), sesWeekdaysOnly: $('sesWeekdaysOnly'),
-  senderAccountsList: $('senderAccountsList'), saLabel: $('saLabel'), saEmail: $('saEmail'), saName: $('saName'), saPassword: $('saPassword'), saDailyLimit: $('saDailyLimit'), addSenderAccountBtn: $('addSenderAccountBtn'), pollInboxBtn: $('pollInboxBtn'),
+  senderAccountsList: $('senderAccountsList'), saLabel: $('saLabel'), saEmail: $('saEmail'), saName: $('saName'), saPassword: $('saPassword'), saDailyLimit: $('saDailyLimit'), saWarmup: $('saWarmup'), addSenderAccountBtn: $('addSenderAccountBtn'), pollInboxBtn: $('pollInboxBtn'), sesPaused: $('sesPaused'), sesSpintax: $('sesSpintax'), sesAnalytics: $('sesAnalytics'), sesReplies: $('sesReplies'),
 };
 
 function esc(value) {
@@ -715,6 +715,8 @@ function fillSesSettings(settings) {
   els.sesWindowStart.value = settings.send_window_start || '08:00';
   els.sesWindowEnd.value = settings.send_window_end || '18:00';
   els.sesWeekdaysOnly.value = settings.send_weekdays_only || '1';
+  if (els.sesPaused) els.sesPaused.value = settings.sending_paused || '0';
+  if (els.sesSpintax) els.sesSpintax.value = settings.spintax_enabled || '1';
   sesSettingsLoaded = true;
 }
 
@@ -759,6 +761,8 @@ function sesPayload() {
     send_window_start: els.sesWindowStart.value || '08:00',
     send_window_end: els.sesWindowEnd.value || '18:00',
     send_weekdays_only: els.sesWeekdaysOnly.value || '1',
+    sending_paused: els.sesPaused ? els.sesPaused.value : '0',
+    spintax_enabled: els.sesSpintax ? els.sesSpintax.value : '1',
   };
 }
 
@@ -843,7 +847,7 @@ async function loadSenderAccounts() {
       return;
     }
     els.senderAccountsList.innerHTML = data.accounts.map(a =>
-      `<div class="sender-account-row">${esc(a.sender_email)} · ${esc(a.sender_name || '')} · ${a.sent_today}/${a.daily_limit} today · ${a.enabled ? 'active' : 'disabled'}${a.id > 1 ? ` <a href="#" class="sa-delete" data-id="${a.id}">remove</a>` : ''}</div>`
+      `<div class="sender-account-row">${esc(a.sender_email)} · ${esc(a.sender_name || '')} · ${a.sent_today}/${a.effective_cap ?? a.daily_limit} today${a.warmup_enabled ? ' · warmup' : ''} · ${a.enabled ? 'active' : 'disabled'}${a.id > 1 ? ` <a href="#" class="sa-delete" data-id="${a.id}">remove</a>` : ''}</div>`
     ).join('\n');
     els.senderAccountsList.querySelectorAll('.sa-delete').forEach(link => link.addEventListener('click', async (ev) => {
       ev.preventDefault();
@@ -869,12 +873,52 @@ async function addSenderAccount() {
       sender_name: els.saName.value.trim(),
       app_password: els.saPassword.value.trim(),
       daily_limit: Number(els.saDailyLimit.value || 40),
+      warmup_enabled: els.saWarmup ? els.saWarmup.value === '1' : true,
     });
     els.saLabel.value = els.saEmail.value = els.saName.value = els.saPassword.value = '';
     showToast('Sender account added — rotation is active');
     await loadSenderAccounts();
   } catch (e) { showToast(e.message); }
   finally { els.addSenderAccountBtn.disabled = false; }
+}
+
+async function loadSesAnalytics() {
+  if (!els.sesAnalytics) return;
+  try {
+    const data = await fetchJson('/api/ses/analytics');
+    const t = data.totals || {};
+    const q = data.queue || {};
+    const lines = [];
+    lines.push(`Totals: ${t.sent || 0} sent · ${t.opened || 0} opened · ${t.clicked || 0} clicked · ${t.replied || 0} replied · ${t.bounced || 0} bounced`);
+    if (t.sent) {
+      lines.push(`Rates: open ${(100*(t.opened||0)/t.sent).toFixed(1)}% · reply ${(100*(t.replied||0)/t.sent).toFixed(1)}% · bounce ${(100*(t.bounced||0)/t.sent).toFixed(1)}%`);
+    }
+    lines.push(`Queue: ${q.pending || 0} pending · ${q.sent || 0} sent · ${q.cancelled || 0} cancelled · ${q.failed || 0} failed`);
+    lines.push('');
+    (data.per_template || []).forEach(r => {
+      lines.push(`${r.template_name}: ${r.sent} sent · open ${r.open_rate}% · reply ${r.reply_rate}% · bounce ${r.bounce_rate}%`);
+    });
+    if ((data.per_day || []).length) {
+      lines.push('');
+      lines.push('Last 14 days:');
+      data.per_day.forEach(d => lines.push(`${d.day}: ${d.sent} sent · ${d.opened} opened · ${d.replied} replied · ${d.bounced} bounced`));
+    }
+    els.sesAnalytics.textContent = lines.join('\n');
+  } catch (e) {
+    els.sesAnalytics.textContent = e.message;
+  }
+}
+
+async function loadSesReplies() {
+  if (!els.sesReplies) return;
+  try {
+    const data = await fetchJson('/api/ses/replies?limit=30');
+    els.sesReplies.textContent = data.rows.length
+      ? data.rows.map(r => `${r.created_at?.slice(0,16).replace('T',' ') || ''} · ${r.sender}${r.company_name ? ' · ' + r.company_name : ''}\n  ${r.subject || '(no subject)'} — ${r.snippet || ''}`).join('\n\n')
+      : 'No replies detected yet.';
+  } catch (e) {
+    els.sesReplies.textContent = e.message;
+  }
 }
 
 async function pollInboxNow() {
@@ -901,6 +945,8 @@ function switchView(viewId) {
     loadSesStatus(false).catch(() => {});
     loadSesMessages();
     loadSenderAccounts();
+    loadSesAnalytics();
+    loadSesReplies();
   }
 }
 

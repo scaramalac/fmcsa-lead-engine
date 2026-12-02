@@ -314,6 +314,8 @@
             <div><label class="filter-label">Send window start</label><input id="sesWindowStart" type="time" value="08:00" /></div>
             <div><label class="filter-label">Send window end</label><input id="sesWindowEnd" type="time" value="18:00" /></div>
             <div><label class="filter-label">Weekdays only</label><select id="sesWeekdaysOnly"><option value="1">Yes</option><option value="0">No</option></select></div>
+            <div><label class="filter-label">Pause all sending</label><select id="sesPaused"><option value="0">No — sending active</option><option value="1">Yes — paused</option></select></div>
+            <div><label class="filter-label">Spintax randomization</label><select id="sesSpintax"><option value="1">On</option><option value="0">Off</option></select></div>
             <div><label class="filter-label">Sender name</label><input id="sesSenderName" placeholder="Stan" /></div>
             <div><label class="filter-label">Sender email</label><input id="sesSenderEmail" placeholder="you@yourdomain.com" /></div>
             <div><label class="filter-label">SMTP username</label><input id="sesSmtpUsername" placeholder="usually same as sender email" /></div>
@@ -353,12 +355,22 @@
             <div><label class="filter-label">Sender name</label><input id="saName" placeholder="Stan" /></div>
             <div><label class="filter-label">Google app password</label><input id="saPassword" type="password" placeholder="16-char app password" /></div>
             <div><label class="filter-label">Daily limit</label><input id="saDailyLimit" type="number" min="1" max="500" value="40" /></div>
+            <div><label class="filter-label">Warmup ramp</label><select id="saWarmup"><option value="1">On — start 8/day, +4/day</option><option value="0">Off</option></select></div>
           </div>
           <div class="form-actions ses-actions">
             <button id="addSenderAccountBtn" class="button primary">Add sender account</button>
             <button id="pollInboxBtn" class="button secondary">Check inbox now</button>
           </div>
-          <p class="help-text">Rotation picks the least-used account for each send. Keep 20–40/day per inbox for cold outreach; scale by adding inboxes, not by raising limits. Replies and bounces are detected automatically every 5 minutes — replies stop the sequence for that lead, bounces remove the recipient from all queues.</p>
+          <p class="help-text">Rotation picks the least-used account for each send. Keep 20–40/day per inbox for cold outreach; scale by adding inboxes, not by raising limits. Replies and bounces are detected automatically every 5 minutes — replies stop the sequence for that lead, bounces remove the recipient from all queues. New accounts default to warmup ramp: 8 emails/day, +4 per day until the limit. Sending auto-pauses if today's bounce rate passes 8%.</p>
+        </div>
+        <div class="crm-card">
+          <div class="card-heading"><h3>Campaign analytics</h3></div>
+          <div id="sesAnalytics" class="template-preview">Loading…</div>
+        </div>
+        <div class="crm-card">
+          <div class="card-heading"><h3>Reply inbox</h3></div>
+          <div id="sesReplies" class="template-preview">Loading…</div>
+          <p class="help-text">Replies detected from sender inboxes. Lead sequences stop automatically when a reply arrives.</p>
         </div>
       </div>
     </section>
