@@ -561,7 +561,7 @@ def run_due_sending(payload: dict[str, Any], request: Request):
                    l.legal_name,l.company_officer,l.email_address,l.phy_state,l.power_units,l.docket_number
             FROM outreach_leads ol JOIN fmcsa.leads l ON l.dot_number=ol.dot_number
             WHERE ol.sequence_id IS NOT NULL
-              AND ol.status IN ('queued','follow_up')
+              AND ol.status IN ('queued','follow_up','positive')
               AND coalesce(ol.next_follow_up, date('now')) <= date('now')
             ORDER BY coalesce(ol.next_follow_up, date('now')) ASC, ol.updated_at ASC
             LIMIT ?
@@ -706,6 +706,26 @@ def pick_sender_account(conn: sqlite3.Connection, settings: dict[str, str]) -> s
     return best
 
 
+def enroll_in_sequence(conn: sqlite3.Connection, dot: str, sequence_id: int, keep_status: str = "follow_up") -> None:
+    step = conn.execute("SELECT delay_days FROM sequence_steps WHERE sequence_id=? ORDER BY step_order LIMIT 1", (sequence_id,)).fetchone()
+    follow = (date.today() + timedelta(days=int(step["delay_days"] if step else 0))).isoformat()
+    ts = now_iso()
+    existing = conn.execute("SELECT dot_number FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
+    if existing:
+        conn.execute(
+            "UPDATE outreach_leads SET sequence_id=?,current_step=0,next_follow_up=?,status=?,updated_at=? WHERE dot_number=?",
+            (sequence_id, follow, keep_status, ts, dot),
+        )
+    else:
+        conn.execute(
+            "INSERT INTO outreach_leads(dot_number,status,assigned_campaign,notes,next_follow_up,sequence_id,current_step,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+            (dot, keep_status, "reply-branch", "", follow, sequence_id, 0, ts, ts),
+        )
+
+
+NEGATIVE_REPLY_RE = re.compile(r"\b(unsubscribe|remove me|not interested|stop emailing|do not contact|don't contact|no thanks|opt.?out|wrong person)\b", re.IGNORECASE)
+
+
 def send_window_open(settings: dict[str, str]) -> bool:
     start = (settings.get("send_window_start") or "").strip()
     end = (settings.get("send_window_end") or "").strip()
@@ -828,10 +848,16 @@ def imap_poll_once() -> dict[str, Any]:
                             if reply_dot:
                                 result["replies"] += 1
                                 snippet = re.sub(r"\s+", " ", payload_text).strip()[:400]
+                                auto_negative = bool(NEGATIVE_REPLY_RE.search(payload_text or "") or NEGATIVE_REPLY_RE.search(subject or ""))
                                 conn.execute(
-                                    "INSERT INTO replies(dot_number,sender,subject,snippet,account_email,created_at) VALUES(?,?,?,?,?,?)",
-                                    (reply_dot, sender, (msg.get("Subject") or "")[:200], snippet, account["sender_email"], now_iso()),
+                                    "INSERT INTO replies(dot_number,sender,subject,snippet,account_email,classification,created_at) VALUES(?,?,?,?,?,?,?)",
+                                    (reply_dot, sender, (msg.get("Subject") or "")[:200], snippet, account["sender_email"], "negative-auto" if auto_negative else "", now_iso()),
                                 )
+                                if auto_negative:
+                                    ts_neg = now_iso()
+                                    conn.execute("UPDATE outreach_leads SET status='not_interested',updated_at=? WHERE dot_number=?", (ts_neg, reply_dot))
+                                    conn.execute("UPDATE send_queue SET status='cancelled',error='negative reply auto-detected',updated_at=? WHERE dot_number=? AND status='pending'", (ts_neg, ts_neg, reply_dot))
+                                    record_event(conn, reply_dot, "negative_reply_auto", "email", None, None, f"Negative keywords in reply from {sender}")
                         conn.commit()
                     except Exception as exc:
                         result["errors"].append(f"message: {str(exc)[:120]}")
@@ -946,6 +972,22 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     "UPDATE send_queue SET status='sent',sent_message_id=?,error='',updated_at=? WHERE id=?",
                     (cursor.lastrowid, ts, claim["id"]),
                 )
+                if claim["sequence_id"] and int(claim["step_order"] or 0) >= 1:
+                    seq_id = int(claim["sequence_id"])
+                    step_order = int(claim["step_order"])
+                    cur_step_row = conn.execute("SELECT delay_days FROM sequence_steps WHERE sequence_id=? AND step_order=?", (seq_id, step_order)).fetchone()
+                    following = next_step(conn, seq_id, step_order)
+                    if following:
+                        delay_delta = max(0, int(following["delay_days"] or 0) - int(cur_step_row["delay_days"] if cur_step_row else 0))
+                        conn.execute(
+                            "UPDATE outreach_leads SET status='follow_up',current_step=?,next_follow_up=?,last_contacted_at=?,updated_at=? WHERE dot_number=?",
+                            (step_order, (date.today() + timedelta(days=delay_delta)).isoformat(), ts, ts, dot),
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE outreach_leads SET status='nurture',current_step=?,next_follow_up=NULL,last_contacted_at=?,updated_at=? WHERE dot_number=?",
+                            (step_order, ts, ts, dot),
+                        )
                 record_event(conn, dot, "direct_email_sent", "email", claim["template_id"], claim["sequence_id"], f"queued message {message_id}")
                 conn.commit()
                 item.update({"status": "sent", "message_id": message_id})
@@ -993,9 +1035,68 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
         conn.close()
 
 
+def enqueue_due_funnel_steps(batch: int = 3) -> int:
+    if not FMCSA_DB_PATH.exists():
+        return 0
+    conn = connect()
+    added = 0
+    try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        settings = ses_settings(conn)
+        due = rows(
+            conn,
+            """
+            SELECT ol.dot_number,ol.sequence_id,ol.current_step,
+                   l.legal_name,l.company_officer,l.email_address,l.phy_state,l.power_units,l.docket_number
+            FROM outreach_leads ol JOIN fmcsa.leads l ON l.dot_number=ol.dot_number
+            WHERE ol.sequence_id IS NOT NULL
+              AND ol.status IN ('queued','follow_up','positive')
+              AND coalesce(ol.next_follow_up, date('now')) <= date('now')
+            ORDER BY coalesce(ol.next_follow_up, date('now')) ASC
+            LIMIT ?
+            """,
+            (batch * 4,),
+        )
+        for lead in due:
+            if added >= batch:
+                break
+            step = next_step(conn, int(lead["sequence_id"]), int(lead["current_step"] or 0))
+            if not step or step["channel"] != "email":
+                continue
+            template = conn.execute("SELECT * FROM templates WHERE id=? AND active=1", (step["template_id"],)).fetchone()
+            email = (lead.get("email_address") or "").strip()
+            if not template or not email or "@" not in email:
+                continue
+            dupe = conn.execute(
+                "SELECT id FROM send_queue WHERE dot_number=? AND sequence_id=? AND step_order=? AND status IN ('pending','processing','sent')",
+                (lead["dot_number"], lead["sequence_id"], int(step["step_order"])),
+            ).fetchone()
+            if dupe:
+                continue
+            extra = {"sender_name": settings.get("sender_name"), "sender_postal_address": settings.get("postal_address")}
+            subject = render_text(template["subject"], lead, extra)
+            body = render_text(template["body"], lead, extra)
+            ts = now_iso()
+            scheduled = iso_z(datetime.utcnow().replace(microsecond=0) + timedelta(minutes=random.randint(2, 6) + added * random.randint(2, 4)))
+            conn.execute(
+                "INSERT INTO send_queue(dot_number,template_id,sequence_id,step_order,recipient,subject,body,status,scheduled_at,attempts,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'pending',?,0,'',?,?)",
+                (lead["dot_number"], step["template_id"], lead["sequence_id"], int(step["step_order"]), email, subject, body, scheduled, ts, ts),
+            )
+            added += 1
+        if added:
+            conn.commit()
+        return added
+    finally:
+        conn.close()
+
+
 async def staggered_sender_loop() -> None:
     global _last_imap_poll
     while True:
+        try:
+            await asyncio.to_thread(enqueue_due_funnel_steps, 3)
+        except Exception:
+            pass
         try:
             await asyncio.to_thread(process_send_queue, 1)
         except Exception:
@@ -1328,6 +1429,52 @@ def track_click(token: str, u: str = ""):
     if not target.startswith("http"):
         target = "https://truckprovider.com"
     return RedirectResponse(target, status_code=302)
+
+
+@router.post("/api/ses/replies/classify")
+def classify_reply(payload: dict[str, Any]):
+    reply_id = int(payload.get("reply_id") or 0)
+    classification = (payload.get("classification") or "").strip().lower()
+    if classification not in {"positive", "negative", "not_interested"}:
+        raise HTTPException(status_code=400, detail="classification must be positive, negative, or not_interested")
+    conn = connect()
+    try:
+        reply = conn.execute("SELECT * FROM replies WHERE id=?", (reply_id,)).fetchone()
+        if not reply:
+            raise HTTPException(status_code=404, detail="Reply not found")
+        dot = reply["dot_number"]
+        ts = now_iso()
+        conn.execute("UPDATE replies SET classification=? WHERE id=?", (classification, reply_id))
+        lead = conn.execute("SELECT * FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
+        enrolled = None
+        branch_name = ""
+        if lead:
+            seq = conn.execute("SELECT * FROM sequences WHERE id=?", (lead["sequence_id"],)).fetchone() if lead["sequence_id"] else None
+            if classification == "positive":
+                conn.execute("UPDATE outreach_leads SET status='positive',updated_at=? WHERE dot_number=?", (ts, dot))
+                branch = seq["positive_sequence_id"] if seq else None
+                if branch:
+                    enroll_in_sequence(conn, dot, int(branch), keep_status="positive")
+                    enrolled = int(branch)
+            elif classification == "negative":
+                branch = seq["negative_sequence_id"] if seq else None
+                if branch:
+                    enroll_in_sequence(conn, dot, int(branch), keep_status="follow_up")
+                    enrolled = int(branch)
+                else:
+                    conn.execute("UPDATE outreach_leads SET status='not_interested',updated_at=? WHERE dot_number=?", (ts, dot))
+                    conn.execute("UPDATE send_queue SET status='cancelled',error='negative reply',updated_at=? WHERE dot_number=? AND status='pending'", (ts, ts, dot))
+            else:
+                conn.execute("UPDATE outreach_leads SET status='not_interested',updated_at=? WHERE dot_number=?", (ts, dot))
+                conn.execute("UPDATE send_queue SET status='cancelled',error='not interested',updated_at=? WHERE dot_number=? AND status='pending'", (ts, ts, dot))
+            if enrolled:
+                branch_row = conn.execute("SELECT name FROM sequences WHERE id=?", (enrolled,)).fetchone()
+                branch_name = branch_row["name"] if branch_row else ""
+        record_event(conn, dot, f"reply_classified_{classification}", "email", None, None, f"Reply from {reply['sender']} classified {classification}" + (f", enrolled in {branch_name}" if branch_name else ""))
+        conn.commit()
+        return {"ok": True, "classification": classification, "enrolled_sequence_id": enrolled, "enrolled_sequence_name": branch_name}
+    finally:
+        conn.close()
 
 
 @router.get("/api/ses/replies")

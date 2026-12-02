@@ -286,10 +286,14 @@
             <input id="sequenceName" />
             <label class="filter-label">Description</label>
             <textarea id="sequenceDescription" rows="3"></textarea>
+            <label class="filter-label">On positive reply → enroll in</label>
+            <select id="seqPositiveBranch"></select>
+            <label class="filter-label">On negative reply → enroll in</label>
+            <select id="seqNegativeBranch"></select>
             <label class="filter-label">Steps JSON</label>
             <textarea id="sequenceSteps" rows="10" spellcheck="false"></textarea>
             <div class="form-actions"><button id="saveSequenceBtn" class="button primary">Save funnel</button></div>
-            <p class="help-text">Each step: {"delay_days":0,"channel":"email","template_id":1,"instructions":"optional"}</p>
+            <p class="help-text">Each step: {"delay_days":0,"channel":"email","template_id":1,"instructions":"optional"}. Delay is days since the previous step. Branch sub-funnels trigger when you classify a reply in the Reply inbox — create separate funnels (e.g. "Positive reply — booking", "Objection handling") with their own templates, then select them here. Negative replies containing "unsubscribe", "not interested", "remove me" etc. are auto-detected and stop all sending.</p>
           </div>
         </div>
       </div>
@@ -369,8 +373,8 @@
         </div>
         <div class="crm-card">
           <div class="card-heading"><h3>Reply inbox</h3></div>
-          <div id="sesReplies" class="template-preview">Loading…</div>
-          <p class="help-text">Replies detected from sender inboxes. Lead sequences stop automatically when a reply arrives.</p>
+          <div id="sesReplies" class="reply-list">Loading…</div>
+          <p class="help-text">Replies detected from sender inboxes. Sequences pause automatically when a reply arrives. Classify each reply: positive/negative enrolls the lead into the branch funnel configured on their sequence; not interested stops all contact.</p>
         </div>
       </div>
     </section>

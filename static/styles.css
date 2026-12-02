@@ -162,3 +162,9 @@ td.row-select { width: 36px; }
 .ses-actions { margin: 10px 18px 14px; display: flex; gap: 8px; flex-wrap: wrap; }
 .sender-account-row { padding: 6px 0; border-bottom: 1px solid #e5e7eb; font-size: 13px; }
 .sender-account-row a { color: #dc2626; margin-left: 8px; }
+.reply-list { max-height: 480px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+.reply-row { border: 1px solid #e2e5ea; border-radius: 6px; padding: 10px 12px; background: #fff; }
+.reply-meta { font-size: 12px; color: #5b6472; margin-bottom: 4px; }
+.reply-body { font-size: 13px; color: #1c2330; margin-bottom: 8px; white-space: pre-wrap; }
+.reply-actions { display: flex; gap: 6px; }
+.reply-actions .button { padding: 3px 10px; font-size: 12px; }

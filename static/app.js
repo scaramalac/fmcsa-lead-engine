@@ -26,7 +26,7 @@ const els = {
   drawerBackdrop: $('drawerBackdrop'), drawerClose: $('drawerClose'), detailContent: $('detailContent'),
   outreachBody: $('outreachBody'), queueStatus: $('queueStatus'), queueSearch: $('queueSearch'), exportQueueBtn: $('exportQueueBtn'), queueCount: $('queueCount'),
   templateList: $('templateList'), templateId: $('templateId'), templateChannel: $('templateChannel'), templateName: $('templateName'), templateSubject: $('templateSubject'), templateBody: $('templateBody'), saveTemplateBtn: $('saveTemplateBtn'), newTemplateBtn: $('newTemplateBtn'),
-  sequenceList: $('sequenceList'), sequenceId: $('sequenceId'), sequenceName: $('sequenceName'), sequenceDescription: $('sequenceDescription'), sequenceSteps: $('sequenceSteps'), saveSequenceBtn: $('saveSequenceBtn'), newSequenceBtn: $('newSequenceBtn'),
+  sequenceList: $('sequenceList'), sequenceId: $('sequenceId'), sequenceName: $('sequenceName'), sequenceDescription: $('sequenceDescription'), sequenceSteps: $('sequenceSteps'), saveSequenceBtn: $('saveSequenceBtn'), newSequenceBtn: $('newSequenceBtn'), seqPositiveBranch: $('seqPositiveBranch'), seqNegativeBranch: $('seqNegativeBranch'),
   bulkBar: $('bulkBar'), selectedCount: $('selectedCount'), bulkCampaign: $('bulkCampaign'), bulkSequence: $('bulkSequence'), bulkTemplate: $('bulkTemplate'), queueSelectedBtn: $('queueSelectedBtn'), sendSelectedBtn: $('sendSelectedBtn'), selectPage: $('selectPage'),
   sesStatusCards: $('sesStatusCards'), sesProvider: $('sesProvider'), sesRegion: $('sesRegion'), sesDailyLimit: $('sesDailyLimit'), sesSenderName: $('sesSenderName'), sesSenderEmail: $('sesSenderEmail'), sesSmtpUsername: $('sesSmtpUsername'), sesReplyTo: $('sesReplyTo'), sesTestRecipient: $('sesTestRecipient'), sesPostalAddress: $('sesPostalAddress'),
   saveSesBtn: $('saveSesBtn'), sendSesTestBtn: $('sendSesTestBtn'), checkSesBtn: $('checkSesBtn'), dryRunSesBtn: $('dryRunSesBtn'), runSesBtn: $('runSesBtn'), pollSesBtn: $('pollSesBtn'), sesRunLimit: $('sesRunLimit'), sesRunOutput: $('sesRunOutput'), sesMessages: $('sesMessages'),
@@ -666,11 +666,21 @@ function renderSequenceList(selectedId=null) {
   }));
   if (!selectedId && sequences.length && !els.sequenceId.value) selectSequence(sequences[0]);
 }
+function fillBranchSelects(currentId, positiveId, negativeId) {
+  const sequences = crmMeta.sequences || [];
+  const options = (selected) => '<option value="">— stop, no sub-funnel —</option>' + sequences
+    .filter(sq => Number(sq.id) !== Number(currentId))
+    .map(sq => `<option value="${sq.id}" ${Number(selected) === Number(sq.id) ? 'selected' : ''}>${esc(sq.name)}</option>`).join('');
+  if (els.seqPositiveBranch) els.seqPositiveBranch.innerHTML = options(positiveId);
+  if (els.seqNegativeBranch) els.seqNegativeBranch.innerHTML = options(negativeId);
+}
+
 function selectSequence(s) {
   els.sequenceId.value = s.id;
   els.sequenceName.value = s.name;
   els.sequenceDescription.value = s.description || '';
   els.sequenceSteps.value = JSON.stringify((s.steps || []).map(step => ({delay_days: step.delay_days, channel: step.channel, template_id: step.template_id, instructions: step.instructions || ''})), null, 2);
+  fillBranchSelects(s.id, s.positive_sequence_id, s.negative_sequence_id);
   renderSequenceList(s.id);
 }
 function newSequence() {
@@ -679,6 +689,7 @@ function newSequence() {
   els.sequenceName.value = '';
   els.sequenceDescription.value = '';
   els.sequenceSteps.value = JSON.stringify([{delay_days: 0, channel: 'email', template_id: firstTemplate, instructions: ''}], null, 2);
+  fillBranchSelects(null, null, null);
   renderSequenceList(-1);
 }
 async function saveSequence() {
@@ -692,6 +703,8 @@ async function saveSequence() {
       description: els.sequenceDescription.value,
       steps,
       active: 1,
+      positive_sequence_id: els.seqPositiveBranch && els.seqPositiveBranch.value ? Number(els.seqPositiveBranch.value) : null,
+      negative_sequence_id: els.seqNegativeBranch && els.seqNegativeBranch.value ? Number(els.seqNegativeBranch.value) : null,
     });
     await ensureCrmMeta(true);
     renderSequenceList();
@@ -913,9 +926,28 @@ async function loadSesReplies() {
   if (!els.sesReplies) return;
   try {
     const data = await fetchJson('/api/ses/replies?limit=30');
-    els.sesReplies.textContent = data.rows.length
-      ? data.rows.map(r => `${r.created_at?.slice(0,16).replace('T',' ') || ''} · ${r.sender}${r.company_name ? ' · ' + r.company_name : ''}\n  ${r.subject || '(no subject)'} — ${r.snippet || ''}`).join('\n\n')
-      : 'No replies detected yet.';
+    if (!data.rows.length) {
+      els.sesReplies.textContent = 'No replies detected yet.';
+      return;
+    }
+    els.sesReplies.innerHTML = data.rows.map(r => `
+      <div class="reply-row">
+        <div class="reply-meta">${esc(r.created_at?.slice(0,16).replace('T',' ') || '')} · ${esc(r.sender)}${r.company_name ? ' · ' + esc(r.company_name) : ''}${r.classification ? ' · <strong>' + esc(r.classification) + '</strong>' : ''}</div>
+        <div class="reply-body">${esc(r.subject || '(no subject)')} — ${esc(r.snippet || '')}</div>
+        <div class="reply-actions">
+          <button class="button secondary reply-classify" data-id="${r.id}" data-cls="positive">Positive</button>
+          <button class="button secondary reply-classify" data-id="${r.id}" data-cls="negative">Negative</button>
+          <button class="button secondary reply-classify" data-id="${r.id}" data-cls="not_interested">Not interested</button>
+        </div>
+      </div>`).join('');
+    els.sesReplies.querySelectorAll('.reply-classify').forEach(btn => btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        const result = await postJson('/api/ses/replies/classify', {reply_id: Number(btn.dataset.id), classification: btn.dataset.cls});
+        showToast(result.enrolled_sequence_name ? `Classified — enrolled in "${result.enrolled_sequence_name}"` : 'Reply classified');
+        await Promise.all([loadSesReplies(), ensureCrmMeta(true), loadOutreachQueue()]);
+      } catch (e) { showToast(e.message); btn.disabled = false; }
+    }));
   } catch (e) {
     els.sesReplies.textContent = e.message;
   }

@@ -205,6 +205,14 @@ def init_outreach_db() -> None:
             )
             """
         )
+        reply_columns = {row["name"] for row in conn.execute("PRAGMA table_info(replies)")}
+        if "classification" not in reply_columns:
+            conn.execute("ALTER TABLE replies ADD COLUMN classification TEXT NOT NULL DEFAULT ''")
+        sequence_columns = {row["name"] for row in conn.execute("PRAGMA table_info(sequences)")}
+        if "positive_sequence_id" not in sequence_columns:
+            conn.execute("ALTER TABLE sequences ADD COLUMN positive_sequence_id INTEGER")
+        if "negative_sequence_id" not in sequence_columns:
+            conn.execute("ALTER TABLE sequences ADD COLUMN negative_sequence_id INTEGER")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_sent_messages_tracking ON sent_messages(tracking_token) WHERE tracking_token != ''")
         seed_defaults(conn)
         update_offer_templates(conn)
@@ -564,11 +572,13 @@ def save_sequence(payload: dict[str, Any]):
     try:
         ts = now_iso()
         seq_id = payload.get("id")
+        positive_branch = payload.get("positive_sequence_id") or None
+        negative_branch = payload.get("negative_sequence_id") or None
         if seq_id:
-            conn.execute("UPDATE sequences SET name=?,description=?,active=?,updated_at=? WHERE id=?", (name, payload.get("description") or "", int(bool(payload.get("active", 1))), ts, seq_id))
+            conn.execute("UPDATE sequences SET name=?,description=?,active=?,positive_sequence_id=?,negative_sequence_id=?,updated_at=? WHERE id=?", (name, payload.get("description") or "", int(bool(payload.get("active", 1))), positive_branch, negative_branch, ts, seq_id))
             conn.execute("DELETE FROM sequence_steps WHERE sequence_id=?", (seq_id,))
         else:
-            cur = conn.execute("INSERT INTO sequences(name,description,active,created_at,updated_at) VALUES(?,?,?,?,?)", (name, payload.get("description") or "", int(bool(payload.get("active", 1))), ts, ts))
+            cur = conn.execute("INSERT INTO sequences(name,description,active,positive_sequence_id,negative_sequence_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?)", (name, payload.get("description") or "", int(bool(payload.get("active", 1))), positive_branch, negative_branch, ts, ts))
             seq_id = cur.lastrowid
         for idx, step in enumerate(steps, start=1):
             channel = step.get("channel") or "email"
