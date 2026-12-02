@@ -310,7 +310,10 @@
           <div class="editor-form outreach-form">
             <div><label class="filter-label">Sending provider</label><select id="sesProvider"><option value="ses">AWS SES</option><option value="google_workspace">Google Workspace SMTP</option></select></div>
             <div><label class="filter-label">AWS region</label><input id="sesRegion" placeholder="us-east-1" /></div>
-            <div><label class="filter-label">Daily sending limit</label><input id="sesDailyLimit" type="number" min="1" max="100" value="20" /></div>
+            <div><label class="filter-label">Daily sending limit</label><input id="sesDailyLimit" type="number" min="1" max="2000" value="20" /></div>
+            <div><label class="filter-label">Send window start</label><input id="sesWindowStart" type="time" value="08:00" /></div>
+            <div><label class="filter-label">Send window end</label><input id="sesWindowEnd" type="time" value="18:00" /></div>
+            <div><label class="filter-label">Weekdays only</label><select id="sesWeekdaysOnly"><option value="1">Yes</option><option value="0">No</option></select></div>
             <div><label class="filter-label">Sender name</label><input id="sesSenderName" placeholder="Stan" /></div>
             <div><label class="filter-label">Sender email</label><input id="sesSenderEmail" placeholder="you@yourdomain.com" /></div>
             <div><label class="filter-label">SMTP username</label><input id="sesSmtpUsername" placeholder="usually same as sender email" /></div>
@@ -340,6 +343,22 @@
             <label class="filter-label">Recent SES messages</label>
             <div id="sesMessages" class="template-preview">Loading…</div>
           </div>
+        </div>
+        <div class="crm-card">
+          <div class="card-heading"><h3>Sender accounts — inbox rotation</h3></div>
+          <div id="senderAccountsList" class="template-preview">Loading…</div>
+          <div class="editor-form outreach-form">
+            <div><label class="filter-label">Label</label><input id="saLabel" placeholder="Inbox 2" /></div>
+            <div><label class="filter-label">Sender email</label><input id="saEmail" placeholder="name@domain.com" /></div>
+            <div><label class="filter-label">Sender name</label><input id="saName" placeholder="Stan" /></div>
+            <div><label class="filter-label">Google app password</label><input id="saPassword" type="password" placeholder="16-char app password" /></div>
+            <div><label class="filter-label">Daily limit</label><input id="saDailyLimit" type="number" min="1" max="500" value="40" /></div>
+          </div>
+          <div class="form-actions ses-actions">
+            <button id="addSenderAccountBtn" class="button primary">Add sender account</button>
+            <button id="pollInboxBtn" class="button secondary">Check inbox now</button>
+          </div>
+          <p class="help-text">Rotation picks the least-used account for each send. Keep 20–40/day per inbox for cold outreach; scale by adding inboxes, not by raising limits. Replies and bounces are detected automatically every 5 minutes — replies stop the sequence for that lead, bounces remove the recipient from all queues.</p>
         </div>
       </div>
     </section>

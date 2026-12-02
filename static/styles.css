@@ -160,3 +160,5 @@ td.row-select { width: 36px; }
 .ses-status-card strong { display: block; font-size: 13px; margin-bottom: 4px; }
 .ses-status-card span { font-size: 12px; color: var(--muted); }
 .ses-actions { margin: 10px 18px 14px; display: flex; gap: 8px; flex-wrap: wrap; }
+.sender-account-row { padding: 6px 0; border-bottom: 1px solid #e5e7eb; font-size: 13px; }
+.sender-account-row a { color: #dc2626; margin-left: 8px; }

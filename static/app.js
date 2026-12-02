@@ -30,6 +30,8 @@ const els = {
   bulkBar: $('bulkBar'), selectedCount: $('selectedCount'), bulkCampaign: $('bulkCampaign'), bulkSequence: $('bulkSequence'), bulkTemplate: $('bulkTemplate'), queueSelectedBtn: $('queueSelectedBtn'), sendSelectedBtn: $('sendSelectedBtn'), selectPage: $('selectPage'),
   sesStatusCards: $('sesStatusCards'), sesProvider: $('sesProvider'), sesRegion: $('sesRegion'), sesDailyLimit: $('sesDailyLimit'), sesSenderName: $('sesSenderName'), sesSenderEmail: $('sesSenderEmail'), sesSmtpUsername: $('sesSmtpUsername'), sesReplyTo: $('sesReplyTo'), sesTestRecipient: $('sesTestRecipient'), sesPostalAddress: $('sesPostalAddress'),
   saveSesBtn: $('saveSesBtn'), sendSesTestBtn: $('sendSesTestBtn'), checkSesBtn: $('checkSesBtn'), dryRunSesBtn: $('dryRunSesBtn'), runSesBtn: $('runSesBtn'), pollSesBtn: $('pollSesBtn'), sesRunLimit: $('sesRunLimit'), sesRunOutput: $('sesRunOutput'), sesMessages: $('sesMessages'),
+  sesWindowStart: $('sesWindowStart'), sesWindowEnd: $('sesWindowEnd'), sesWeekdaysOnly: $('sesWeekdaysOnly'),
+  senderAccountsList: $('senderAccountsList'), saLabel: $('saLabel'), saEmail: $('saEmail'), saName: $('saName'), saPassword: $('saPassword'), saDailyLimit: $('saDailyLimit'), addSenderAccountBtn: $('addSenderAccountBtn'), pollInboxBtn: $('pollInboxBtn'),
 };
 
 function esc(value) {
@@ -710,6 +712,9 @@ function fillSesSettings(settings) {
   els.sesReplyTo.value = settings.reply_to || '';
   els.sesTestRecipient.value = settings.test_recipient || '';
   els.sesPostalAddress.value = settings.postal_address || '';
+  els.sesWindowStart.value = settings.send_window_start || '08:00';
+  els.sesWindowEnd.value = settings.send_window_end || '18:00';
+  els.sesWeekdaysOnly.value = settings.send_weekdays_only || '1';
   sesSettingsLoaded = true;
 }
 
@@ -751,6 +756,9 @@ function sesPayload() {
     reply_to: els.sesReplyTo.value.trim(),
     test_recipient: els.sesTestRecipient.value.trim(),
     postal_address: els.sesPostalAddress.value.trim(),
+    send_window_start: els.sesWindowStart.value || '08:00',
+    send_window_end: els.sesWindowEnd.value || '18:00',
+    send_weekdays_only: els.sesWeekdaysOnly.value || '1',
   };
 }
 
@@ -807,15 +815,76 @@ async function pollSesEvents() {
   }
 }
 
+function messageStatus(m) {
+  if (m.status !== 'sent') return m.status;
+  if (m.bounced_at) return 'bounced';
+  if (m.replied_at) return 'replied';
+  const sentAt = new Date(m.created_at);
+  if ((Date.now() - sentAt.getTime()) > 24 * 3600 * 1000) return 'delivered';
+  return 'sent';
+}
+
 async function loadSesMessages() {
   try {
     const data = await fetchJson('/api/ses/messages?limit=25');
     els.sesMessages.textContent = data.rows.length
-      ? data.rows.map(m => `${m.created_at?.slice(0,16).replace('T',' ') || ''} · ${m.status} · DOT ${m.dot_number} · ${m.recipient} · ${m.open_count ? `opened ${m.open_count}x at ${m.last_opened_at?.slice(0,16).replace('T',' ')}` : 'not opened'}${m.error ? ' · ' + m.error : ''}`).join('\n')
+      ? data.rows.map(m => `${m.created_at?.slice(0,16).replace('T',' ') || ''} · ${messageStatus(m)} · DOT ${m.dot_number} · ${m.recipient}${m.sender_email ? ' · via ' + m.sender_email : ''} · ${m.open_count ? `opened ${m.open_count}x` : 'not opened'}${m.replied_at ? ' · REPLIED' : ''}${m.error ? ' · ' + m.error : ''}`).join('\n')
       : 'No sent messages yet.';
   } catch (e) {
     els.sesMessages.textContent = e.message;
   }
+}
+
+async function loadSenderAccounts() {
+  try {
+    const data = await fetchJson('/api/ses/sender-accounts');
+    if (!data.accounts.length) {
+      els.senderAccountsList.textContent = 'No sender accounts yet.';
+      return;
+    }
+    els.senderAccountsList.innerHTML = data.accounts.map(a =>
+      `<div class="sender-account-row">${esc(a.sender_email)} · ${esc(a.sender_name || '')} · ${a.sent_today}/${a.daily_limit} today · ${a.enabled ? 'active' : 'disabled'}${a.id > 1 ? ` <a href="#" class="sa-delete" data-id="${a.id}">remove</a>` : ''}</div>`
+    ).join('\n');
+    els.senderAccountsList.querySelectorAll('.sa-delete').forEach(link => link.addEventListener('click', async (ev) => {
+      ev.preventDefault();
+      if (!window.confirm('Remove this sender account?')) return;
+      await fetch('/api/ses/sender-accounts/' + link.dataset.id, {method: 'DELETE'});
+      await loadSenderAccounts();
+    }));
+  } catch (e) {
+    els.senderAccountsList.textContent = e.message;
+  }
+}
+
+async function addSenderAccount() {
+  if (!els.saEmail.value.trim() || !els.saPassword.value.trim()) {
+    showToast('Sender email and app password are required');
+    return;
+  }
+  els.addSenderAccountBtn.disabled = true;
+  try {
+    await postJson('/api/ses/sender-accounts', {
+      label: els.saLabel.value.trim(),
+      sender_email: els.saEmail.value.trim(),
+      sender_name: els.saName.value.trim(),
+      app_password: els.saPassword.value.trim(),
+      daily_limit: Number(els.saDailyLimit.value || 40),
+    });
+    els.saLabel.value = els.saEmail.value = els.saName.value = els.saPassword.value = '';
+    showToast('Sender account added — rotation is active');
+    await loadSenderAccounts();
+  } catch (e) { showToast(e.message); }
+  finally { els.addSenderAccountBtn.disabled = false; }
+}
+
+async function pollInboxNow() {
+  els.pollInboxBtn.disabled = true;
+  try {
+    const result = await postJson('/api/ses/poll-inbox', {});
+    showToast(`Inbox check: ${result.replies || 0} replies, ${result.bounces || 0} bounces across ${result.accounts || 0} account(s)${result.errors?.length ? ' · errors: ' + result.errors[0] : ''}`);
+    await Promise.all([loadSesMessages(), ensureCrmMeta(true), loadOutreachQueue()]);
+  } catch (e) { showToast(e.message); }
+  finally { els.pollInboxBtn.disabled = false; }
 }
 
 function switchView(viewId) {
@@ -831,6 +900,7 @@ function switchView(viewId) {
   } else if (viewId === 'sendingView') {
     loadSesStatus(false).catch(() => {});
     loadSesMessages();
+    loadSenderAccounts();
   }
 }
 
@@ -856,6 +926,8 @@ function wireCrmEvents() {
   els.dryRunSesBtn.addEventListener('click', () => runSesBatch(true));
   els.runSesBtn.addEventListener('click', () => runSesBatch(false));
   els.pollSesBtn.addEventListener('click', pollSesEvents);
+  els.addSenderAccountBtn.addEventListener('click', addSenderAccount);
+  els.pollInboxBtn.addEventListener('click', pollInboxNow);
 }
 
 wireEvents();
