@@ -133,6 +133,24 @@ def init_outreach_db() -> None:
                 payload TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS send_queue (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                dot_number TEXT NOT NULL,
+                template_id INTEGER,
+                sequence_id INTEGER,
+                step_order INTEGER NOT NULL DEFAULT 0,
+                recipient TEXT NOT NULL,
+                subject TEXT NOT NULL DEFAULT '',
+                body TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'pending',
+                scheduled_at TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                error TEXT NOT NULL DEFAULT '',
+                sent_message_id INTEGER,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_send_queue_due ON send_queue(status,scheduled_at);
             CREATE INDEX IF NOT EXISTS idx_outreach_status ON outreach_leads(status);
             CREATE INDEX IF NOT EXISTS idx_outreach_followup ON outreach_leads(next_follow_up);
             CREATE INDEX IF NOT EXISTS idx_events_dot ON outreach_events(dot_number, created_at);

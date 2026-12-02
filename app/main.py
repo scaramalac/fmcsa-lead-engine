@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 
 from app.outreach import OUTREACH_DB_PATH, init_outreach_db, router as outreach_router
-from app.ses import router as ses_router
+from app.ses import router as ses_router, start_staggered_sender
 
 ROOT = Path(__file__).resolve().parents[1]
 DB_PATH = ROOT / "data" / "fmcsa_leads.db"
@@ -28,6 +28,11 @@ app = FastAPI(title="FMCSA Lead Engine MVP")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 app.include_router(outreach_router)
 app.include_router(ses_router)
+
+
+@app.on_event("startup")
+async def start_background_workers():
+    start_staggered_sender(app)
 
 
 @app.middleware("http")

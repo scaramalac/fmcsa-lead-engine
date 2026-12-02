@@ -6,10 +6,12 @@ events locally for bounce/complaint suppression.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import html
 import json
 import os
+import random
 import secrets
 import smtplib
 import sqlite3
@@ -47,6 +49,7 @@ SETTING_KEYS = {
     "sqs_queue_url",
     "provider",
     "smtp_username",
+    "public_base_url",
 }
 
 DEFAULT_SETTINGS = {
@@ -62,6 +65,7 @@ DEFAULT_SETTINGS = {
     "sqs_queue_url": "",
     "provider": "ses",
     "smtp_username": "",
+    "public_base_url": "",
 }
 
 
@@ -286,12 +290,22 @@ def record_event(conn: sqlite3.Connection, dot: str, event_type: str, channel: s
     )
 
 
-def tracking_pixel_url(request: Request, token: str) -> str:
+def tracking_pixel_url_from_base(base_url: str, token: str) -> str:
+    return f"{base_url.rstrip('/')}/api/track/open/{token}.gif"
+
+
+def tracking_pixel_url(request: Request, token: str, base_override: str = "") -> str:
+    if base_override:
+        return tracking_pixel_url_from_base(base_override, token)
     host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
     scheme = request.headers.get("x-forwarded-proto") or request.url.scheme
     if host.endswith(".trycloudflare.com") or host.endswith(".devinapps.com"):
         scheme = "https"
     return f"{scheme}://{host}/api/track/open/{token}.gif"
+
+
+def iso_z(value: datetime) -> str:
+    return value.replace(microsecond=0).isoformat() + "Z"
 
 
 @router.post("/api/ses/send-now")
@@ -301,6 +315,7 @@ def send_now(payload: dict[str, Any], request: Request):
     dots = [str(x).strip() for x in (payload.get("dot_numbers") or []) if str(x).strip()]
     template_id = payload.get("template_id")
     dry_run = bool(payload.get("dry_run", False))
+    stagger = bool(payload.get("stagger", False)) and not dry_run
     if not dots:
         raise HTTPException(status_code=400, detail="dot_numbers is required")
     if len(dots) > 500:
@@ -308,7 +323,7 @@ def send_now(payload: dict[str, Any], request: Request):
     if not template_id:
         raise HTTPException(status_code=400, detail="template_id is required")
     conn = connect()
-    result: dict[str, Any] = {"dry_run": dry_run, "sent": 0, "failed": 0, "skipped": 0, "items": []}
+    result: dict[str, Any] = {"dry_run": dry_run, "sent": 0, "failed": 0, "skipped": 0, "queued": 0, "items": []}
     try:
         conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
         settings = ses_settings(conn)
@@ -338,6 +353,7 @@ def send_now(payload: dict[str, Any], request: Request):
                 tuple(dots),
             )
         }
+        queue_candidates: list[dict[str, Any]] = []
         for dot in dots:
             lead = leads.get(dot)
             if not lead:
@@ -359,6 +375,12 @@ def send_now(payload: dict[str, Any], request: Request):
             item = {"dot_number": dot, "recipient": email, "subject": subject}
             if dry_run:
                 item["status"] = "would_send"
+                result["items"].append(item)
+                continue
+            if stagger:
+                item["status"] = "queued"
+                result["queued"] += 1
+                queue_candidates.append({"dot": dot, "lead": lead, "email": email, "subject": subject, "body": body})
                 result["items"].append(item)
                 continue
             if result["sent"] >= remaining:
@@ -398,6 +420,26 @@ def send_now(payload: dict[str, Any], request: Request):
                 item["status"] = "failed"
                 item["error"] = error
             result["items"].append(item)
+        if queue_candidates:
+            scheduled_dt = datetime.utcnow().replace(microsecond=0) + timedelta(seconds=random.randint(10, 45))
+            result["first_send_at"] = iso_z(scheduled_dt)
+            for candidate in queue_candidates:
+                ts = now_iso()
+                dot = candidate["dot"]
+                lead = candidate["lead"]
+                conn.execute(
+                    "INSERT INTO send_queue(dot_number,template_id,sequence_id,step_order,recipient,subject,body,status,scheduled_at,attempts,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (dot, template_id, lead.get("sequence_id"), 0, candidate["email"], candidate["subject"], candidate["body"], "pending", iso_z(scheduled_dt), 0, "", ts, ts),
+                )
+                existing = conn.execute("SELECT dot_number FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
+                if not existing:
+                    conn.execute(
+                        "INSERT INTO outreach_leads(dot_number,status,assigned_campaign,notes,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                        (dot, "queued", "direct-send", "", ts, ts),
+                    )
+                record_event(conn, dot, "direct_email_queued", "email", template_id, lead.get("sequence_id"), f"scheduled {iso_z(scheduled_dt)}")
+                result["last_scheduled_at"] = iso_z(scheduled_dt)
+                scheduled_dt += timedelta(seconds=random.randint(60, 300))
         conn.commit()
         return result
     finally:
@@ -517,6 +559,134 @@ def run_due_sending(payload: dict[str, Any], request: Request):
         return result
     finally:
         conn.close()
+
+
+def public_base_url(settings: dict[str, str]) -> str:
+    return (settings.get("public_base_url") or os.environ.get("PUBLIC_BASE_URL") or "").rstrip("/")
+
+
+def process_send_queue(max_items: int = 1) -> dict[str, Any]:
+    if not FMCSA_DB_PATH.exists():
+        raise HTTPException(status_code=503, detail="FMCSA database not built")
+    conn = connect()
+    processed: list[dict[str, Any]] = []
+    try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        settings = ses_settings(conn)
+        daily_limit = max(1, min(int(settings.get("daily_limit") or 20), 2000))
+        for _ in range(max(1, min(max_items, 20))):
+            ts_now = now_iso()
+            claim = conn.execute(
+                """
+                UPDATE send_queue SET status='processing',attempts=attempts+1,updated_at=?
+                WHERE id=(
+                    SELECT id FROM send_queue
+                    WHERE status='pending' AND scheduled_at<=?
+                    ORDER BY scheduled_at ASC LIMIT 1
+                ) AND status='pending'
+                RETURNING *
+                """,
+                (ts_now, ts_now),
+            ).fetchone()
+            conn.commit()
+            if not claim:
+                break
+            item: dict[str, Any] = {"id": claim["id"], "dot_number": claim["dot_number"], "recipient": claim["recipient"]}
+            if sent_today(conn) >= daily_limit:
+                tomorrow = date.today() + timedelta(days=1)
+                retry_dt = datetime.combine(tomorrow, datetime.min.time()) + timedelta(seconds=random.randint(300, 3600))
+                conn.execute(
+                    "UPDATE send_queue SET status='pending',scheduled_at=?,error='daily limit reached',updated_at=? WHERE id=?",
+                    (iso_z(retry_dt), now_iso(), claim["id"]),
+                )
+                conn.commit()
+                item.update({"status": "deferred", "reason": "daily limit reached", "scheduled_at": iso_z(retry_dt)})
+                processed.append(item)
+                continue
+            try:
+                require_sender(settings)
+                client = mail_client(settings)
+                tracking_token = secrets.token_urlsafe(18)
+                base_url = public_base_url(settings)
+                pixel_url = tracking_pixel_url_from_base(base_url, tracking_token) if base_url else ""
+                message_id = send_email(client, settings, claim["recipient"], claim["subject"], claim["body"], pixel_url)
+                ts = now_iso()
+                dot = claim["dot_number"]
+                existing = conn.execute("SELECT dot_number FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
+                if existing:
+                    conn.execute("UPDATE outreach_leads SET status='contacted',last_contacted_at=?,updated_at=? WHERE dot_number=?", (ts, ts, dot))
+                else:
+                    conn.execute(
+                        "INSERT INTO outreach_leads(dot_number,status,assigned_campaign,notes,last_contacted_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+                        (dot, "contacted", "direct-send", "", ts, ts, ts),
+                    )
+                cursor = conn.execute(
+                    "INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,provider_message_id,tracking_token,status,error,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (dot, claim["template_id"], claim["sequence_id"], claim["step_order"], claim["recipient"], claim["subject"], claim["body"], message_id, tracking_token, "sent", "", ts),
+                )
+                conn.execute(
+                    "UPDATE send_queue SET status='sent',sent_message_id=?,error='',updated_at=? WHERE id=?",
+                    (cursor.lastrowid, ts, claim["id"]),
+                )
+                record_event(conn, dot, "direct_email_sent", "email", claim["template_id"], claim["sequence_id"], f"queued message {message_id}")
+                conn.commit()
+                item.update({"status": "sent", "message_id": message_id})
+            except Exception as exc:
+                error = clean_aws_error(exc)
+                attempts = int(claim["attempts"] or 1)
+                retry = attempts < 3
+                ts = now_iso()
+                if retry:
+                    retry_dt = datetime.utcnow().replace(microsecond=0) + timedelta(minutes=15)
+                    conn.execute(
+                        "UPDATE send_queue SET status='pending',scheduled_at=?,error=?,updated_at=? WHERE id=?",
+                        (iso_z(retry_dt), error[:1000], ts, claim["id"]),
+                    )
+                    item.update({"status": "retry_scheduled", "error": error, "scheduled_at": iso_z(retry_dt)})
+                else:
+                    conn.execute(
+                        "UPDATE send_queue SET status='failed',error=?,updated_at=? WHERE id=?",
+                        (error[:1000], ts, claim["id"]),
+                    )
+                    conn.execute(
+                        "INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,provider_message_id,status,error,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                        (claim["dot_number"], claim["template_id"], claim["sequence_id"], claim["step_order"], claim["recipient"], claim["subject"], claim["body"], "", "failed", error, ts),
+                    )
+                    item.update({"status": "failed", "error": error})
+                record_event(conn, claim["dot_number"], "direct_email_retry" if retry else "direct_email_failed", "email", claim["template_id"], claim["sequence_id"], error)
+                conn.commit()
+            processed.append(item)
+        return {"processed": len(processed), "items": processed}
+    finally:
+        conn.close()
+
+
+async def staggered_sender_loop() -> None:
+    while True:
+        try:
+            await asyncio.to_thread(process_send_queue, 1)
+        except Exception:
+            pass
+        await asyncio.sleep(15)
+
+
+def start_staggered_sender(app) -> None:
+    if os.environ.get("ENABLE_STAGGERED_SENDER") != "1":
+        return
+    if getattr(app.state, "staggered_sender_task", None):
+        return
+    conn = connect()
+    try:
+        conn.execute("UPDATE send_queue SET status='pending',updated_at=? WHERE status='processing'", (now_iso(),))
+        conn.commit()
+    finally:
+        conn.close()
+    app.state.staggered_sender_task = asyncio.create_task(staggered_sender_loop())
+
+
+@router.post("/api/ses/process-queue")
+def process_send_queue_endpoint(payload: dict[str, Any] | None = None):
+    return process_send_queue(int((payload or {}).get("limit") or 1))
 
 
 def process_ses_payload(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, Any]:

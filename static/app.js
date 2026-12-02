@@ -460,15 +460,16 @@ async function sendSelectedNow() {
     showToast('Choose an email template first');
     return;
   }
-  if (!window.confirm(`Send the selected email template now to ${dots.length} selected lead(s)?`)) return;
+  if (!window.confirm(`Queue ${dots.length} selected lead(s) for staggered sending every 1–5 minutes?`)) return;
   els.sendSelectedBtn.disabled = true;
   try {
     const result = await postJson('/api/ses/send-now', {
       dot_numbers: dots,
       template_id: Number(els.bulkTemplate.value),
       dry_run: false,
+      stagger: true,
     });
-    showToast(`${result.sent} sent, ${result.failed} failed, ${result.skipped} skipped`);
+    showToast(`${result.queued || 0} queued for staggered sending, ${result.skipped || 0} skipped`);
     state.selectedDots.clear();
     await Promise.all([ensureCrmMeta(true), loadLeads(), loadOutreachQueue()]);
   } catch (e) {
