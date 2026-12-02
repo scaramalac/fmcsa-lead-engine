@@ -857,6 +857,20 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                 attempts = int(claim["attempts"] or 1)
                 retry = attempts < 3
                 ts = now_iso()
+                if "remaining daily capacity" in error:
+                    retry_dt = datetime.utcnow().replace(microsecond=0) + timedelta(minutes=random.randint(40, 60))
+                    conn.execute(
+                        "UPDATE send_queue SET status='pending',scheduled_at=?,attempts=0,error='sender accounts at capacity',updated_at=? WHERE id=?",
+                        (iso_z(retry_dt), ts, claim["id"]),
+                    )
+                    conn.execute(
+                        "UPDATE send_queue SET scheduled_at=?,attempts=0,error='sender accounts at capacity',updated_at=? WHERE status='pending' AND scheduled_at<=?",
+                        (iso_z(retry_dt), ts, now_iso()),
+                    )
+                    conn.commit()
+                    item.update({"status": "deferred", "reason": "sender accounts at capacity", "scheduled_at": iso_z(retry_dt)})
+                    processed.append(item)
+                    break
                 if retry:
                     retry_dt = datetime.utcnow().replace(microsecond=0) + timedelta(minutes=15)
                     conn.execute(
