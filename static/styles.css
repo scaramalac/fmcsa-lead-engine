@@ -45,6 +45,9 @@ h1 { margin: 0; font-size: clamp(30px, 4vw, 46px); letter-spacing: -.04em; color
 input, select { width: 100%; border: 1px solid var(--line); border-radius: 10px; padding: 9px 10px; background: #fbfdfe; color: var(--ink); outline: none; }
 input:focus, select:focus { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(13,110,253,.12); }
 .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+.two-col > div { min-width: 0; }
+.date-range { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.date-range input[type="date"] { min-width: 0; width: 100%; padding: 8px 6px; font-size: 12px; }
 .segmented { display: grid; grid-template-columns: repeat(4,1fr); border: 1px solid var(--line); border-radius: 11px; overflow: hidden; }
 .segmented button { border: 0; background: #f7fafc; padding: 9px 4px; cursor: pointer; color: var(--muted); font-weight: 750; border-right: 1px solid var(--line); }
 .segmented button:last-child { border-right: 0; }
