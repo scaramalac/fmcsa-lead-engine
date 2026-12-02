@@ -319,7 +319,7 @@ def send_now(payload: dict[str, Any], request: Request):
         if not dry_run:
             require_sender(settings)
             client = mail_client(settings)
-        daily_limit = max(1, min(int(settings.get("daily_limit") or 20), 100))
+        daily_limit = max(1, min(int(settings.get("daily_limit") or 20), 2000))
         already_sent = sent_today(conn)
         remaining = max(0, daily_limit - already_sent)
         result["daily_limit"] = daily_limit
@@ -419,8 +419,8 @@ def run_due_sending(payload: dict[str, Any], request: Request):
                 result["event_poll"] = poll_sqs_messages(settings, conn, 1)
             except Exception as exc:
                 result["event_poll_error"] = clean_aws_error(exc)
-        daily_limit = max(1, min(int(settings.get("daily_limit") or 20), 100))
-        requested = max(1, min(int(payload.get("limit") or daily_limit), 100))
+        daily_limit = max(1, min(int(settings.get("daily_limit") or 20), 2000))
+        requested = max(1, min(int(payload.get("limit") or daily_limit), daily_limit))
         limit = min(requested, daily_limit)
         already_sent = sent_today(conn)
         remaining = max(0, daily_limit - already_sent)
