@@ -2330,7 +2330,7 @@ def reply_conversation(reply_id: int):
             "SELECT id, subject, body, created_at, step_order FROM sent_messages WHERE dot_number=? AND status='sent' ORDER BY created_at DESC LIMIT 5",
             (reply["dot_number"],),
         )
-        return {"sent": sent, "reply": {"subject": reply["subject"], "body": reply["body"], "created_at": reply["created_at"], "from_email": reply["from_email"]}}
+        return {"sent": sent, "reply": {"subject": reply["subject"], "body": reply["body"], "created_at": reply["created_at"], "from_email": reply["sender"]}}
     finally:
         conn.close()
 
