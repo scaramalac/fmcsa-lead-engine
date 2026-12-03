@@ -2336,6 +2336,38 @@ def ses_analytics():
             row["reply_rate"] = round(100.0 * int(row["replied"] or 0) / total, 1) if total else 0.0
             row["bounce_rate"] = round(100.0 * int(row["bounced"] or 0) / total, 1) if total else 0.0
             row["click_rate"] = round(100.0 * int(row["clicked"] or 0) / total, 1) if total else 0.0
+        per_subject = rows(
+            conn,
+            """
+            SELECT subject, count(*) sent,
+                   sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened,
+                   sum(case when replied_at is not null then 1 else 0 end) replied
+            FROM sent_messages WHERE status='sent' AND subject IS NOT NULL AND subject != ''
+            GROUP BY subject ORDER BY sent DESC LIMIT 25
+            """,
+        )
+        for row in per_subject:
+            total = int(row["sent"] or 0)
+            row["open_rate"] = round(100.0 * int(row["opened"] or 0) / total, 1) if total else 0.0
+            row["reply_rate"] = round(100.0 * int(row["replied"] or 0) / total, 1) if total else 0.0
+        per_domain_type = rows(
+            conn,
+            """
+            SELECT domtype, count(*) sent, sum(ho) opened, sum(rep) replied FROM (
+                SELECT CASE WHEN lower(recipient) LIKE '%@gmail.com' THEN 'gmail'
+                            WHEN lower(recipient) LIKE '%@yahoo%' THEN 'yahoo'
+                            WHEN lower(recipient) LIKE '%@outlook%' OR lower(recipient) LIKE '%@hotmail%' OR lower(recipient) LIKE '%@live.com' THEN 'outlook'
+                            ELSE 'corporate domain' END domtype,
+                       case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end ho,
+                       case when replied_at is not null then 1 else 0 end rep
+                FROM sent_messages WHERE status='sent'
+            ) GROUP BY domtype ORDER BY sent DESC
+            """,
+        )
+        for row in per_domain_type:
+            total = int(row["sent"] or 0)
+            row["open_rate"] = round(100.0 * int(row["opened"] or 0) / total, 1) if total else 0.0
+            row["reply_rate"] = round(100.0 * int(row["replied"] or 0) / total, 1) if total else 0.0
         totals = conn.execute(
             """
             SELECT count(*) sent,
@@ -2468,7 +2500,7 @@ def ses_analytics():
             t = int(row["sent"] or 0)
             row["open_rate"] = round(100.0 * int(row["opened"] or 0) / t, 1) if t else 0.0
             row["reply_rate"] = round(100.0 * int(row["replied"] or 0) / t, 1) if t else 0.0
-        return {"per_template": per_template, "totals": dict(totals) if totals else {}, "per_day": per_day, "queue": queue_stat, "per_domain": per_domain, "funnel": funnel, "per_week": per_week, "per_state": per_state, "per_step": per_step, "per_hour": per_hour}
+        return {"per_template": per_template, "per_subject": per_subject, "per_domain_type": per_domain_type, "totals": dict(totals) if totals else {}, "per_day": per_day, "queue": queue_stat, "per_domain": per_domain, "funnel": funnel, "per_week": per_week, "per_state": per_state, "per_step": per_step, "per_hour": per_hour}
     finally:
         conn.close()
 

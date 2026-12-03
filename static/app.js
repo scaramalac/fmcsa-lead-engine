@@ -1112,6 +1112,23 @@ async function loadSesAnalytics() {
     });
     h += '</tbody></table><div class="ana-note">A/B test readout: reply rate is the metric that matters — opens are inflated by mail scanners. Only trust differences once each variant has 100+ sends.</div></div>';
 
+    if ((data.per_subject || []).length > 1) {
+      h += '<div class="ana-sec"><h4>By subject line — spintax A/B readout</h4><table class="ana-table"><thead><tr><th>Subject (as rendered)</th><th>Sent</th><th>Human open rate</th><th>Reply rate</th></tr></thead><tbody>';
+      data.per_subject.slice(0, 12).forEach(s => {
+        const reliable = (s.sent || 0) >= 100;
+        h += `<tr><td>${esc((s.subject || '').slice(0, 70))}</td><td>${s.sent}</td><td>${s.open_rate}%${bar(s.open_rate, '#60a5fa')}</td><td><strong>${s.reply_rate}%</strong></td></tr>`;
+      });
+      h += '</tbody></table><div class="ana-note">Write multiple subject variants as spintax — e.g. <code>{Quick question|Question for you|Flatbed capacity?}</code> — and this table shows which one humans actually open. Needs 100+ sends per variant before differences mean anything.</div></div>';
+    }
+
+    if ((data.per_domain_type || []).length) {
+      h += '<div class="ana-sec"><h4>By recipient mailbox type — deliverability x-ray</h4><table class="ana-table"><thead><tr><th>Mailbox type</th><th>Sent</th><th>Human open rate</th><th>Reply rate</th></tr></thead><tbody>';
+      data.per_domain_type.forEach(s => {
+        h += `<tr><td>${esc(s.domtype)}</td><td>${s.sent}</td><td>${s.open_rate}%</td><td><strong>${s.reply_rate}%</strong></td></tr>`;
+      });
+      h += '</tbody></table><div class="ana-note">If corporate domains open far less than gmail, gateway filters are eating you. If outlook is zero, remember outlook desktop blocks tracking pixels — opens there are undercounted, watch reply rate instead.</div></div>';
+    }
+
     if ((data.per_step || []).length) {
       h += '<div class="ana-sec"><h4>By funnel step — where replies actually come from</h4><table class="ana-table"><thead><tr><th>Step</th><th>Sent</th><th>Open rate</th><th>Reply rate</th><th>Bounced</th></tr></thead><tbody>';
       data.per_step.forEach(s => {
