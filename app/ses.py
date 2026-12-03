@@ -924,7 +924,7 @@ def imap_poll_once() -> dict[str, Any]:
                                 if auto_negative:
                                     ts_neg = now_iso()
                                     conn.execute("UPDATE outreach_leads SET status='not_interested',updated_at=? WHERE dot_number=?", (ts_neg, reply_dot))
-                                    conn.execute("UPDATE send_queue SET status='cancelled',error='negative reply auto-detected',updated_at=? WHERE dot_number=? AND status='pending'", (ts_neg, ts_neg, reply_dot))
+                                    conn.execute("UPDATE send_queue SET status='cancelled',error='negative reply auto-detected',updated_at=? WHERE dot_number=? AND status='pending'", (ts_neg, reply_dot))
                                     record_event(conn, reply_dot, "negative_reply_auto", "email", None, None, f"Negative keywords in reply from {sender}")
                                     if OPTOUT_REPLY_RE.search(payload_text or "") or OPTOUT_REPLY_RE.search(subject or ""):
                                         if "@" in sender:
@@ -1653,7 +1653,7 @@ def classify_reply(payload: dict[str, Any]):
                     conn.execute("UPDATE send_queue SET status='cancelled',error='negative reply',updated_at=? WHERE dot_number=? AND status='pending'", (ts, ts, dot))
             else:
                 conn.execute("UPDATE outreach_leads SET status='not_interested',updated_at=? WHERE dot_number=?", (ts, dot))
-                conn.execute("UPDATE send_queue SET status='cancelled',error='not interested',updated_at=? WHERE dot_number=? AND status='pending'", (ts, ts, dot))
+                conn.execute("UPDATE send_queue SET status='cancelled',error='not interested',updated_at=? WHERE dot_number=? AND status='pending'", (ts, dot))
             if enrolled:
                 branch_row = conn.execute("SELECT name FROM sequences WHERE id=?", (enrolled,)).fetchone()
                 branch_name = branch_row["name"] if branch_row else ""
