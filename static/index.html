@@ -31,6 +31,7 @@
       <button class="nav-tab" data-view="leadsView">Lead search</button>
       <button class="nav-tab" data-view="outreachView">Outreach queue <span id="queueCount" class="nav-count"></span></button>
       <button class="nav-tab" data-view="inboundView">Inbound leads <span id="inboundCount" class="nav-count"></span></button>
+      <button class="nav-tab" data-view="pipelineView">Pipeline</button>
       <button class="nav-tab" data-view="templatesView">Templates & funnels</button>
       <button class="nav-tab" data-view="sendingView">Email sending</button>
       <button class="nav-tab" data-view="activityView">Activity</button>
@@ -312,6 +313,19 @@
           <thead><tr><th>Applicant</th><th>Contact</th><th>Equipment</th><th>Authority</th><th>Message</th><th>Applied</th><th>Status</th></tr></thead>
           <tbody id="inboundBody"><tr><td colspan="7" class="empty">Loading…</td></tr></tbody>
         </table>
+      </div>
+    </section>
+
+    <section class="view-section hidden" id="pipelineView">
+      <div class="crm-panel">
+        <div class="section-header">
+          <div>
+            <h2>Pipeline board</h2>
+            <p>Drag carriers between stages. Everything you move is logged in their timeline.</p>
+          </div>
+          <div class="section-actions"><button id="reloadPipelineBtn" class="button secondary">Reload</button></div>
+        </div>
+        <div class="kanban" id="kanbanBoard"><div class="empty">Loading…</div></div>
       </div>
     </section>
 

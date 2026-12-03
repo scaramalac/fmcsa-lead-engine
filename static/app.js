@@ -1413,6 +1413,8 @@ function switchView(viewId) {
     loadActivity().catch(() => {});
   } else if (viewId === 'dashboardView') {
     loadDashboard().catch(() => {});
+  } else if (viewId === 'pipelineView') {
+    loadPipeline().catch(() => {});
   }
 }
 
@@ -1585,6 +1587,66 @@ async function loadDashboard() {
   }
 }
 
+
+const KANBAN_STAGES = [
+  ['positive', 'Positive', '#dc2626'],
+  ['interested', 'Interested', '#ea580c'],
+  ['replied', 'Replied', '#d97706'],
+  ['negotiating', 'Negotiating', '#4f46e5'],
+  ['follow_up', 'Follow-up', '#0891b2'],
+  ['contacted', 'Contacted', '#64748b'],
+  ['signed', 'Signed', '#059669'],
+  ['active', 'Active carriers', '#047857'],
+];
+async function loadPipeline() {
+  const board = $('kanbanBoard');
+  if (!board) return;
+  board.innerHTML = '<div class="empty">Loading pipeline…</div>';
+  try {
+    const cols = await Promise.all(KANBAN_STAGES.map(async ([stage]) => {
+      const data = await fetchJson('/api/outreach/leads?status=' + stage + '&page_size=100&sort=score').catch(() => ({rows: []}));
+      return [stage, data.rows || []];
+    }));
+    board.innerHTML = KANBAN_STAGES.map(([stage, label, color], i) => {
+      const rows = cols[i][1];
+      return `<div class="kan-col" data-stage="${stage}">
+        <div class="kan-head" style="border-top-color:${color}">${label} <span class="kan-count">${rows.length}</span></div>
+        <div class="kan-cards">${rows.map(r => `
+          <div class="kan-card" draggable="true" data-dot="${esc(r.dot_number)}">
+            <div class="kan-name">${esc(r.legal_name || r.dot_number)}</div>
+            <div class="kan-sub">${esc(r.phy_state || '')}${r.engagement_score ? ' · ●' + r.engagement_score : ''}${r.phone ? ' · ' + esc(r.phone) : ''}</div>
+          </div>`).join('') || '<div class="kan-empty">empty</div>'}</div>
+      </div>`;
+    }).join('');
+    board.querySelectorAll('.kan-card').forEach(card => {
+      card.addEventListener('click', () => openDetail(card.dataset.dot));
+      card.addEventListener('dragstart', e => {
+        e.dataTransfer.setData('text/plain', card.dataset.dot);
+        card.classList.add('kan-dragging');
+      });
+      card.addEventListener('dragend', () => card.classList.remove('kan-dragging'));
+    });
+    board.querySelectorAll('.kan-col').forEach(col => {
+      col.addEventListener('dragover', e => { e.preventDefault(); col.classList.add('kan-over'); });
+      col.addEventListener('dragleave', () => col.classList.remove('kan-over'));
+      col.addEventListener('drop', async e => {
+        e.preventDefault();
+        col.classList.remove('kan-over');
+        const dot = e.dataTransfer.getData('text/plain');
+        const stage = col.dataset.stage;
+        if (!dot) return;
+        try {
+          await postJson('/api/outreach/leads/' + dot, {status: stage});
+          showToast('Moved to ' + stage.replace('_', ' '));
+          loadPipeline().catch(() => {});
+        } catch (err) { showToast(err.message); }
+      });
+    });
+  } catch (e) {
+    board.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+  }
+}
+
 function wireCrmEvents() {
   document.querySelectorAll('.nav-tab').forEach(btn => btn.addEventListener('click', () => switchView(btn.dataset.view)));
 
@@ -1595,6 +1657,7 @@ function wireCrmEvents() {
   $('saveFilterBtn')?.addEventListener('click', saveCurrentFilter);
   $('replyFilter')?.addEventListener('change', () => loadSesReplies().catch(() => {}));
   $('dashPeriod')?.addEventListener('change', () => loadDashboard().catch(() => {}));
+  $('reloadPipelineBtn')?.addEventListener('click', () => loadPipeline().catch(e => showToast(e.message)));
   $('savedFilterSelect')?.addEventListener('change', applySavedFilter);
 
   els.queueStatus.addEventListener('change', loadOutreachQueue);

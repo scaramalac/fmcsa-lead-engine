@@ -348,3 +348,17 @@ td.row-select { width: 36px; }
 .dash-row .muted { font-size: 12px; margin-top: 2px; }
 .dash-empty { padding: 18px 12px; color: var(--muted); font-size: 13px; text-align: center; }
 @media (max-width: 1000px) { .dash-grid { grid-template-columns: 1fr; } }
+
+/* ── Pipeline kanban ────────────────── */
+.kanban { display: flex; gap: 12px; padding: 16px 18px; overflow-x: auto; min-height: 480px; align-items: flex-start; }
+.kan-col { flex: 0 0 240px; background: #f8fafc; border: 1px solid var(--line-soft); border-radius: 12px; padding: 10px; transition: all .15s; }
+.kan-col.kan-over { background: #eef2ff; border-color: var(--brand); }
+.kan-head { font-weight: 800; font-size: 13px; color: var(--navy); padding: 6px 6px 10px; border-top: 3px solid; border-radius: 3px; letter-spacing: -.01em; }
+.kan-count { color: var(--muted); font-weight: 700; font-size: 12px; }
+.kan-cards { display: flex; flex-direction: column; gap: 8px; min-height: 40px; }
+.kan-card { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; cursor: grab; transition: all .13s; box-shadow: 0 1px 2px rgba(15,28,46,.05); }
+.kan-card:hover { border-color: #a5b4fc; box-shadow: var(--shadow); transform: translateY(-1px); }
+.kan-card.kan-dragging { opacity: .45; }
+.kan-name { font-weight: 750; font-size: 13px; color: var(--navy); letter-spacing: -.01em; }
+.kan-sub { color: var(--muted); font-size: 11.5px; margin-top: 3px; }
+.kan-empty { color: var(--muted); font-size: 12px; text-align: center; padding: 14px 0; }
