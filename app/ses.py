@@ -1793,6 +1793,25 @@ def send_morning_digest(conn: sqlite3.Connection, settings: dict[str, str]) -> b
     replies_y = conn.execute("SELECT count(*) c FROM replies WHERE substr(created_at,1,10)=?", (yesterday,)).fetchone()["c"]
     unclassified = conn.execute("SELECT count(*) c FROM replies WHERE coalesce(classification,'')=''").fetchone()["c"]
     complaints = conn.execute("SELECT count(*) c FROM sent_messages WHERE complained_at IS NOT NULL").fetchone()["c"]
+    hot_leads_digest = rows(
+        conn,
+        """SELECT ol.dot_number, l.legal_name, l.phone, count(sm.id) opens
+           FROM outreach_leads ol
+           JOIN fmcsa.leads l ON l.dot_number=ol.dot_number
+           JOIN sent_messages sm ON sm.dot_number=ol.dot_number AND coalesce(sm.bot_open,0)=0 AND sm.opened_at IS NOT NULL
+           WHERE ol.status NOT IN ('do_not_contact','signed','active','nurture') AND NOT EXISTS (SELECT 1 FROM replies rp WHERE rp.dot_number=ol.dot_number)
+           GROUP BY ol.dot_number ORDER BY opens DESC LIMIT 5""",
+    )
+    tasks_due = rows(
+        conn,
+        """SELECT t.note, t.due_date, l.legal_name FROM tasks t
+           LEFT JOIN fmcsa.leads l ON l.dot_number=t.dot_number
+           WHERE t.done=0 AND coalesce(t.due_date,'')<=date('now') ORDER BY t.due_date LIMIT 8""",
+    )
+    positive_waiting = conn.execute(
+        "SELECT count(*) c FROM replies r JOIN outreach_leads ol ON ol.dot_number=r.dot_number WHERE r.classification='positive' AND ol.status NOT IN ('negotiating','signed','active','do_not_contact')"
+    ).fetchone()["c"]
+
     domains = conn.execute(
         """
         SELECT lower(substr(sa.sender_email, instr(sa.sender_email,'@')+1)) d,
