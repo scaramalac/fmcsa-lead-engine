@@ -312,10 +312,17 @@ def ses_status(check: int = 0):
         client = ses_client(settings)
         account = client.get_account()
         identities = client.list_email_identities(PageSize=100).get("EmailIdentities", [])
-        sender_status = "missing"
-        for identity in identities:
-            if identity.get("IdentityName") == settings.get("sender_email") or identity.get("IdentityName") == settings.get("sender_email", "").split("@")[-1]:
-                sender_status = identity.get("VerificationStatus") or identity.get("Status") or "present"
+        verified_names = {i.get("IdentityName") for i in identities if i.get("VerificationStatus") in {"Success", "SUCCESS"} or i.get("VerifiedForSendingStatus")}
+        conn = connect()
+        try:
+            acct_domains = sorted({(r[0].split("@")[-1] or "").lower() for r in conn.execute("SELECT DISTINCT sender_email FROM sender_accounts WHERE provider='ses'").fetchall() if "@" in (r[0] or "")})
+        finally:
+            conn.close()
+        if not acct_domains:
+            sender_status = "no SES sender accounts"
+        else:
+            verified_count = sum(1 for d in acct_domains if d in verified_names)
+            sender_status = f"{verified_count}/{len(acct_domains)} sending domains verified" + (" — all live" if verified_count == len(acct_domains) else ": " + ", ".join(d for d in acct_domains if d not in verified_names) + " pending")
         result.update(
             {
                 "checked": True,
