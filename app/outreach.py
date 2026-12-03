@@ -230,19 +230,19 @@ def seed_defaults(conn: sqlite3.Connection) -> None:
             "email",
             "New authority — capacity question",
             "Flatbed/step-deck dispatch — 15% of gross",
-            "Hi {{officer_first_name}},\n\nI saw {{company_name}} recently received operating authority in {{state}}.\n\nQuick question: are you already running flatbed or step-deck freight, or are you still getting set up?\n\nTruck Provider works only with flatbed and step-deck carriers. We provide dispatch and back-office support for 15% of gross. Trailer rental is available, and we generally target roughly $12k–$15k weekly gross with rates averaging around $4/mile depending on lanes and market conditions.\n\nWorth a quick conversation?\n\nBest,\n{{sender_name}}\n{{sender_postal_address}}\n\nIf this is not relevant, reply \"no thanks\" and I will remove you.",
+            "Hi {{officer_first_name}},\n\nI saw {{company_name}} recently received operating authority in {{state}}.\n\nQuick question: are you already running flatbed or step-deck freight, or are you still getting set up?\n\nTruck Provider works only with flatbed and step-deck carriers. We provide dispatch and back-office support for 15% of gross. Trailer rental is available, and we generally target roughly $12k–$15k weekly gross with rates averaging around $4/mile depending on lanes and market conditions.\n\nWorth a quick conversation?\n\nBest,\n{{sender_name}}\n{{sender_postal_address}}\n\nIf this is not relevant, reply \"no thanks\" and I will remove you, or unsubscribe here: {{unsubscribe_url}}",
         ),
         (
             "email",
             "Same-thread bump",
             "Re: {{previous_subject}}",
-            "Hi {{officer_first_name}},\n\nJust bringing this back up. If you are running flatbed or step-deck, Truck Provider can handle dispatch and back-office support for 15% of gross, with trailer rental available.\n\nWe generally target about $12k–$15k weekly gross and around $4/mile depending on the market. Are you already covered, or open to seeing the details?\n\nA simple yes or no is fine.\n\nBest,\n{{sender_name}}\n{{sender_postal_address}}\n\nIf this is not relevant, reply \"no thanks\" and I will remove you.",
+            "Hi {{officer_first_name}},\n\nJust bringing this back up. If you are running flatbed or step-deck, Truck Provider can handle dispatch and back-office support for 15% of gross, with trailer rental available.\n\nWe generally target about $12k–$15k weekly gross and around $4/mile depending on the market. Are you already covered, or open to seeing the details?\n\nA simple yes or no is fine.\n\nBest,\n{{sender_name}}\n{{sender_postal_address}}\n\nIf this is not relevant, reply \"no thanks\" and I will remove you, or unsubscribe here: {{unsubscribe_url}}",
         ),
         (
             "email",
             "Close the loop",
             "Should I close this out?",
-            "Hi {{officer_first_name}},\n\nI do not want to keep cluttering your inbox. Should I close this out for now?\n\nIf flatbed or step-deck dispatch is relevant for {{company_name}}, I can send the details on the 15%-of-gross program, trailer rental, target weekly gross, and back-office support.\n\nBest,\n{{sender_name}}\n{{sender_postal_address}}\n\nIf this is not relevant, reply \"no thanks\" and I will remove you.",
+            "Hi {{officer_first_name}},\n\nI do not want to keep cluttering your inbox. Should I close this out for now?\n\nIf flatbed or step-deck dispatch is relevant for {{company_name}}, I can send the details on the 15%-of-gross program, trailer rental, target weekly gross, and back-office support.\n\nBest,\n{{sender_name}}\n{{sender_postal_address}}\n\nIf this is not relevant, reply \"no thanks\" and I will remove you, or unsubscribe here: {{unsubscribe_url}}",
         ),
         (
             "sms",
@@ -283,21 +283,34 @@ def seed_defaults(conn: sqlite3.Connection) -> None:
 
 
 def update_offer_templates(conn: sqlite3.Connection) -> None:
+    ts_now = now_iso()
+    unsub_marker = conn.execute("SELECT value FROM settings WHERE key='unsub_templates_v2'").fetchone()
+    if not unsub_marker:
+        old_line = 'If this is not relevant, reply "no thanks" and I will remove you.'
+        new_line = 'If this is not relevant, reply "no thanks" and I will remove you, or unsubscribe here: {{unsubscribe_url}}'
+        conn.execute(
+            "UPDATE templates SET body=replace(body, ?, ?), updated_at=? WHERE channel='email' AND instr(body, ?) > 0",
+            (old_line, new_line, ts_now, old_line),
+        )
+        conn.execute(
+            "INSERT INTO settings(key,value,updated_at) VALUES('unsub_templates_v2','1',?) ON CONFLICT(key) DO UPDATE SET value='1',updated_at=excluded.updated_at",
+            (ts_now,),
+        )
     marker = conn.execute("SELECT value FROM settings WHERE key='offer_templates_v1'").fetchone()
     if marker:
         return
     offer_updates = {
         "New authority — capacity question": (
             "Flatbed/step-deck dispatch — 15% of gross",
-            "Hi {{officer_first_name}},\n\nI saw {{company_name}} recently received operating authority in {{state}}.\n\nQuick question: are you already running flatbed or step-deck freight, or are you still getting set up?\n\nTruck Provider works only with flatbed and step-deck carriers. We provide dispatch and back-office support for 15% of gross. Trailer rental is available, and we generally target roughly $12k–$15k weekly gross with rates averaging around $4/mile depending on lanes and market conditions.\n\nWorth a quick conversation?\n\nBest,\n{{sender_name}}\n{{sender_postal_address}}\n\nIf this is not relevant, reply \"no thanks\" and I will remove you.",
+            "Hi {{officer_first_name}},\n\nI saw {{company_name}} recently received operating authority in {{state}}.\n\nQuick question: are you already running flatbed or step-deck freight, or are you still getting set up?\n\nTruck Provider works only with flatbed and step-deck carriers. We provide dispatch and back-office support for 15% of gross. Trailer rental is available, and we generally target roughly $12k–$15k weekly gross with rates averaging around $4/mile depending on lanes and market conditions.\n\nWorth a quick conversation?\n\nBest,\n{{sender_name}}\n{{sender_postal_address}}\n\nIf this is not relevant, reply \"no thanks\" and I will remove you, or unsubscribe here: {{unsubscribe_url}}",
         ),
         "Same-thread bump": (
             "Re: {{previous_subject}}",
-            "Hi {{officer_first_name}},\n\nJust bringing this back up. If you are running flatbed or step-deck, Truck Provider can handle dispatch and back-office support for 15% of gross, with trailer rental available.\n\nWe generally target about $12k–$15k weekly gross and around $4/mile depending on the market. Are you already covered, or open to seeing the details?\n\nA simple yes or no is fine.\n\nBest,\n{{sender_name}}\n{{sender_postal_address}}\n\nIf this is not relevant, reply \"no thanks\" and I will remove you.",
+            "Hi {{officer_first_name}},\n\nJust bringing this back up. If you are running flatbed or step-deck, Truck Provider can handle dispatch and back-office support for 15% of gross, with trailer rental available.\n\nWe generally target about $12k–$15k weekly gross and around $4/mile depending on the market. Are you already covered, or open to seeing the details?\n\nA simple yes or no is fine.\n\nBest,\n{{sender_name}}\n{{sender_postal_address}}\n\nIf this is not relevant, reply \"no thanks\" and I will remove you, or unsubscribe here: {{unsubscribe_url}}",
         ),
         "Close the loop": (
             "Should I close this out?",
-            "Hi {{officer_first_name}},\n\nI do not want to keep cluttering your inbox. Should I close this out for now?\n\nIf flatbed or step-deck dispatch is relevant for {{company_name}}, I can send the details on the 15%-of-gross program, trailer rental, target weekly gross, and back-office support.\n\nBest,\n{{sender_name}}\n{{sender_postal_address}}\n\nIf this is not relevant, reply \"no thanks\" and I will remove you.",
+            "Hi {{officer_first_name}},\n\nI do not want to keep cluttering your inbox. Should I close this out for now?\n\nIf flatbed or step-deck dispatch is relevant for {{company_name}}, I can send the details on the 15%-of-gross program, trailer rental, target weekly gross, and back-office support.\n\nBest,\n{{sender_name}}\n{{sender_postal_address}}\n\nIf this is not relevant, reply \"no thanks\" and I will remove you, or unsubscribe here: {{unsubscribe_url}}",
         ),
         "Positive reply — scheduling": (
             "",

@@ -215,7 +215,10 @@ def send_email(client, settings: dict[str, str], recipient: str, subject: str, b
         password = (account["app_password"] or "").replace(" ", "")
         reply_to = account["reply_to"] or reply_to
     if unsubscribe_url:
-        body = body.rstrip() + "\n\nUnsubscribe: " + unsubscribe_url
+        if "{{unsubscribe_url}}" in body:
+            body = body.replace("{{unsubscribe_url}}", unsubscribe_url)
+        elif unsubscribe_url not in body:
+            body = body.rstrip() + "\n\nUnsubscribe: " + unsubscribe_url
     html_body = "<html><body>" + html.escape(body).replace("\n", "<br>") + "</body></html>"
     if unsubscribe_url:
         link = html.escape(unsubscribe_url, quote=True)
