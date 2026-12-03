@@ -755,7 +755,8 @@ def enroll_in_sequence(conn: sqlite3.Connection, dot: str, sequence_id: int, kee
 
 
 OPTOUT_REPLY_RE = re.compile(r"\b(unsubscribe|remove me|stop emailing|do not contact|don't contact|opt.?out)\b", re.IGNORECASE)
-NEGATIVE_REPLY_RE = re.compile(r"\b(unsubscribe|remove me|not interested|stop emailing|do not contact|don't contact|no thanks|opt.?out|wrong person)\b", re.IGNORECASE)
+NEGATIVE_REPLY_RE = re.compile(r"\b(unsubscribe|remove me|not interested|stop emailing|do not contact|don't contact|no thanks|opt.?out|wrong person|leave me alone|stop contacting|take me off)\b", re.IGNORECASE)
+POSITIVE_REPLY_RE = re.compile(r"\b(interested|send (me |us )?(over |the )?(details|info|information|terms)|tell me more|sounds good|let'?s talk|call me|sign me up|how do (i|we) (start|sign up|get started)|when can (i|we) start|yes[,!.\s]|i'?m in|count me in|more details|what are the terms|how does it work)\b", re.IGNORECASE)
 
 
 def send_window_open(settings: dict[str, str]) -> bool:
@@ -939,10 +940,27 @@ def imap_poll_once() -> dict[str, Any]:
                                 result["replies"] += 1
                                 snippet = re.sub(r"\s+", " ", payload_text).strip()[:400]
                                 auto_negative = bool(NEGATIVE_REPLY_RE.search(payload_text or "") or NEGATIVE_REPLY_RE.search(subject or ""))
+                                auto_positive = (not auto_negative) and bool(POSITIVE_REPLY_RE.search(payload_text or ""))
+                                cls = "negative-auto" if auto_negative else ("positive-auto" if auto_positive else "")
                                 conn.execute(
                                     "INSERT INTO replies(dot_number,sender,subject,snippet,account_email,classification,body,inbound_msg_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                                    (reply_dot, sender, (msg.get("Subject") or "")[:200], snippet, account["sender_email"], "negative-auto" if auto_negative else "", (payload_text or "")[:20000], ((msg.get("Message-ID") or "").strip())[:200], now_iso()),
+                                    (reply_dot, sender, (msg.get("Subject") or "")[:200], snippet, account["sender_email"], cls, (payload_text or "")[:20000], ((msg.get("Message-ID") or "").strip())[:200], now_iso()),
                                 )
+                                if auto_positive:
+                                    try:
+                                        lead_row = conn.execute("SELECT sequence_id FROM outreach_leads WHERE dot_number=?", (reply_dot,)).fetchone()
+                                        pos_branch = None
+                                        if lead_row and lead_row["sequence_id"]:
+                                            seq_row = conn.execute("SELECT positive_sequence_id FROM sequences WHERE id=?", (lead_row["sequence_id"],)).fetchone()
+                                            pos_branch = seq_row["positive_sequence_id"] if seq_row else None
+                                        ts_pos = now_iso()
+                                        if pos_branch:
+                                            conn.execute("UPDATE outreach_leads SET status='positive',sequence_id=?,current_step=0,next_follow_up=date('now'),updated_at=? WHERE dot_number=?", (pos_branch, ts_pos, reply_dot))
+                                        else:
+                                            conn.execute("UPDATE outreach_leads SET status='positive',updated_at=? WHERE dot_number=?", (ts_pos, reply_dot))
+                                        record_event(conn, reply_dot, "positive_reply_auto", "email", None, None, f"Positive keywords in reply from {sender}")
+                                    except Exception:
+                                        pass
                                 try:
                                     company = ""
                                     crow = conn.execute("SELECT legal_name FROM fmcsa.leads WHERE dot_number=?", (reply_dot,)).fetchone() if True else None
@@ -1293,7 +1311,7 @@ def send_notification(conn: sqlite3.Connection, settings: dict[str, str], subjec
 def send_morning_digest(conn: sqlite3.Connection, settings: dict[str, str]) -> bool:
     yesterday = (date.today() - timedelta(days=1)).isoformat()
     row = conn.execute(
-        "SELECT count(*) sent, sum(case when opened_at is not null then 1 else 0 end) opened, sum(case when replied_at is not null then 1 else 0 end) replied, sum(case when bounced_at is not null then 1 else 0 end) bounced FROM sent_messages WHERE status='sent' AND substr(created_at,1,10)=?",
+        "SELECT count(*) sent, sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened, sum(case when replied_at is not null then 1 else 0 end) replied, sum(case when bounced_at is not null then 1 else 0 end) bounced FROM sent_messages WHERE status='sent' AND substr(created_at,1,10)=?",
         (yesterday,),
     ).fetchone()
     totals = conn.execute("SELECT count(*) c FROM sent_messages WHERE status='sent'").fetchone()["c"]
@@ -1715,19 +1733,31 @@ async def receive_ses_events(request: Request):
         conn.close()
 
 
+BOT_UA_RE = re.compile(r"(bot|crawler|spider|scan|barracuda|proofpoint|mimecast|sophos|forcepoint|trendmicro|googleimageproxy|^$)", re.IGNORECASE)
+
+
 @router.get("/api/track/open/{token}.gif")
-def track_open(token: str):
+def track_open(token: str, request: Request):
     conn = connect()
     try:
         row = conn.execute("SELECT * FROM sent_messages WHERE tracking_token=?", (token,)).fetchone()
         if row:
             ts = now_iso()
             first_open = not row["opened_at"]
+            ua = (request.headers.get("user-agent") or "").strip()
+            is_bot = bool(BOT_UA_RE.search(ua))
+            if not is_bot and row["created_at"]:
+                try:
+                    sent_ts = datetime.fromisoformat(str(row["created_at"]).replace("Z", ""))
+                    if (datetime.utcnow() - sent_ts).total_seconds() < 45:
+                        is_bot = True
+                except Exception:
+                    pass
             conn.execute(
-                "UPDATE sent_messages SET opened_at=coalesce(opened_at,?),open_count=coalesce(open_count,0)+1,last_opened_at=? WHERE id=?",
-                (ts, ts, row["id"]),
+                "UPDATE sent_messages SET opened_at=coalesce(opened_at,?),open_count=coalesce(open_count,0)+1,last_opened_at=?,bot_open=case when coalesce(bot_open,0)=1 or ? then 1 else 0 end WHERE id=?",
+                (ts, ts, 1 if is_bot else 0, row["id"]),
             )
-            if first_open:
+            if first_open and not is_bot:
                 record_event(conn, row["dot_number"], "email_opened", "email", row["template_id"], row["sequence_id"], row["recipient"])
             conn.commit()
     finally:
@@ -1764,7 +1794,7 @@ def track_click(token: str, u: str = ""):
     except Exception:
         target = ""
     if not target.startswith("http"):
-        target = "https://truckprovider.com"
+        target = "https://truck-provider.com"
     return RedirectResponse(target, status_code=302)
 
 
@@ -1844,7 +1874,7 @@ def ses_analytics():
             """
             SELECT coalesce(t.name,'(no template)') template_name, sm.template_id,
                    count(*) sent,
-                   sum(case when sm.opened_at is not null then 1 else 0 end) opened,
+                   sum(case when sm.opened_at is not null and coalesce(sm.bot_open,0)=0 then 1 else 0 end) opened,
                    sum(coalesce(sm.open_count,0)) total_opens,
                    sum(case when sm.clicked_at is not null then 1 else 0 end) clicked,
                    sum(case when sm.replied_at is not null then 1 else 0 end) replied,
@@ -1862,7 +1892,7 @@ def ses_analytics():
         totals = conn.execute(
             """
             SELECT count(*) sent,
-                   sum(case when opened_at is not null then 1 else 0 end) opened,
+                   sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened,
                    sum(coalesce(open_count,0)) total_opens,
                    sum(case when clicked_at is not null then 1 else 0 end) clicked,
                    sum(case when replied_at is not null then 1 else 0 end) replied,
@@ -1874,7 +1904,7 @@ def ses_analytics():
             conn,
             """
             SELECT substr(created_at,1,10) day, count(*) sent,
-                   sum(case when opened_at is not null then 1 else 0 end) opened,
+                   sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened,
                    sum(case when replied_at is not null then 1 else 0 end) replied,
                    sum(case when bounced_at is not null then 1 else 0 end) bounced
             FROM sent_messages WHERE status='sent' AND created_at >= datetime('now','-14 days')
@@ -1890,7 +1920,7 @@ def ses_analytics():
                    max(sa.enabled) any_enabled,
                    count(sm.id) sent,
                    sum(case when sm.bounced_at is not null then 1 else 0 end) bounced,
-                   sum(case when sm.opened_at is not null then 1 else 0 end) opened
+                   sum(case when sm.opened_at is not null and coalesce(sm.bot_open,0)=0 then 1 else 0 end) opened
             FROM sender_accounts sa
             LEFT JOIN sent_messages sm ON sm.sender_account_id=sa.id AND sm.status='sent' AND sm.created_at >= datetime('now','-3 days')
             WHERE sa.provider='ses'
@@ -1922,7 +1952,7 @@ def ses_analytics():
             conn,
             """
             SELECT strftime('%Y-W%W', created_at) week, count(*) sent,
-                   sum(case when opened_at is not null then 1 else 0 end) opened,
+                   sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened,
                    sum(case when replied_at is not null then 1 else 0 end) replied,
                    sum(case when bounced_at is not null then 1 else 0 end) bounced
             FROM sent_messages WHERE status='sent'
@@ -1941,7 +1971,7 @@ def ses_analytics():
                     conn,
                     """
                     SELECT coalesce(nullif(l.phy_state,''),'(unknown)') state, count(*) sent,
-                           sum(case when sm.opened_at is not null then 1 else 0 end) opened,
+                           sum(case when sm.opened_at is not null and coalesce(sm.bot_open,0)=0 then 1 else 0 end) opened,
                            sum(case when sm.replied_at is not null then 1 else 0 end) replied,
                            sum(case when sm.bounced_at is not null then 1 else 0 end) bounced
                     FROM sent_messages sm JOIN fmcsa.leads l ON l.dot_number = sm.dot_number
