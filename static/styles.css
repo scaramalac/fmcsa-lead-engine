@@ -176,3 +176,7 @@ td.row-select { width: 36px; }
 .step-template-b { flex: 0 1 150px; min-width: 110px; padding: 4px 6px; color: #667; }
 .step-remove { border: none; background: none; color: #b00; font-size: 18px; cursor: pointer; padding: 0 6px; line-height: 1; }
 .step-remove:hover { color: #e00; }
+.reply-expand { border: none; background: none; color: #2563eb; cursor: pointer; font-size: 12px; padding: 2px 0; }
+.reply-expand:hover { text-decoration: underline; }
+.reply-full { white-space: pre-wrap; word-wrap: break-word; font-size: 13px; background: #f6f7f9; border: 1px solid #e2e5ea; border-radius: 6px; padding: 10px 12px; margin: 6px 0; max-height: 400px; overflow-y: auto; font-family: inherit; }
+.reply-full.hidden { display: none; }

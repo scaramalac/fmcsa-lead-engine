@@ -1041,12 +1041,22 @@ async function loadSesReplies() {
       <div class="reply-row">
         <div class="reply-meta">${esc(r.created_at?.slice(0,16).replace('T',' ') || '')} · ${esc(r.sender)}${r.company_name ? ' · ' + esc(r.company_name) : ''}${r.classification ? ' · <strong>' + esc(r.classification) + '</strong>' : ''}</div>
         <div class="reply-body">${esc(r.subject || '(no subject)')} — ${esc(r.snippet || '')}</div>
+        ${r.body ? `<button class="reply-expand" type="button">Read full reply ▾</button><pre class="reply-full hidden">${esc(r.body)}</pre>` : ''}
         <div class="reply-actions">
           <button class="button secondary reply-classify" data-id="${r.id}" data-cls="positive">Positive</button>
           <button class="button secondary reply-classify" data-id="${r.id}" data-cls="negative">Negative</button>
           <button class="button secondary reply-classify" data-id="${r.id}" data-cls="not_interested">Not interested</button>
         </div>
       </div>`).join('');
+    els.sesReplies.querySelectorAll('.reply-expand').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const full = btn.nextElementSibling;
+        if (full && full.classList.contains('reply-full')) {
+          full.classList.toggle('hidden');
+          btn.textContent = full.classList.contains('hidden') ? 'Read full reply ▾' : 'Hide reply ▴';
+        }
+      });
+    });
     els.sesReplies.querySelectorAll('.reply-classify').forEach(btn => btn.addEventListener('click', async () => {
       btn.disabled = true;
       try {

@@ -217,6 +217,8 @@ def init_outreach_db() -> None:
         reply_columns = {row["name"] for row in conn.execute("PRAGMA table_info(replies)")}
         if "classification" not in reply_columns:
             conn.execute("ALTER TABLE replies ADD COLUMN classification TEXT NOT NULL DEFAULT ''")
+        if "body" not in reply_columns:
+            conn.execute("ALTER TABLE replies ADD COLUMN body TEXT NOT NULL DEFAULT ''")
         sequence_columns = {row["name"] for row in conn.execute("PRAGMA table_info(sequences)")}
         if "positive_sequence_id" not in sequence_columns:
             conn.execute("ALTER TABLE sequences ADD COLUMN positive_sequence_id INTEGER")

@@ -918,8 +918,8 @@ def imap_poll_once() -> dict[str, Any]:
                                 snippet = re.sub(r"\s+", " ", payload_text).strip()[:400]
                                 auto_negative = bool(NEGATIVE_REPLY_RE.search(payload_text or "") or NEGATIVE_REPLY_RE.search(subject or ""))
                                 conn.execute(
-                                    "INSERT INTO replies(dot_number,sender,subject,snippet,account_email,classification,created_at) VALUES(?,?,?,?,?,?,?)",
-                                    (reply_dot, sender, (msg.get("Subject") or "")[:200], snippet, account["sender_email"], "negative-auto" if auto_negative else "", now_iso()),
+                                    "INSERT INTO replies(dot_number,sender,subject,snippet,account_email,classification,body,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                                    (reply_dot, sender, (msg.get("Subject") or "")[:200], snippet, account["sender_email"], "negative-auto" if auto_negative else "", (payload_text or "")[:20000], now_iso()),
                                 )
                                 if auto_negative:
                                     ts_neg = now_iso()
