@@ -284,9 +284,16 @@
           <tbody id="warmLeadsBody"></tbody>
         </table></div>
       </div>
+      <div class="bulk-bar hidden" id="bulkBar">
+        <span id="bulkCount" class="bulk-count">0 selected</span>
+        <button id="bulkContacted" class="button secondary small">Mark contacted</button>
+        <button id="bulkNotInterested" class="button secondary small">Not interested</button>
+        <button id="bulkNurture" class="button secondary small">Nurture</button>
+        <button id="bulkDnc" class="button secondary small danger">Do not contact</button>
+      </div>
       <div class="table-wrap queue-table-wrap">
         <table>
-          <thead><tr><th>Company</th><th>Stage</th><th>Engagement</th><th>Contact</th><th>Next follow-up</th><th>Campaign</th><th>Notes</th></tr></thead>
+          <thead><tr><th style="width:30px"><input type="checkbox" id="selectAllChecks" title="Select all"></th><th>Company</th><th>Stage</th><th>Engagement</th><th>Contact</th><th>Next follow-up</th><th>Campaign</th><th>Notes</th></tr></thead>
           <tbody id="outreachBody"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
         </table>
       </div>

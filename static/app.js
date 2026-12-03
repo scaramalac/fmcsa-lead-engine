@@ -685,6 +685,7 @@ function outreachRowHtml(row) {
   const scorePill = sc >= 15 ? `<span class="score-pill score-hot">● ${sc}</span>` : sc >= 3 ? `<span class="score-pill score-warm">● ${sc}</span>` : sc > 0 ? `<span class="score-pill score-cold">● ${sc}</span>` : '<span class="muted">—</span>';
   const engSub = (row.eng_opens || row.eng_replies) ? `<div class="company-sub">${row.eng_opens || 0} opens · ${row.eng_replies || 0} replies</div>` : '';
   return `<tr data-dot="${esc(row.dot_number)}">
+    <td class="bulk-check-cell"><input type="checkbox" class="bulk-check" data-dot="${esc(row.dot_number)}"></td>
     <td class="company-cell"><div class="company-name">${esc(company)}</div><div class="company-sub">${esc(row.company_officer || row.dot_number || '')}</div></td>
     <td>${outreachBadge(row.status)}</td>
     <td>${scorePill}${engSub}</td>
@@ -697,17 +698,21 @@ function outreachRowHtml(row) {
 
 async function loadOutreachQueue() {
   if (!els.outreachBody) return;
-  els.outreachBody.innerHTML = '<tr><td colspan="7" class="empty">Loading outreach queue…</td></tr>';
+  els.outreachBody.innerHTML = '<tr><td colspan="8" class="empty">Loading outreach queue…</td></tr>';
   try {
     const p = new URLSearchParams({status: els.queueStatus.value || 'all', page_size: '500'});
     if ($('queueSort') && $('queueSort').value) p.set('sort', $('queueSort').value);
     if ($('tagFilter') && $('tagFilter').value) p.set('tag', $('tagFilter').value);
     if (els.queueSearch.value.trim()) p.set('q', els.queueSearch.value.trim());
     const data = await fetchJson('/api/outreach/leads?' + p.toString());
-    els.outreachBody.innerHTML = data.rows.length ? data.rows.map(outreachRowHtml).join('') : '<tr><td colspan="7" class="empty">No leads in this outreach stage.</td></tr>';
-    document.querySelectorAll('#outreachBody tr[data-dot]').forEach(tr => tr.addEventListener('click', () => openDetail(tr.dataset.dot)));
+    els.outreachBody.innerHTML = data.rows.length ? data.rows.map(outreachRowHtml).join('') : '<tr><td colspan="8" class="empty">No leads in this outreach stage.</td></tr>';
+    document.querySelectorAll('#outreachBody tr[data-dot]').forEach(tr => tr.addEventListener('click', ev => {
+      if (ev.target.classList && ev.target.classList.contains('bulk-check')) return;
+      openDetail(tr.dataset.dot);
+    }));
+    document.querySelectorAll('.bulk-check').forEach(cb => cb.addEventListener('change', updateBulkBar));
   } catch (e) {
-    els.outreachBody.innerHTML = `<tr><td colspan="7" class="empty">${esc(e.message)}</td></tr>`;
+    els.outreachBody.innerHTML = `<tr><td colspan="8" class="empty">${esc(e.message)}</td></tr>`;
   }
 }
 
@@ -1427,7 +1432,7 @@ async function loadInboundLeads() {
   const filter = els.inboundStatusFilter ? els.inboundStatusFilter.value : 'all';
   const visible = filter === 'all' ? rows : rows.filter(r => r.status === filter);
   if (!visible.length) {
-    els.inboundBody.innerHTML = '<tr><td colspan="7" class="empty">No inbound leads yet. They appear here when someone applies on truck-provider.com.</td></tr>';
+    els.inboundBody.innerHTML = '<tr><td colspan="8" class="empty">No inbound leads yet. They appear here when someone applies on truck-provider.com.</td></tr>';
     return;
   }
   const statusLabel = {new:'New', contacted:'Contacted', in_progress:'In progress', signed:'Signed', dead:'Dead'};
