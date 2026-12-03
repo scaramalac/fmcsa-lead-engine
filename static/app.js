@@ -1655,6 +1655,7 @@ async function loadDashboard() {
       fetchJson('/api/outreach/tasks').catch(() => ({rows: []})),
       fetchJson('/api/inbound-leads').catch(() => ({rows: []})),
     ]);
+    const signed = await fetchJson('/api/outreach/signed-carriers').catch(() => null);
     const unclassified = (replies.rows || []).filter(r => !r.classification);
     const counts = (meta && meta.counts) || {};
     const hot = (counts.positive || 0) + (counts.interested || 0) + (counts.negotiating || 0);
@@ -1672,10 +1673,19 @@ async function loadDashboard() {
       [ps ? ps.positive : 0, 'positive replies', (ps && ps.positive) ? 'good' : ''],
       [ps ? ps.inbound : 0, 'inbound applications', (ps && ps.inbound) ? 'good' : ''],
       [ps ? ps.bounced : '—', 'bounced', ''],
+      [signed ? signed.count : 0, 'signed carriers', (signed && signed.count) ? 'good' : ''],
     ];
     $('dashStats').innerHTML = stats.map(([n, l, cls]) =>
       `<div class="ana-stat${cls === 'warn' && n ? ' ana-warn' : ''}"><div class="ana-num">${n}</div><div class="ana-lbl">${l}</div></div>`
     ).join('');
+
+    if (signed && signed.count) {
+      const grossLine = document.createElement('div');
+      grossLine.className = 'ana-note';
+      grossLine.style.padding = '0 18px 8px';
+      grossLine.innerHTML = 'Signed fleet: <strong>' + signed.count + ' carrier' + (signed.count > 1 ? 's' : '') + '</strong> · combined weekly gross <strong>$' + Math.round(signed.total_weekly_gross).toLocaleString() + '</strong> · your 12% ≈ <strong>$' + Math.round(signed.total_weekly_gross * 0.12).toLocaleString() + '/week</strong>';
+      $('dashStats').parentNode.insertBefore(grossLine, $('dashStats').nextSibling);
+    }
 
     $('dashReplies').innerHTML = unclassified.length
       ? unclassified.slice(0, 5).map(r => `<div class="dash-row" data-goto="sendingView"><div><strong>${esc(r.company_name || r.sender)}</strong><div class="muted">${esc((r.snippet || '').slice(0, 90))}</div></div><span class="muted">${esc((r.created_at || '').slice(5, 10))}</span></div>`).join('')
