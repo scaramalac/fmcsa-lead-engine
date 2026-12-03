@@ -631,6 +631,62 @@ def today_preview():
 
 
 
+@router.get("/api/outreach/signed-carriers")
+def list_signed_carriers():
+    conn = connect()
+    try:
+        conn.execute("""CREATE TABLE IF NOT EXISTS signed_carriers(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            dot_number TEXT UNIQUE, company_name TEXT, mc_number TEXT, trucks INTEGER,
+            start_date TEXT, weekly_gross REAL, notes TEXT, created_at TEXT, updated_at TEXT)""")
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        data = rows(
+            conn,
+            """SELECT sc.*, l.legal_name, l.phone, l.email_address FROM signed_carriers sc
+               LEFT JOIN fmcsa.leads l ON l.dot_number=sc.dot_number ORDER BY sc.created_at DESC""",
+        )
+        total_weekly = sum(float(r["weekly_gross"] or 0) for r in data)
+        return {"rows": data, "total_weekly_gross": total_weekly, "count": len(data)}
+    finally:
+        conn.close()
+
+
+@router.post("/api/outreach/signed-carriers")
+def upsert_signed_carrier(payload: dict[str, Any] = Body(...)):
+    dot = (payload.get("dot_number") or "").strip()
+    if not dot:
+        raise HTTPException(status_code=400, detail="dot_number required")
+    conn = connect()
+    try:
+        conn.execute("""CREATE TABLE IF NOT EXISTS signed_carriers(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            dot_number TEXT UNIQUE, company_name TEXT, mc_number TEXT, trucks INTEGER,
+            start_date TEXT, weekly_gross REAL, notes TEXT, created_at TEXT, updated_at TEXT)""")
+        ts = now_iso()
+        existing = conn.execute("SELECT id FROM signed_carriers WHERE dot_number=?", (dot,)).fetchone()
+        if existing:
+            conn.execute(
+                "UPDATE signed_carriers SET company_name=?, mc_number=?, trucks=?, start_date=?, weekly_gross=?, notes=?, updated_at=? WHERE dot_number=?",
+                (payload.get("company_name") or "", payload.get("mc_number") or "", int(payload.get("trucks") or 1),
+                 payload.get("start_date") or "", float(payload.get("weekly_gross") or 0), payload.get("notes") or "", ts, dot),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO signed_carriers(dot_number,company_name,mc_number,trucks,start_date,weekly_gross,notes,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                (dot, payload.get("company_name") or "", payload.get("mc_number") or "", int(payload.get("trucks") or 1),
+                 payload.get("start_date") or "", float(payload.get("weekly_gross") or 0), payload.get("notes") or "", ts, ts),
+            )
+        conn.execute(
+            "INSERT INTO outreach_events(dot_number,event_type,payload,created_at) VALUES(?,?,?,datetime('now'))",
+            (dot, "carrier_signed", f"signed — {payload.get('trucks') or 1} truck(s), weekly gross {payload.get('weekly_gross') or 0}"),
+        )
+        conn.execute("UPDATE outreach_leads SET status='signed', updated_at=datetime('now') WHERE dot_number=?", (dot,))
+        conn.commit()
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
 @router.post("/api/outreach/bulk-status")
 def bulk_status(payload: dict[str, Any]):
     dots = payload.get("dot_numbers") or []

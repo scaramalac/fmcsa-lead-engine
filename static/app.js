@@ -614,6 +614,24 @@ async function loadLeadTasks(dot) {
   }
 }
 
+
+async function captureSignedDetails(dot, lead) {
+  const trucks = prompt('How many trucks is ' + (lead.legal_name || 'this carrier') + ' signing with?', '1');
+  if (trucks === null) return;
+  const gross = prompt('Expected weekly gross per truck (USD, optional — enter to skip)?', '');
+  const start = new Date().toISOString().slice(0, 10);
+  try {
+    await postJson('/api/outreach/signed-carriers', {
+      dot_number: dot,
+      company_name: lead.legal_name || '',
+      trucks: parseInt(trucks) || 1,
+      weekly_gross: (parseFloat(gross) || 0) * (parseInt(trucks) || 1),
+      start_date: start,
+    });
+    showToast('Signed carrier recorded — congrats!');
+  } catch (e) { showToast(e.message); }
+}
+
 function wireDetailCrm(lead) {
   const dot = lead.dot_number;
   $('saveTagsBtn')?.addEventListener('click', async () => {
@@ -628,6 +646,7 @@ function wireDetailCrm(lead) {
     try {
       await postJson('/api/outreach/leads/' + encodeURIComponent(dot), detailPayload(extra));
       showToast(message);
+      if ((extra.status || '') === 'signed') captureSignedDetails(dot, lead);
       await Promise.all([ensureCrmMeta(true), loadOutreachEvents(dot)]);
       loadOutreachQueue();
       loadLeads();
