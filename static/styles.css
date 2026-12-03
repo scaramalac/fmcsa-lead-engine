@@ -236,3 +236,8 @@ td.row-select { width: 36px; }
 .spintax-preview { margin-top: 12px; display: grid; gap: 10px; }
 .spintax-sample { white-space: pre-wrap; background: #f8fbfd; border: 1px solid var(--line); border-radius: 10px; padding: 12px; font-size: 12.5px; line-height: 1.5; max-height: 260px; overflow: auto; }
 .spintax-h { font-size: 10.5px; font-weight: 800; text-transform: uppercase; letter-spacing: .07em; color: var(--brand); margin-bottom: 6px; }
+
+/* warm leads */
+.warm-leads-box { background: #f2fbf5; border: 1px solid #bfe6cd; border-radius: 12px; padding: 14px 16px; margin-bottom: 16px; }
+.warm-head { font-size: 13.5px; color: var(--green); margin-bottom: 10px; }
+.warm-leads-box .table-wrap { max-height: 320px; overflow: auto; }

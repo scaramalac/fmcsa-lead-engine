@@ -25,7 +25,7 @@ const els = {
   exportBtn: $('exportBtn'), exportScope: $('exportScope'), refreshBtn: $('refreshBtn'), resetBtn: $('resetBtn'), toast: $('toast'),
   drawerBackdrop: $('drawerBackdrop'), drawerClose: $('drawerClose'), detailContent: $('detailContent'),
   outreachBody: $('outreachBody'), queueStatus: $('queueStatus'), queueSearch: $('queueSearch'), exportQueueBtn: $('exportQueueBtn'), queueCount: $('queueCount'),
-  inboundBody: $('inboundBody'), inboundStatusFilter: $('inboundStatusFilter'), inboundCount: $('inboundCount'),
+  inboundBody: $('inboundBody'), inboundStatusFilter: $('inboundStatusFilter'), inboundCount: $('inboundCount'), warmLeadsBox: $('warmLeadsBox'), warmLeadsBody: $('warmLeadsBody'),
   templateList: $('templateList'), templateId: $('templateId'), templateChannel: $('templateChannel'), templateName: $('templateName'), templateSubject: $('templateSubject'), templateBody: $('templateBody'), saveTemplateBtn: $('saveTemplateBtn'), newTemplateBtn: $('newTemplateBtn'), testSpintaxBtn: $('testSpintaxBtn'), spintaxPreview: $('spintaxPreview'), deleteTemplateBtn: $('deleteTemplateBtn'), deleteSequenceBtn: $('deleteSequenceBtn'),
   sequenceList: $('sequenceList'), sequenceId: $('sequenceId'), sequenceName: $('sequenceName'), sequenceDescription: $('sequenceDescription'), sequenceSteps: $('sequenceSteps'), saveSequenceBtn: $('saveSequenceBtn'), newSequenceBtn: $('newSequenceBtn'), seqPositiveBranch: $('seqPositiveBranch'), seqNegativeBranch: $('seqNegativeBranch'), stepRows: $('stepRows'), addStepBtn: $('addStepBtn'),
   bulkBar: $('bulkBar'), selectedCount: $('selectedCount'), bulkCampaign: $('bulkCampaign'), bulkSequence: $('bulkSequence'), bulkTemplate: $('bulkTemplate'), queueSelectedBtn: $('queueSelectedBtn'), sendSelectedBtn: $('sendSelectedBtn'), selectPage: $('selectPage'),
@@ -1081,6 +1081,14 @@ async function loadSesAnalytics() {
     });
     h += '</tbody></table><div class="ana-note">A/B test readout: reply rate is the metric that matters — opens are inflated by mail scanners. Only trust differences once each variant has 100+ sends.</div></div>';
 
+    if ((data.per_step || []).length) {
+      h += '<div class="ana-sec"><h4>By funnel step — where replies actually come from</h4><table class="ana-table"><thead><tr><th>Step</th><th>Sent</th><th>Open rate</th><th>Reply rate</th><th>Bounced</th></tr></thead><tbody>';
+      data.per_step.forEach(s => {
+        h += `<tr><td>${esc(s.label)}</td><td>${s.sent}</td><td>${s.open_rate}%</td><td><strong>${s.reply_rate}%</strong></td><td>${s.bounced}</td></tr>`;
+      });
+      h += '</tbody></table><div class="ana-note">If step 2 or 3 out-replies step 1, your follow-ups are doing the work — the funnel is earning its keep.</div></div>';
+    }
+
     if ((data.per_week || []).length) {
       h += '<div class="ana-sec"><h4>Weekly trend</h4><table class="ana-table"><thead><tr><th>Week</th><th>Sent</th><th>Open rate</th><th>Reply rate</th><th>Bounced</th></tr></thead><tbody>';
       data.per_week.forEach(w => {
@@ -1274,6 +1282,27 @@ function testSpintax() {
   els.spintaxPreview.style.display = '';
 }
 
+async function loadWarmLeads() {
+  if (!els.warmLeadsBox) return;
+  try {
+    const data = await fetchJson('/api/ses/warm-leads?limit=50');
+    if (!(data.rows || []).length) {
+      els.warmLeadsBox.style.display = 'none';
+      return;
+    }
+    els.warmLeadsBox.style.display = '';
+    els.warmLeadsBody.innerHTML = data.rows.map(r => `<tr class="warm-row" data-dot="${esc(r.dot_number)}" style="cursor:pointer">
+      <td class="company-cell"><div class="company-name">${esc(r.company || r.dot_number)}</div><div class="company-sub">${esc(r.officer || '')}</div></td>
+      <td>${r.phone ? `<a href="tel:${esc(r.phone)}" onclick="event.stopPropagation()">${esc(r.phone)}</a>` : '—'}${r.cell ? `<br><a href="tel:${esc(r.cell)}" onclick="event.stopPropagation()">${esc(r.cell)}</a> <span class="muted">cell</span>` : ''}</td>
+      <td>${esc(r.state || '—')}</td>
+      <td><strong>${r.total_opens}</strong></td>
+      <td>${r.emails_sent}</td>
+      <td class="nowrap">${esc((r.last_open || '').slice(0, 10))}</td>
+    </tr>`).join('');
+    els.warmLeadsBody.querySelectorAll('.warm-row').forEach(row => row.addEventListener('click', () => openDetail(row.dataset.dot)));
+  } catch { els.warmLeadsBox.style.display = 'none'; }
+}
+
 async function loadInboundLeads() {
   if (!els.inboundBody) return;
   const data = await fetchJson('/api/inbound-leads');
@@ -1319,6 +1348,7 @@ function switchView(viewId) {
   if (viewId === 'outreachView') {
     ensureCrmMeta().then(loadOutreachQueue).catch(e => showToast(e.message));
     loadDueTasksStrip().catch(() => {});
+    loadWarmLeads().catch(() => {});
   } else if (viewId === 'templatesView') {
     ensureCrmMeta().then(() => {
       renderTemplateList(els.templateId.value || null);

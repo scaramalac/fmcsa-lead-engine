@@ -2077,7 +2077,24 @@ def ses_analytics():
                     row["reply_rate"] = round(100.0 * int(row["replied"] or 0) / total, 1) if total else 0.0
             except Exception:
                 per_state = []
-        return {"per_template": per_template, "totals": dict(totals) if totals else {}, "per_day": per_day, "queue": queue_stat, "per_domain": per_domain, "funnel": funnel, "per_week": per_week, "per_state": per_state}
+        per_step = rows(
+            conn,
+            """
+            SELECT coalesce(step_order,0) step_order, count(*) sent,
+                   sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened,
+                   sum(case when replied_at is not null then 1 else 0 end) replied,
+                   sum(case when bounced_at is not null then 1 else 0 end) bounced
+            FROM sent_messages WHERE status='sent' AND coalesce(step_order,0) < 90
+            GROUP BY step_order ORDER BY step_order
+            """,
+        )
+        step_names = {0: "Manual/direct", 1: "Step 1 — cold open", 2: "Step 2 — bump", 3: "Step 3 — close-out"}
+        for row in per_step:
+            total = int(row["sent"] or 0)
+            row["open_rate"] = round(100.0 * int(row["opened"] or 0) / total, 1) if total else 0.0
+            row["reply_rate"] = round(100.0 * int(row["replied"] or 0) / total, 1) if total else 0.0
+            row["label"] = step_names.get(int(row["step_order"]), f"Step {row['step_order']}")
+        return {"per_template": per_template, "totals": dict(totals) if totals else {}, "per_day": per_day, "queue": queue_stat, "per_domain": per_domain, "funnel": funnel, "per_week": per_week, "per_state": per_state, "per_step": per_step}
     finally:
         conn.close()
 
@@ -2218,5 +2235,44 @@ def reply_to_carrier(payload: dict[str, Any], request: Request):
         record_event(conn, dot, "manual_reply_sent", "email", None, None, f"Replied to {recipient} from portal")
         conn.commit()
         return {"ok": True, "message_id": message_id, "from": acct_email, "threaded": bool(headers.get("In-Reply-To"))}
+    finally:
+        conn.close()
+
+
+@router.get("/api/ses/warm-leads")
+def warm_leads(limit: int = 100):
+    if not FMCSA_DB_PATH.exists():
+        raise HTTPException(status_code=503, detail="FMCSA database not built")
+    conn = connect()
+    try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        data = rows(
+            conn,
+            """
+            SELECT sm.dot_number,
+                   max(l.legal_name) company, max(l.company_officer) officer, max(l.phone) phone, max(l.cell_phone) cell,
+                   max(l.phy_state) state, max(l.email_address) email,
+                   sum(case when sm.opened_at is not null and coalesce(sm.bot_open,0)=0 then 1 else 0 end) human_opened_count,
+                   sum(coalesce(sm.open_count,0)) total_opens,
+                   max(sm.last_opened_at) last_open,
+                   count(*) emails_sent,
+                   max(coalesce(ol.status,'')) status
+            FROM sent_messages sm
+            JOIN fmcsa.leads l ON l.dot_number = sm.dot_number
+            LEFT JOIN outreach_leads ol ON ol.dot_number = sm.dot_number
+            WHERE sm.status='sent'
+              AND sm.opened_at IS NOT NULL
+              AND coalesce(sm.bot_open,0)=0
+              AND sm.replied_at IS NULL
+              AND sm.bounced_at IS NULL
+              AND coalesce(ol.status,'') NOT IN ('do_not_contact','not_interested','positive','signed','active','closed')
+              AND sm.dot_number NOT IN (SELECT dot_number FROM replies)
+            GROUP BY sm.dot_number
+            ORDER BY total_opens DESC, last_open DESC
+            LIMIT ?
+            """,
+            (min(limit, 300),),
+        )
+        return {"rows": data, "total": len(data)}
     finally:
         conn.close()
