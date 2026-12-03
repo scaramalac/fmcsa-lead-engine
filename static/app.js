@@ -24,7 +24,7 @@ const els = {
   freightFilter: $('freightFilter'), sortFilter: $('sortFilter'), fleetMin: $('fleetMin'), fleetMax: $('fleetMax'), dateFrom: $('dateFrom'), dateTo: $('dateTo'), pageSize: $('pageSize'),
   exportBtn: $('exportBtn'), exportScope: $('exportScope'), refreshBtn: $('refreshBtn'), resetBtn: $('resetBtn'), toast: $('toast'),
   drawerBackdrop: $('drawerBackdrop'), drawerClose: $('drawerClose'), detailContent: $('detailContent'),
-  outreachBody: $('outreachBody'), queueStatus: $('queueStatus'), queueSearch: $('queueSearch'), exportQueueBtn: $('exportQueueBtn'), queueCount: $('queueCount'),
+  outreachBody: $('outreachBody'), queueStatus: $('queueStatus'), queueSort: $('queueSort'), queueSearch: $('queueSearch'), exportQueueBtn: $('exportQueueBtn'), queueCount: $('queueCount'),
   inboundBody: $('inboundBody'), inboundStatusFilter: $('inboundStatusFilter'), inboundCount: $('inboundCount'), warmLeadsBox: $('warmLeadsBox'), warmLeadsBody: $('warmLeadsBody'),
   templateList: $('templateList'), templateId: $('templateId'), templateChannel: $('templateChannel'), templateName: $('templateName'), templateSubject: $('templateSubject'), templateBody: $('templateBody'), saveTemplateBtn: $('saveTemplateBtn'), newTemplateBtn: $('newTemplateBtn'), testSpintaxBtn: $('testSpintaxBtn'), spintaxPreview: $('spintaxPreview'), deleteTemplateBtn: $('deleteTemplateBtn'), deleteSequenceBtn: $('deleteSequenceBtn'),
   sequenceList: $('sequenceList'), sequenceId: $('sequenceId'), sequenceName: $('sequenceName'), sequenceDescription: $('sequenceDescription'), sequenceSteps: $('sequenceSteps'), saveSequenceBtn: $('saveSequenceBtn'), newSequenceBtn: $('newSequenceBtn'), seqPositiveBranch: $('seqPositiveBranch'), seqNegativeBranch: $('seqNegativeBranch'), stepRows: $('stepRows'), addStepBtn: $('addStepBtn'),
@@ -653,9 +653,13 @@ function wireDetailCrm(lead) {
 
 function outreachRowHtml(row) {
   const company = row.legal_name || `DOT ${row.dot_number}`;
+  const sc = Number(row.engagement_score || 0);
+  const scorePill = sc >= 15 ? `<span class="score-pill score-hot">● ${sc}</span>` : sc >= 3 ? `<span class="score-pill score-warm">● ${sc}</span>` : sc > 0 ? `<span class="score-pill score-cold">● ${sc}</span>` : '<span class="muted">—</span>';
+  const engSub = (row.eng_opens || row.eng_replies) ? `<div class="company-sub">${row.eng_opens || 0} opens · ${row.eng_replies || 0} replies</div>` : '';
   return `<tr data-dot="${esc(row.dot_number)}">
     <td class="company-cell"><div class="company-name">${esc(company)}</div><div class="company-sub">${esc(row.company_officer || row.dot_number || '')}</div></td>
     <td>${outreachBadge(row.status)}</td>
+    <td>${scorePill}${engSub}</td>
     <td>${contactHtml(row)}</td>
     <td class="nowrap"><strong>${esc((row.next_follow_up || '').slice(0,10) || '—')}</strong><br><span class="muted">${esc((row.last_contacted_at || '').slice(0,10) || '')}</span></td>
     <td>${esc(row.assigned_campaign || 'default')}</td>
@@ -665,15 +669,16 @@ function outreachRowHtml(row) {
 
 async function loadOutreachQueue() {
   if (!els.outreachBody) return;
-  els.outreachBody.innerHTML = '<tr><td colspan="6" class="empty">Loading outreach queue…</td></tr>';
+  els.outreachBody.innerHTML = '<tr><td colspan="7" class="empty">Loading outreach queue…</td></tr>';
   try {
     const p = new URLSearchParams({status: els.queueStatus.value || 'all', page_size: '500'});
+    if ($('queueSort') && $('queueSort').value) p.set('sort', $('queueSort').value);
     if (els.queueSearch.value.trim()) p.set('q', els.queueSearch.value.trim());
     const data = await fetchJson('/api/outreach/leads?' + p.toString());
-    els.outreachBody.innerHTML = data.rows.length ? data.rows.map(outreachRowHtml).join('') : '<tr><td colspan="6" class="empty">No leads in this outreach stage.</td></tr>';
+    els.outreachBody.innerHTML = data.rows.length ? data.rows.map(outreachRowHtml).join('') : '<tr><td colspan="7" class="empty">No leads in this outreach stage.</td></tr>';
     document.querySelectorAll('#outreachBody tr[data-dot]').forEach(tr => tr.addEventListener('click', () => openDetail(tr.dataset.dot)));
   } catch (e) {
-    els.outreachBody.innerHTML = `<tr><td colspan="6" class="empty">${esc(e.message)}</td></tr>`;
+    els.outreachBody.innerHTML = `<tr><td colspan="7" class="empty">${esc(e.message)}</td></tr>`;
   }
 }
 
@@ -687,6 +692,7 @@ function renderTemplateList(selectedId=null) {
   if (!selectedId && templates.length && !els.templateId.value) selectTemplate(templates[0]);
 }
 function selectTemplate(t) {
+  setTimeout(runSpamCheck, 50);
   els.templateId.value = t.id;
   els.templateChannel.value = t.channel;
   els.templateName.value = t.name;
@@ -1094,7 +1100,15 @@ async function loadSesAnalytics() {
     }
 
     if ((data.per_week || []).length) {
-      h += '<div class="ana-sec"><h4>Weekly trend</h4><table class="ana-table"><thead><tr><th>Week</th><th>Sent</th><th>Open rate</th><th>Reply rate</th><th>Bounced</th></tr></thead><tbody>';
+      const maxSent = Math.max(...data.per_week.map(w => w.sent || 0), 1);
+      h += '<div class="ana-sec"><h4>Weekly trend</h4><div class="ana-chart">';
+      data.per_week.forEach(w => {
+        const ht = Math.max(4, Math.round((w.sent / maxSent) * 82));
+        h += `<div class="ana-chart-bar" style="height:${ht}px"><span class="ana-tip">${esc(w.week)}: ${w.sent} sent · ${w.reply_rate}% replies</span></div>`;
+      });
+      h += '</div><div class="ana-chart-x">';
+      data.per_week.forEach(w => { h += `<span>${esc((w.week || '').slice(5))}</span>`; });
+      h += '</div><table class="ana-table" style="margin-top:14px"><thead><tr><th>Week</th><th>Sent</th><th>Open rate</th><th>Reply rate</th><th>Bounced</th></tr></thead><tbody>';
       data.per_week.forEach(w => {
         h += `<tr><td>${esc(w.week)}</td><td>${w.sent}</td><td>${w.open_rate}%${bar(w.open_rate, '#60a5fa')}</td><td>${w.reply_rate}%</td><td>${w.bounced}</td></tr>`;
       });
@@ -1353,6 +1367,7 @@ function switchView(viewId) {
     ensureCrmMeta().then(loadOutreachQueue).catch(e => showToast(e.message));
     loadDueTasksStrip().catch(() => {});
     loadWarmLeads().catch(() => {});
+    loadTodayPreview().catch(() => {});
   } else if (viewId === 'templatesView') {
     ensureCrmMeta().then(() => {
       renderTemplateList(els.templateId.value || null);
@@ -1365,11 +1380,106 @@ function switchView(viewId) {
     loadSesAnalytics();
     loadSesReplies();
     loadSesDomains();
+  } else if (viewId === 'activityView') {
+    loadActivity().catch(() => {});
   }
+}
+
+
+
+const SPAM_WORDS = ['free money','act now','limited time','guarantee','guaranteed','no obligation','risk-free','winner','cash bonus','100% free','click here','buy now','urgent','amazing offer','once in a lifetime','make money','earn extra','no catch','double your','get rich','million dollars','best price','lowest price','save big','discount offer','apply now','congratulations','you have been selected','pre-approved','no fees','zero risk','incredible deal','act immediately','don\'t miss out','exclusive offer'];
+function runSpamCheck() {
+  const box = $('spamCheck');
+  if (!box) return;
+  const text = (($('templateSubject')?.value || '') + ' ' + ($('templateBody')?.value || '')).toLowerCase();
+  if (!text.trim()) { box.innerHTML = ''; return; }
+  const hits = SPAM_WORDS.filter(w => text.includes(w));
+  if (hits.length) {
+    box.innerHTML = `<div class="spam-warn"><strong>Spam-trigger words detected — higher junk-folder risk:</strong>${hits.map(esc).join(' · ')}<br>Consider rewording these before sending at volume.</div>`;
+  } else {
+    box.innerHTML = '<div class="spam-clean">No spam-trigger words detected in this template.</div>';
+  }
+}
+
+
+
+async function loadActivity() {
+  const box = $('activityFeed');
+  if (!box) return;
+  box.innerHTML = '<div class="empty">Loading…</div>';
+  try {
+    const data = await fetchJson('/api/outreach/activity?limit=150');
+    const iconMap = {sent:'✉', reply_received:'↩', auto_queued:'＋', bulk_status_change:'⇄', email_validation_failed:'⚠'};
+    box.innerHTML = (data.rows || []).map(r => {
+      const icon = iconMap[r.event_type] || '·';
+      return `<div class="activity-row"><span class="activity-time">${esc((r.created_at || '').replace('T',' ').slice(0,19))}</span><span class="activity-dot">${icon}</span><span class="activity-notes"><strong>${esc(r.event_type)}</strong> — ${esc(r.company || r.dot_number || '')}${r.notes ? ' · ' + esc((r.notes || '').slice(0,150)) : ''}</span></div>`;
+    }).join('') || '<div class="empty">No activity yet.</div>';
+  } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+async function loadTodayPreview() {
+  const box = $('todayPreview');
+  if (!box) return;
+  try {
+    const data = await fetchJson('/api/outreach/today-preview');
+    const upcoming = (data.by_hour || []).map(h => `${h.c} around ${h.hour}:00 UTC`).join(' · ');
+    box.style.display = 'block';
+    box.innerHTML = `<strong>Today:</strong> ${data.sent_today} sent · ${data.total_pending} total pending${upcoming ? ' · next up: ' + upcoming : ''}`;
+  } catch (e) { box.style.display = 'none'; }
+}
+
+
+
+const FILTER_IDS = ['dateFrom','dateTo','fleetMin','fleetMax','countryFilter','stateFilter','fitFilter','freightFilter','contactFilter','pipelineFilter','authorityFilter','sourceFilter','sortFilter','searchInput'];
+function collectFilters() {
+  const out = {};
+  FILTER_IDS.forEach(id => { const el = $(id); if (el) out[id] = el.value; });
+  const seg = document.querySelector('#monthsSegment button.active');
+  if (seg) out._seg = seg.dataset.days;
+  return out;
+}
+function restoreFilters(f) {
+  FILTER_IDS.forEach(id => { const el = $(id); if (el && f[id] !== undefined) el.value = f[id]; });
+  if (f._seg !== undefined) {
+    document.querySelectorAll('#monthsSegment button').forEach(b => b.classList.toggle('active', b.dataset.days === f._seg));
+  }
+}
+function getSavedFilters() { try { return JSON.parse(localStorage.getItem('fmcsa_saved_filters') || '[]'); } catch { return []; } }
+function renderSavedFilters() {
+  const sel = $('savedFilterSelect');
+  if (!sel) return;
+  const saved = getSavedFilters();
+  sel.innerHTML = '<option value="">Saved filters…</option>' + saved.map((s, i) => `<option value="${i}">${esc(s.name)}</option>`).join('');
+}
+function saveCurrentFilter() {
+  const name = prompt('Name for this filter set (e.g. "Fresh 30-day flatbeds"):');
+  if (!name) return;
+  const saved = getSavedFilters();
+  saved.push({name, filters: collectFilters()});
+  localStorage.setItem('fmcsa_saved_filters', JSON.stringify(saved));
+  renderSavedFilters();
+  showToast('Filter saved');
+}
+function applySavedFilter() {
+  const sel = $('savedFilterSelect');
+  const i = sel.value;
+  if (i === '') return;
+  const saved = getSavedFilters();
+  if (!saved[i]) return;
+  restoreFilters(saved[i].filters);
+  loadLeads().catch(e => showToast(e.message));
 }
 
 function wireCrmEvents() {
   document.querySelectorAll('.nav-tab').forEach(btn => btn.addEventListener('click', () => switchView(btn.dataset.view)));
+
+  $('queueSort')?.addEventListener('change', () => loadOutreachQueue().catch(e => showToast(e.message)));
+  $('reloadActivityBtn')?.addEventListener('click', () => loadActivity().catch(e => showToast(e.message)));
+  $('templateBody')?.addEventListener('input', () => runSpamCheck());
+  $('templateSubject')?.addEventListener('input', () => runSpamCheck());
+  $('saveFilterBtn')?.addEventListener('click', saveCurrentFilter);
+  $('savedFilterSelect')?.addEventListener('change', applySavedFilter);
+
   els.queueStatus.addEventListener('change', loadOutreachQueue);
   if (els.inboundStatusFilter) els.inboundStatusFilter.addEventListener('change', loadInboundLeads);
   els.queueSearch.addEventListener('input', debounce(loadOutreachQueue, 400));
@@ -1414,6 +1524,7 @@ function wireCrmEvents() {
 
 wireEvents();
 wireCrmEvents();
+renderSavedFilters();
 ensureCrmMeta().then(() => {
   renderTemplateList();
   renderSequenceList();

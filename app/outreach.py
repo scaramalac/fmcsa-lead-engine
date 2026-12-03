@@ -517,6 +517,7 @@ def list_outreach_leads(
     status: str | None = None,
     campaign: str | None = None,
     q: str | None = None,
+    sort: str | None = None,
     page: int = Query(1),
     page_size: int = Query(100),
 ):
@@ -541,13 +542,26 @@ def list_outreach_leads(
         total = conn.execute(f"SELECT count(*) FROM outreach_leads ol LEFT JOIN fmcsa.leads l ON l.dot_number=ol.dot_number WHERE {sql_where}", params).fetchone()[0]
         page = max(page, 1)
         page_size = min(max(page_size, 10), 500)
+        order = "CASE WHEN ol.next_follow_up IS NULL THEN 1 ELSE 0 END, ol.next_follow_up ASC, ol.updated_at DESC"
+        if sort == "score":
+            order = "engagement_score DESC, ol.updated_at DESC"
         data = rows(
             conn,
             f"""
-            SELECT ol.*, l.legal_name,l.dba_name,l.company_officer,l.email_address,l.phone,l.cell_phone,l.power_units,l.phy_city,l.phy_state,l.qualifying_date,l.fit_category
+            SELECT ol.*, l.legal_name,l.dba_name,l.company_officer,l.email_address,l.phone,l.cell_phone,l.power_units,l.phy_city,l.phy_state,l.qualifying_date,l.fit_category,
+                   coalesce(sm.opens,0) eng_opens, coalesce(sm.replies,0) eng_replies, coalesce(sm.clicks,0) eng_clicks, coalesce(sm.bounces,0) eng_bounces,
+                   (coalesce(sm.opens,0)*2 + coalesce(sm.replies,0)*15 + coalesce(sm.clicks,0)*5 - coalesce(sm.bounces,0)*10) engagement_score
             FROM outreach_leads ol LEFT JOIN fmcsa.leads l ON l.dot_number=ol.dot_number
+            LEFT JOIN (
+                SELECT dot_number,
+                       sum(case when coalesce(bot_open,0)=0 then coalesce(open_count,0) else 0 end) opens,
+                       count(replied_at) replies,
+                       count(clicked_at) clicks,
+                       count(bounced_at) bounces
+                FROM sent_messages GROUP BY dot_number
+            ) sm ON sm.dot_number = ol.dot_number
             WHERE {sql_where}
-            ORDER BY CASE WHEN ol.next_follow_up IS NULL THEN 1 ELSE 0 END, ol.next_follow_up ASC, ol.updated_at DESC
+            ORDER BY {order}
             LIMIT ? OFFSET ?
             """,
             (*params, page_size, (page - 1) * page_size),
@@ -556,6 +570,78 @@ def list_outreach_leads(
     finally:
         conn.close()
 
+
+
+
+@router.get("/api/outreach/activity")
+def outreach_activity(limit: int = Query(100)):
+    conn = connect()
+    try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        data = rows(
+            conn,
+            """
+            SELECT oe.dot_number, oe.event_type, oe.notes, oe.created_at, coalesce(l.legal_name, '') company
+            FROM outreach_events oe LEFT JOIN fmcsa.leads l ON l.dot_number = oe.dot_number
+            ORDER BY oe.id DESC LIMIT ?
+            """,
+            (min(max(limit, 10), 500),),
+        )
+        return {"rows": data}
+    finally:
+        conn.close()
+
+
+@router.get("/api/outreach/today-preview")
+def today_preview():
+    conn = connect()
+    try:
+        now = now_iso()
+        today = now[:10]
+        data = rows(
+            conn,
+            """
+            SELECT substr(scheduled_at,12,2) hour, count(*) c
+            FROM send_queue WHERE status='pending' AND substr(scheduled_at,1,10)<=?
+            GROUP BY hour ORDER BY hour
+            """,
+            (today,),
+        )
+        total = conn.execute("SELECT count(*) c FROM send_queue WHERE status='pending'").fetchone()["c"]
+        sent = conn.execute("SELECT count(*) c FROM send_queue WHERE status='sent' AND substr(updated_at,1,10)=?", (today,)).fetchone()["c"]
+        return {"by_hour": data, "total_pending": total, "sent_today": sent}
+    finally:
+        conn.close()
+
+
+
+@router.post("/api/outreach/bulk-status")
+def bulk_status(payload: dict[str, Any]):
+    dots = payload.get("dot_numbers") or []
+    new_status = (payload.get("status") or "").strip()
+    valid = {"queued", "contacted", "follow_up", "interested", "negotiating", "positive", "signed", "active", "not_interested", "nurture", "do_not_contact", "closed"}
+    if new_status not in valid:
+        raise HTTPException(status_code=400, detail="invalid status")
+    if not dots or len(dots) > 500:
+        raise HTTPException(status_code=400, detail="provide 1-500 dot numbers")
+    conn = connect()
+    updated = 0
+    try:
+        ts = now_iso()
+        for dot in dots:
+            cur = conn.execute("UPDATE outreach_leads SET status=?,updated_at=? WHERE dot_number=?", (new_status, ts, str(dot)))
+            if cur.rowcount:
+                updated += 1
+                conn.execute(
+                    "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
+                    (str(dot), "bulk_status_change", "email", f"status → {new_status}", ts),
+                )
+            if new_status in {"do_not_contact", "not_interested", "closed"}:
+                conn.execute("UPDATE send_queue SET status='cancelled',error='pipeline status change',updated_at=? WHERE dot_number=? AND status='pending'", (ts, str(dot)))
+        conn.commit()
+    finally:
+        conn.close()
+    return {"ok": True, "updated": updated}
 
 @router.get("/api/outreach/export.csv")
 def export_outreach(status: str | None = Query("queued"), campaign: str | None = None):

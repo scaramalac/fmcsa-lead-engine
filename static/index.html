@@ -3,15 +3,15 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>FMCSA Lead Engine</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='20' fill='%230d6efd'/%3E%3Ctext x='50' y='66' font-size='48' text-anchor='middle' fill='white' font-family='Arial'%3EF%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/static/styles.css" />
+  <title>Truck Provider · Lead Engine</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='20' fill='%234f46e5'/%3E%3Ctext x='50' y='66' font-size='48' text-anchor='middle' fill='white' font-family='Arial'%3EF%3C/text%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" /><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&display=swap" rel="stylesheet" /><link rel="stylesheet" href="/static/styles.css?v=2" />
 </head>
 <body>
   <div class="app-shell">
     <header class="topbar">
       <div>
-        <div class="eyebrow">Internal MVP</div>
+        <div class="eyebrow">Truck Provider · Internal</div>
         <h1>FMCSA Lead Engine</h1>
         <p class="subtitle">Daily FMCSA census + authority history. Universe: active authorized-for-hire carriers with 1–10 power units.</p>
       </div>
@@ -32,6 +32,7 @@
       <button class="nav-tab" data-view="inboundView">Inbound leads <span id="inboundCount" class="nav-count"></span></button>
       <button class="nav-tab" data-view="templatesView">Templates & funnels</button>
       <button class="nav-tab" data-view="sendingView">Email sending</button>
+      <button class="nav-tab" data-view="activityView">Activity</button>
     </nav>
 
     <section class="stats-grid" id="statsGrid">
@@ -44,6 +45,7 @@
     <main class="workspace view-section" id="leadsView">
       <aside class="filters-panel">
         <div class="panel-title">Lead filters</div>
+        <div class="saved-filters"><select id="savedFilterSelect"><option value="">Saved filters…</option></select><button id="saveFilterBtn" class="button ghost" type="button" title="Save current filters">Save</button></div>
 
         <label class="filter-label">Authority age</label>
         <div class="segmented" id="monthsSegment">
@@ -239,10 +241,12 @@
             <option value="do_not_contact">Do not contact</option>
             <option value="closed">Closed</option>
           </select>
+          <select id="queueSort"><option value="">Sort: follow-up date</option><option value="score">Sort: engagement</option></select>
           <input id="queueSearch" type="search" placeholder="Search queue…" />
           <button id="exportQueueBtn" class="button secondary">Export queue CSV</button>
         </div>
       </div>
+      <div id="todayPreview" class="today-preview" style="display:none"></div>
       <div id="dueTasksStrip" class="due-tasks-strip" style="display:none"></div>
       <div class="warm-leads-box" id="warmLeadsBox" style="display:none">
         <div class="warm-head">Warm leads — opened your emails but never replied. <strong>Call these first, they know who you are.</strong></div>
@@ -253,7 +257,7 @@
       </div>
       <div class="table-wrap queue-table-wrap">
         <table>
-          <thead><tr><th>Company</th><th>Stage</th><th>Contact</th><th>Next follow-up</th><th>Campaign</th><th>Notes</th></tr></thead>
+          <thead><tr><th>Company</th><th>Stage</th><th>Engagement</th><th>Contact</th><th>Next follow-up</th><th>Campaign</th><th>Notes</th></tr></thead>
           <tbody id="outreachBody"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
         </table>
       </div>
@@ -310,6 +314,7 @@
             <textarea id="templateBody" rows="9"></textarea>
             <div class="form-actions"><button id="saveTemplateBtn" class="button primary">Save template</button><button id="deleteTemplateBtn" class="button secondary">Delete template</button><button id="testSpintaxBtn" class="button secondary" type="button">Test spintax</button></div>
             <div id="spintaxPreview" class="spintax-preview" style="display:none"></div>
+            <div id="spamCheck"></div>
             <p class="help-text">Variables: {{company_name}}, {{officer_first_name}}, {{state}}, {{power_units}}, {{dot_number}}, {{docket_number}}, {{sender_name}}, {{sender_postal_address}}</p>
           </div>
         </div>
@@ -444,6 +449,16 @@
         </div>
       </div>
     </section>
+<section class="view-section hidden crm-panel" id="activityView">
+      <div class="section-header">
+        <div>
+          <h2>Activity feed</h2>
+          <p>Everything the system did, newest first — sends, replies, classifications, enrollments, suppressions.</p>
+        </div>
+        <div class="section-actions"><button id="reloadActivityBtn" class="button secondary">Reload</button></div>
+      </div>
+      <div id="activityFeed"><div class="empty">Loading…</div></div>
+    </section>
   </div>
 
   <div class="drawer-backdrop" id="drawerBackdrop"></div>
@@ -454,5 +469,6 @@
 
   <div class="toast" id="toast"></div>
   <script src="/static/app.js"></script>
+
 </body>
 </html>
