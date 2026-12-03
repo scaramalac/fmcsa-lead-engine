@@ -243,7 +243,14 @@ def send_email(client, settings: dict[str, str], recipient: str, subject: str, b
             msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
         msg.set_content(body)
         msg.add_alternative(html_body, subtype="html")
-        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=20) as smtp:
+        smtp_host = ((account or {}).get("smtp_host") or "").strip() or "smtp.gmail.com"
+        smtp_port = int((account or {}).get("smtp_port") or 0) or 465
+        if smtp_port == 587:
+            smtp_ctx = smtplib.SMTP(smtp_host, smtp_port, timeout=20)
+            smtp_ctx.starttls()
+        else:
+            smtp_ctx = smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=20)
+        with smtp_ctx as smtp:
             smtp.login(username, password)
             refused = smtp.send_message(msg)
         if refused:
@@ -807,7 +814,9 @@ def imap_poll_once() -> dict[str, Any]:
                 continue
             result["accounts"] += 1
             try:
-                mailbox = imaplib.IMAP4_SSL("imap.gmail.com", 993)
+                imap_host = (account["imap_host"] or "").strip() or "imap.gmail.com"
+                imap_port = int(account["imap_port"] or 0) or 993
+                mailbox = imaplib.IMAP4_SSL(imap_host, imap_port)
                 mailbox.login(username, password)
                 mailbox.select("INBOX")
                 _, data = mailbox.search(None, "(UNSEEN)")
@@ -1195,8 +1204,8 @@ def upsert_sender_account(payload: dict[str, Any]):
         warmup = 1 if payload.get("warmup_enabled", True) else 0
         if account_id:
             conn.execute(
-                "UPDATE sender_accounts SET label=?,sender_email=?,sender_name=?,smtp_username=?,reply_to=?,daily_limit=?,enabled=?,warmup_enabled=? WHERE id=?",
-                (payload.get("label") or "", email, payload.get("sender_name") or "", payload.get("smtp_username") or email, payload.get("reply_to") or "", int(payload.get("daily_limit") or 40), 1 if payload.get("enabled", True) else 0, warmup, int(account_id)),
+                "UPDATE sender_accounts SET label=?,sender_email=?,sender_name=?,smtp_username=?,reply_to=?,daily_limit=?,enabled=?,warmup_enabled=?,smtp_host=?,smtp_port=?,imap_host=?,imap_port=? WHERE id=?",
+                (payload.get("label") or "", email, payload.get("sender_name") or "", payload.get("smtp_username") or email, payload.get("reply_to") or "", int(payload.get("daily_limit") or 40), 1 if payload.get("enabled", True) else 0, warmup, (payload.get("smtp_host") or "").strip(), int(payload.get("smtp_port") or 0), (payload.get("imap_host") or "").strip(), int(payload.get("imap_port") or 0), int(account_id)),
             )
             if warmup:
                 conn.execute("UPDATE sender_accounts SET ramp_start=? WHERE id=? AND (ramp_start IS NULL OR ramp_start='')", (ts[:10], int(account_id)))
@@ -1204,8 +1213,8 @@ def upsert_sender_account(payload: dict[str, Any]):
                 conn.execute("UPDATE sender_accounts SET app_password=? WHERE id=?", ((payload["app_password"]).replace(" ", ""), int(account_id)))
         else:
             conn.execute(
-                "INSERT INTO sender_accounts(label,sender_email,sender_name,smtp_username,app_password,reply_to,daily_limit,enabled,warmup_enabled,ramp_start,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                (payload.get("label") or "", email, payload.get("sender_name") or "", payload.get("smtp_username") or email, (payload.get("app_password") or "").replace(" ", ""), payload.get("reply_to") or "", int(payload.get("daily_limit") or 40), 1, warmup, ts[:10], ts),
+                "INSERT INTO sender_accounts(label,sender_email,sender_name,smtp_username,app_password,reply_to,daily_limit,enabled,warmup_enabled,ramp_start,smtp_host,smtp_port,imap_host,imap_port,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (payload.get("label") or "", email, payload.get("sender_name") or "", payload.get("smtp_username") or email, (payload.get("app_password") or "").replace(" ", ""), payload.get("reply_to") or "", int(payload.get("daily_limit") or 40), 1, warmup, ts[:10], (payload.get("smtp_host") or "").strip(), int(payload.get("smtp_port") or 0), (payload.get("imap_host") or "").strip(), int(payload.get("imap_port") or 0), ts),
             )
         conn.commit()
         return {"ok": True}

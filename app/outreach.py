@@ -192,6 +192,14 @@ def init_outreach_db() -> None:
             conn.execute("ALTER TABLE sender_accounts ADD COLUMN warmup_enabled INTEGER NOT NULL DEFAULT 0")
         if "ramp_start" not in account_columns:
             conn.execute("ALTER TABLE sender_accounts ADD COLUMN ramp_start TEXT NOT NULL DEFAULT ''")
+        for col, ddl in {
+            "smtp_host": "ALTER TABLE sender_accounts ADD COLUMN smtp_host TEXT NOT NULL DEFAULT ''",
+            "smtp_port": "ALTER TABLE sender_accounts ADD COLUMN smtp_port INTEGER NOT NULL DEFAULT 0",
+            "imap_host": "ALTER TABLE sender_accounts ADD COLUMN imap_host TEXT NOT NULL DEFAULT ''",
+            "imap_port": "ALTER TABLE sender_accounts ADD COLUMN imap_port INTEGER NOT NULL DEFAULT 0",
+        }.items():
+            if col not in account_columns:
+                conn.execute(ddl)
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS replies (

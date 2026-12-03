@@ -31,7 +31,7 @@ const els = {
   sesStatusCards: $('sesStatusCards'), sesProvider: $('sesProvider'), sesRegion: $('sesRegion'), sesDailyLimit: $('sesDailyLimit'), sesSenderName: $('sesSenderName'), sesSenderEmail: $('sesSenderEmail'), sesSmtpUsername: $('sesSmtpUsername'), sesReplyTo: $('sesReplyTo'), sesTestRecipient: $('sesTestRecipient'), sesPostalAddress: $('sesPostalAddress'),
   saveSesBtn: $('saveSesBtn'), sendSesTestBtn: $('sendSesTestBtn'), checkSesBtn: $('checkSesBtn'), dryRunSesBtn: $('dryRunSesBtn'), runSesBtn: $('runSesBtn'), pollSesBtn: $('pollSesBtn'), sesRunLimit: $('sesRunLimit'), sesRunOutput: $('sesRunOutput'), sesMessages: $('sesMessages'),
   sesWindowStart: $('sesWindowStart'), sesWindowEnd: $('sesWindowEnd'), sesWeekdaysOnly: $('sesWeekdaysOnly'),
-  senderAccountsList: $('senderAccountsList'), saLabel: $('saLabel'), saEmail: $('saEmail'), saName: $('saName'), saPassword: $('saPassword'), saDailyLimit: $('saDailyLimit'), saWarmup: $('saWarmup'), addSenderAccountBtn: $('addSenderAccountBtn'), pollInboxBtn: $('pollInboxBtn'), sesPaused: $('sesPaused'), sesSpintax: $('sesSpintax'), sesAnalytics: $('sesAnalytics'), sesReplies: $('sesReplies'),
+  senderAccountsList: $('senderAccountsList'), saLabel: $('saLabel'), saEmail: $('saEmail'), saName: $('saName'), saPassword: $('saPassword'), saDailyLimit: $('saDailyLimit'), saWarmup: $('saWarmup'), saSmtpHost: $('saSmtpHost'), saSmtpPort: $('saSmtpPort'), saImapHost: $('saImapHost'), saImapPort: $('saImapPort'), addSenderAccountBtn: $('addSenderAccountBtn'), pollInboxBtn: $('pollInboxBtn'), sesPaused: $('sesPaused'), sesSpintax: $('sesSpintax'), sesAnalytics: $('sesAnalytics'), sesReplies: $('sesReplies'),
 };
 
 function esc(value) {
@@ -887,8 +887,13 @@ async function addSenderAccount() {
       app_password: els.saPassword.value.trim(),
       daily_limit: Number(els.saDailyLimit.value || 40),
       warmup_enabled: els.saWarmup ? els.saWarmup.value === '1' : true,
+      smtp_host: els.saSmtpHost ? els.saSmtpHost.value.trim() : '',
+      smtp_port: els.saSmtpPort ? Number(els.saSmtpPort.value || 0) : 0,
+      imap_host: els.saImapHost ? els.saImapHost.value.trim() : '',
+      imap_port: els.saImapPort ? Number(els.saImapPort.value || 0) : 0,
     });
     els.saLabel.value = els.saEmail.value = els.saName.value = els.saPassword.value = '';
+    if (els.saSmtpHost) els.saSmtpHost.value = els.saSmtpPort.value = els.saImapHost.value = els.saImapPort.value = '';
     showToast('Sender account added — rotation is active');
     await loadSenderAccounts();
   } catch (e) { showToast(e.message); }

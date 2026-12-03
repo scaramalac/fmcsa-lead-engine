@@ -357,8 +357,12 @@
             <div><label class="filter-label">Label</label><input id="saLabel" placeholder="Inbox 2" /></div>
             <div><label class="filter-label">Sender email</label><input id="saEmail" placeholder="name@domain.com" /></div>
             <div><label class="filter-label">Sender name</label><input id="saName" placeholder="Stan" /></div>
-            <div><label class="filter-label">Google app password</label><input id="saPassword" type="password" placeholder="16-char app password" /></div>
+            <div><label class="filter-label">Password / app password</label><input id="saPassword" type="password" placeholder="Google app password or mailbox password" /></div>
             <div><label class="filter-label">Daily limit</label><input id="saDailyLimit" type="number" min="1" max="500" value="40" /></div>
+            <div><label class="filter-label">SMTP host</label><input id="saSmtpHost" placeholder="blank = Gmail · IONOS: smtp.ionos.com" /></div>
+            <div><label class="filter-label">SMTP port</label><input id="saSmtpPort" type="number" placeholder="465 SSL · 587 STARTTLS" /></div>
+            <div><label class="filter-label">IMAP host</label><input id="saImapHost" placeholder="blank = Gmail · IONOS: imap.ionos.com" /></div>
+            <div><label class="filter-label">IMAP port</label><input id="saImapPort" type="number" placeholder="993" /></div>
             <div><label class="filter-label">Warmup ramp</label><select id="saWarmup"><option value="1">On — start 8/day, +4/day</option><option value="0">Off</option></select></div>
           </div>
           <div class="form-actions ses-actions">
