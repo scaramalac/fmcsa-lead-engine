@@ -183,3 +183,26 @@ td.row-select { width: 36px; }
 .cls-active-positive { background: #16a34a !important; color: #fff !important; border-color: #16a34a !important; }
 .cls-active-negative { background: #dc2626 !important; color: #fff !important; border-color: #dc2626 !important; }
 .cls-active-notinterested { background: #6b7280 !important; color: #fff !important; border-color: #6b7280 !important; }
+
+/* Analytics dashboard */
+.ana-wrap { margin-top: 10px; }
+.ana-sec { margin-bottom: 26px; }
+.ana-sec h4 { margin: 0 0 12px; font-size: 15px; color: var(--navy); letter-spacing: 0.01em; }
+.ana-strip { display: flex; gap: 12px; flex-wrap: wrap; }
+.ana-stat { flex: 1 1 110px; min-width: 100px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+.ana-stat .ana-num { font-size: 1.5rem; font-weight: 800; color: var(--navy); }
+.ana-stat .ana-lbl { font-size: 0.75rem; color: var(--muted); margin-top: 2px; }
+.ana-stat .ana-note { font-size: 0.72rem; color: var(--green); margin-top: 2px; }
+.ana-warn { border-color: var(--amber); }
+.ana-warn .ana-num { color: var(--amber); }
+.ana-inbound { margin-top: 12px; font-size: 0.85rem; color: var(--muted); }
+.ana-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; background: var(--panel); border-radius: 10px; overflow: hidden; }
+.ana-table th { text-align: left; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.ana-table td { padding: 7px 10px; border-bottom: 1px solid #eef3f7; vertical-align: middle; color: var(--ink); }
+.ana-bar { display: inline-block; width: 60px; height: 5px; background: #e6edf2; border-radius: 3px; margin-left: 8px; vertical-align: middle; overflow: hidden; }
+.ana-fill { display: block; height: 100%; border-radius: 3px; }
+.ana-best { color: var(--green); font-size: 0.72rem; font-weight: 700; margin-left: 6px; }
+.ana-good { color: var(--green); font-weight: 700; }
+.ana-bad { color: var(--red); font-weight: 700; }
+.ana-note { font-size: 0.75rem; color: var(--muted); margin-top: 6px; }
+.ana-foot { font-size: 0.8rem; color: var(--muted); border-top: 1px solid var(--line); padding-top: 14px; }

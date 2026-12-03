@@ -1759,7 +1759,60 @@ def ses_analytics():
             row["bounce_rate"] = round(100.0 * int(row["bounced"] or 0) / total, 1) if total else 0.0
             row["open_rate"] = round(100.0 * int(row["opened"] or 0) / total, 1) if total else 0.0
             row["status"] = "active" if row["any_enabled"] else "paused"
-        return {"per_template": per_template, "totals": dict(totals) if totals else {}, "per_day": per_day, "queue": queue_stat, "per_domain": per_domain}
+        step1_sent = conn.execute("SELECT count(*) FROM sent_messages WHERE status='sent' AND coalesce(step_order,1)<=1").fetchone()[0]
+        cls = {(r["classification"] or "unclassified"): r["n"] for r in conn.execute("SELECT classification, count(*) n FROM replies GROUP BY classification")}
+        dnc = conn.execute("SELECT count(*) FROM outreach_leads WHERE status='do_not_contact'").fetchone()[0]
+        inbound_new = conn.execute("SELECT count(*) FROM inbound_leads WHERE status='new'").fetchone()[0]
+        inbound_total = conn.execute("SELECT count(*) FROM inbound_leads").fetchone()[0]
+        funnel = {
+            "step1_sent": step1_sent,
+            "replies": sum(cls.values()),
+            "positive": int(cls.get("positive", 0)),
+            "negative": int(cls.get("negative", 0)),
+            "not_interested": int(cls.get("not_interested", 0)),
+            "unclassified": int(cls.get("unclassified", 0)),
+            "do_not_contact": dnc,
+            "inbound_new": inbound_new,
+            "inbound_total": inbound_total,
+        }
+        per_week = rows(
+            conn,
+            """
+            SELECT strftime('%Y-W%W', created_at) week, count(*) sent,
+                   sum(case when opened_at is not null then 1 else 0 end) opened,
+                   sum(case when replied_at is not null then 1 else 0 end) replied,
+                   sum(case when bounced_at is not null then 1 else 0 end) bounced
+            FROM sent_messages WHERE status='sent'
+            GROUP BY week ORDER BY week DESC LIMIT 8
+            """,
+        )
+        for row in per_week:
+            total = int(row["sent"] or 0)
+            row["open_rate"] = round(100.0 * int(row["opened"] or 0) / total, 1) if total else 0.0
+            row["reply_rate"] = round(100.0 * int(row["replied"] or 0) / total, 1) if total else 0.0
+        per_state: list[dict[str, Any]] = []
+        if FMCSA_DB_PATH.exists():
+            try:
+                conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+                per_state = rows(
+                    conn,
+                    """
+                    SELECT coalesce(nullif(l.phy_state,''),'(unknown)') state, count(*) sent,
+                           sum(case when sm.opened_at is not null then 1 else 0 end) opened,
+                           sum(case when sm.replied_at is not null then 1 else 0 end) replied,
+                           sum(case when sm.bounced_at is not null then 1 else 0 end) bounced
+                    FROM sent_messages sm JOIN fmcsa.leads l ON l.dot_number = sm.dot_number
+                    WHERE sm.status='sent'
+                    GROUP BY state ORDER BY sent DESC LIMIT 12
+                    """,
+                )
+                for row in per_state:
+                    total = int(row["sent"] or 0)
+                    row["open_rate"] = round(100.0 * int(row["opened"] or 0) / total, 1) if total else 0.0
+                    row["reply_rate"] = round(100.0 * int(row["replied"] or 0) / total, 1) if total else 0.0
+            except Exception:
+                per_state = []
+        return {"per_template": per_template, "totals": dict(totals) if totals else {}, "per_day": per_day, "queue": queue_stat, "per_domain": per_domain, "funnel": funnel, "per_week": per_week, "per_state": per_state}
     finally:
         conn.close()
 

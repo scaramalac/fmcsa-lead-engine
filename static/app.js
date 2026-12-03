@@ -989,29 +989,67 @@ async function loadSesAnalytics() {
     const data = await fetchJson('/api/ses/analytics');
     const t = data.totals || {};
     const q = data.queue || {};
-    const lines = [];
-    lines.push(`Totals: ${t.sent || 0} sent · ${t.opened || 0} opened (${t.sent ? (100*(t.opened||0)/t.sent).toFixed(1) : 0}%) · ${t.total_opens || 0} total opens · ${t.clicked || 0} clicked · ${t.replied || 0} replied · ${t.bounced || 0} bounced`);
-    if (t.sent) {
-      lines.push(`Rates: open ${(100*(t.opened||0)/t.sent).toFixed(1)}% · opens per sent email ${((t.total_opens||0)/t.sent).toFixed(2)} · reply ${(100*(t.replied||0)/t.sent).toFixed(1)}% · bounce ${(100*(t.bounced||0)/t.sent).toFixed(1)}%`);
-    }
-    lines.push(`Queue: ${q.pending || 0} pending · ${q.sent || 0} sent · ${q.cancelled || 0} cancelled · ${q.failed || 0} failed`);
-    lines.push('');
-    (data.per_template || []).forEach(r => {
-      lines.push(`${r.template_name}: ${r.sent} sent · ${r.opened} opened (${r.open_rate}%) · ${r.total_opens || 0} total opens · reply ${r.reply_rate}% · bounce ${r.bounce_rate}%`);
+    const f = data.funnel || {};
+    const pct = (a, b) => b ? (100 * a / b).toFixed(1) : '0.0';
+    const bar = (rate, color) => `<div class="ana-bar"><div class="ana-fill" style="width:${Math.min(rate, 100)}%;background:${color}"></div></div>`;
+    let h = '';
+
+    h += '<div class="ana-sec"><h4>Outreach funnel</h4><div class="ana-strip">';
+    const stages = [
+      ['Step-1 emails sent', f.step1_sent || 0, ''],
+      ['Replies received', f.replies || 0, pct(f.replies || 0, f.step1_sent || 0) + '% of sent'],
+      ['Positive', f.positive || 0, pct(f.positive || 0, f.replies || 0) + '% of replies'],
+      ['Negative', f.negative || 0, ''],
+      ['Not interested', f.not_interested || 0, ''],
+      ['Opted out / DNC', f.do_not_contact || 0, ''],
+      ['Needs classifying', f.unclassified || 0, 'action needed' ],
+    ];
+    stages.forEach(([lbl, n, note]) => {
+      h += `<div class="ana-stat${note === 'action needed' && n ? ' ana-warn' : ''}"><div class="ana-num">${n}</div><div class="ana-lbl">${lbl}</div>${note && note !== 'action needed' ? `<div class="ana-note">${note}</div>` : ''}</div>`;
     });
-    if ((data.per_domain || []).length) {
-      lines.push('');
-      lines.push('Domain health — last 3 days (auto-pauses at >3% bounce):');
-      data.per_domain.forEach(d => {
-        lines.push(`${d.domain}: ${d.sent} sent · bounce ${d.bounce_rate}% · open ${d.open_rate}% · ${d.identities} identities · ${d.status === 'active' ? 'ACTIVE' : 'PAUSED — needs attention'}`);
+    h += '</div>';
+    if ((f.inbound_total || 0) > 0) h += `<div class="ana-inbound">Landing page: <strong>${f.inbound_new}</strong> new / ${f.inbound_total} total inbound applications — see Inbound leads tab</div>`;
+    h += '</div>';
+
+    h += '<div class="ana-sec"><h4>Per-template performance — A/B readout</h4>';
+    h += '<table class="ana-table"><thead><tr><th>Template</th><th>Sent</th><th>Open rate</th><th>Reply rate</th><th>Bounce</th><th></th></tr></thead><tbody>';
+    const pts = (data.per_template || []).slice().sort((a, b) => (b.reply_rate - a.reply_rate) || (b.sent - a.sent));
+    const maxSent = Math.max(1, ...pts.map(r => r.sent || 0));
+    pts.forEach((r, i) => {
+      const reliable = (r.sent || 0) >= 100;
+      const crown = i === 0 && reliable && pts.length > 1 ? ' <span class="ana-best">best reply rate</span>' : '';
+      h += `<tr><td>${esc(r.template_name)}${crown}</td><td>${r.sent}</td><td>${r.open_rate}%${bar(r.open_rate, '#60a5fa')}</td><td>${r.reply_rate}%${bar(Math.min((r.reply_rate || 0) * 10, 100), '#34d399')}</td><td>${r.bounce_rate}%</td><td class="ana-note">${reliable ? '' : 'needs 100+ sends'}</td></tr>`;
+    });
+    h += '</tbody></table><div class="ana-note">A/B test readout: reply rate is the metric that matters — opens are inflated by mail scanners. Only trust differences once each variant has 100+ sends.</div></div>';
+
+    if ((data.per_week || []).length) {
+      h += '<div class="ana-sec"><h4>Weekly trend</h4><table class="ana-table"><thead><tr><th>Week</th><th>Sent</th><th>Open rate</th><th>Reply rate</th><th>Bounced</th></tr></thead><tbody>';
+      data.per_week.forEach(w => {
+        h += `<tr><td>${esc(w.week)}</td><td>${w.sent}</td><td>${w.open_rate}%${bar(w.open_rate, '#60a5fa')}</td><td>${w.reply_rate}%</td><td>${w.bounced}</td></tr>`;
       });
+      h += '</tbody></table></div>';
     }
-    if ((data.per_day || []).length) {
-      lines.push('');
-      lines.push('Last 14 days:');
-      data.per_day.forEach(d => lines.push(`${d.day}: ${d.sent} sent · ${d.opened} opened · ${d.replied} replied · ${d.bounced} bounced`));
+
+    if ((data.per_state || []).length) {
+      h += '<div class="ana-sec"><h4>By state — where carriers respond</h4><table class="ana-table"><thead><tr><th>State</th><th>Sent</th><th>Open rate</th><th>Reply rate</th><th>Bounced</th></tr></thead><tbody>';
+      data.per_state.forEach(s => {
+        h += `<tr><td>${esc(s.state)}</td><td>${s.sent}</td><td>${s.open_rate}%</td><td>${s.reply_rate}%${bar(Math.min((s.reply_rate || 0) * 10, 100), '#34d399')}</td><td>${s.bounced}</td></tr>`;
+      });
+      h += '</tbody></table><div class="ana-note">States with high reply rates deserve more volume; high bounce means bad data in that segment.</div></div>';
     }
-    els.sesAnalytics.textContent = lines.join('\n');
+
+    if ((data.per_domain || []).length) {
+      h += '<div class="ana-sec"><h4>Domain health — last 3 days, auto-pauses over 3% bounce</h4><table class="ana-table"><thead><tr><th>Domain</th><th>Sent</th><th>Bounce</th><th>Open</th><th>Identities</th><th>Status</th></tr></thead><tbody>';
+      data.per_domain.forEach(d => {
+        const bad = d.status !== 'active';
+        h += `<tr><td>${esc(d.domain)}</td><td>${d.sent}</td><td>${d.bounce_rate}%</td><td>${d.open_rate}%</td><td>${d.identities}</td><td class="${bad ? 'ana-bad' : 'ana-good'}">${bad ? 'PAUSED — needs attention' : 'ACTIVE'}</td></tr>`;
+      });
+      h += '</tbody></table></div>';
+    }
+
+    h += `<div class="ana-sec ana-foot">Totals: ${t.sent || 0} sent · ${t.opened || 0} opened · ${t.total_opens || 0} total opens · ${t.clicked || 0} clicked · ${t.replied || 0} replied · ${t.bounced || 0} bounced &nbsp;·&nbsp; Queue: ${q.pending || 0} pending · ${q.sent || 0} sent · ${q.cancelled || 0} cancelled · ${q.failed || 0} failed</div>`;
+
+    els.sesAnalytics.innerHTML = h;
   } catch (e) {
     els.sesAnalytics.textContent = e.message;
   }
