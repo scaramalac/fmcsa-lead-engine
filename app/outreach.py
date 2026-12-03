@@ -14,7 +14,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -227,6 +227,22 @@ def init_outreach_db() -> None:
         step_columns = {row["name"] for row in conn.execute("PRAGMA table_info(sequence_steps)")}
         if "template_b_id" not in step_columns:
             conn.execute("ALTER TABLE sequence_steps ADD COLUMN template_b_id INTEGER")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS inbound_leads (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL DEFAULT '',
+                phone TEXT NOT NULL DEFAULT '',
+                email TEXT NOT NULL DEFAULT '',
+                equipment TEXT NOT NULL DEFAULT '',
+                authority TEXT NOT NULL DEFAULT '',
+                message TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'new',
+                notes TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            )
+            """
+        )
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_sent_messages_tracking ON sent_messages(tracking_token) WHERE tracking_token != ''")
         seed_defaults(conn)
         update_offer_templates(conn)
@@ -685,5 +701,62 @@ def lead_events(dot_number: str):
     conn = connect()
     try:
         return {"rows": rows(conn, "SELECT * FROM outreach_events WHERE dot_number=? ORDER BY created_at DESC,id DESC LIMIT 100", (dot_number,))}
+    finally:
+        conn.close()
+
+
+@router.post("/api/inbound-leads")
+async def create_inbound_lead(request: Request):
+    try:
+        data = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="invalid json")
+    if (data.get("website") or "").strip():
+        return {"ok": True}
+    name = (data.get("name") or "").strip()[:200]
+    phone = (data.get("phone") or "").strip()[:60]
+    email = (data.get("email") or "").strip()[:200]
+    equipment = (data.get("equipment") or "").strip()[:60]
+    authority = (data.get("authority") or "").strip()[:60]
+    message = (data.get("message") or "").strip()[:2000]
+    if not name or not phone:
+        raise HTTPException(status_code=422, detail="name and phone required")
+    if email and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
+        email = ""
+    conn = connect()
+    try:
+        cur = conn.execute(
+            "INSERT INTO inbound_leads (name, phone, email, equipment, authority, message, created_at) VALUES (?,?,?,?,?,?,?)",
+            (name, phone, email, equipment, authority, message, now_iso()),
+        )
+        conn.commit()
+        return {"ok": True, "id": cur.lastrowid}
+    finally:
+        conn.close()
+
+
+@router.get("/api/inbound-leads")
+def list_inbound_leads():
+    conn = connect()
+    try:
+        return {"rows": rows(conn, "SELECT * FROM inbound_leads ORDER BY id DESC LIMIT 500")}
+    finally:
+        conn.close()
+
+
+@router.post("/api/inbound-leads/{lead_id}/status")
+def update_inbound_status(lead_id: int, payload: dict[str, Any]):
+    status = (payload.get("status") or "").strip()
+    if status not in ("new", "contacted", "in_progress", "signed", "dead"):
+        raise HTTPException(status_code=422, detail="invalid status")
+    notes = (payload.get("notes") or "").strip()[:2000]
+    conn = connect()
+    try:
+        conn.execute(
+            "UPDATE inbound_leads SET status=?, notes=COALESCE(NULLIF(?,''),notes) WHERE id=?",
+            (status, notes, lead_id),
+        )
+        conn.commit()
+        return {"ok": True}
     finally:
         conn.close()

@@ -29,6 +29,7 @@
     <nav class="app-nav" aria-label="Workspace navigation">
       <button class="nav-tab active" data-view="leadsView">Lead search</button>
       <button class="nav-tab" data-view="outreachView">Outreach queue <span id="queueCount" class="nav-count"></span></button>
+      <button class="nav-tab" data-view="inboundView">Inbound leads <span id="inboundCount" class="nav-count"></span></button>
       <button class="nav-tab" data-view="templatesView">Templates & funnels</button>
       <button class="nav-tab" data-view="sendingView">Email sending</button>
     </nav>
@@ -242,6 +243,31 @@
         <table>
           <thead><tr><th>Company</th><th>Stage</th><th>Contact</th><th>Next follow-up</th><th>Campaign</th><th>Notes</th></tr></thead>
           <tbody id="outreachBody"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="view-section hidden crm-panel" id="inboundView">
+      <div class="section-header">
+        <div>
+          <h2>Inbound leads</h2>
+          <p>Owner operators who applied through the truck-provider.com landing page. These are warm — call or text them back fast.</p>
+        </div>
+        <div class="section-actions">
+          <select id="inboundStatusFilter">
+            <option value="all">All statuses</option>
+            <option value="new" selected>New</option>
+            <option value="contacted">Contacted</option>
+            <option value="in_progress">In progress</option>
+            <option value="signed">Signed</option>
+            <option value="dead">Dead</option>
+          </select>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Applicant</th><th>Contact</th><th>Equipment</th><th>Authority</th><th>Message</th><th>Applied</th><th>Status</th></tr></thead>
+          <tbody id="inboundBody"><tr><td colspan="7" class="empty">Loading…</td></tr></tbody>
         </table>
       </div>
     </section>

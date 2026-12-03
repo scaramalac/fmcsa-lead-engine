@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Truck Provider — Keep 88% of Your Gross | Flatbed & Step-Deck Owner Operators</title>
+<meta name="description" content="Run under our 15-year MC/DOT authority. Dispatch, load booking, back-office and accounting for 12% of gross. Flatbed and step-deck owner operators only.">
+<style>
+  :root {
+    --bg: #0c1117;
+    --bg2: #111927;
+    --card: #16202f;
+    --line: #243349;
+    --text: #eef3f9;
+    --muted: #9db0c7;
+    --accent: #f59e0b;
+    --accent2: #fbbf24;
+    --green: #34d399;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.6;
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+
+  /* Nav */
+  nav {
+    position: sticky; top: 0; z-index: 50;
+    background: rgba(12,17,23,0.88); backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--line);
+  }
+  nav .wrap { display: flex; align-items: center; justify-content: space-between; height: 64px; }
+  .logo { font-weight: 800; font-size: 1.15rem; letter-spacing: -0.02em; }
+  .logo span { color: var(--accent); }
+  .nav-phone {
+    color: var(--text); text-decoration: none; font-weight: 700; font-size: 0.95rem;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .nav-phone:hover { color: var(--accent2); }
+
+  /* Hero */
+  .hero { padding: 96px 0 80px; text-align: center; position: relative; overflow: hidden; }
+  .hero::before {
+    content: ""; position: absolute; inset: -200px 0 auto; height: 500px;
+    background: radial-gradient(ellipse 60% 50% at 50% 0%, rgba(245,158,11,0.13), transparent);
+    pointer-events: none;
+  }
+  .eyebrow {
+    display: inline-block; padding: 6px 16px; border-radius: 999px;
+    border: 1px solid var(--line); background: var(--bg2);
+    color: var(--accent2); font-size: 0.8rem; font-weight: 700;
+    letter-spacing: 0.06em; text-transform: uppercase; margin-bottom: 28px;
+  }
+  h1 {
+    font-size: clamp(2.4rem, 5.5vw, 4rem); font-weight: 800;
+    letter-spacing: -0.03em; line-height: 1.08; margin-bottom: 24px;
+  }
+  h1 .hl { color: var(--accent); }
+  .sub {
+    font-size: 1.15rem; color: var(--muted); max-width: 640px;
+    margin: 0 auto 40px;
+  }
+  .cta-row { display: flex; gap: 16px; justify-content: center; flex-wrap: wrap; }
+  .btn {
+    display: inline-block; padding: 15px 34px; border-radius: 10px;
+    font-weight: 700; font-size: 1.02rem; text-decoration: none;
+    transition: transform 0.15s, box-shadow 0.15s;
+    border: none; cursor: pointer;
+  }
+  .btn-primary {
+    background: linear-gradient(135deg, var(--accent), var(--accent2));
+    color: #1a1206;
+    box-shadow: 0 6px 24px rgba(245,158,11,0.35);
+  }
+  .btn-primary:hover { transform: translateY(-2px); box-shadow: 0 10px 32px rgba(245,158,11,0.45); }
+  .btn-ghost { border: 1px solid var(--line); color: var(--text); background: var(--bg2); }
+  .btn-ghost:hover { border-color: var(--accent); }
+
+  .stats {
+    display: flex; justify-content: center; gap: 56px; flex-wrap: wrap;
+    margin-top: 72px; padding-top: 48px; border-top: 1px solid var(--line);
+  }
+  .stat .num { font-size: 2.1rem; font-weight: 800; color: var(--accent); letter-spacing: -0.02em; }
+  .stat .lbl { font-size: 0.85rem; color: var(--muted); margin-top: 2px; }
+
+  /* Sections */
+  section { padding: 88px 0; }
+  .sec-head { text-align: center; max-width: 640px; margin: 0 auto 56px; }
+  .sec-head h2 { font-size: clamp(1.7rem, 3.5vw, 2.4rem); font-weight: 800; letter-spacing: -0.02em; margin-bottom: 14px; }
+  .sec-head p { color: var(--muted); font-size: 1.05rem; }
+
+  /* Benefits */
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 20px; }
+  .card {
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: 14px; padding: 28px 26px;
+    transition: border-color 0.2s, transform 0.2s;
+  }
+  .card:hover { border-color: rgba(245,158,11,0.5); transform: translateY(-3px); }
+  .card .icon {
+    width: 44px; height: 44px; border-radius: 10px;
+    background: rgba(245,158,11,0.12); color: var(--accent);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 1.3rem; margin-bottom: 18px;
+  }
+  .card h3 { font-size: 1.05rem; font-weight: 700; margin-bottom: 8px; }
+  .card p { color: var(--muted); font-size: 0.92rem; }
+
+  /* Deductions */
+  .ded { background: var(--bg2); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+  .ded-table {
+    max-width: 680px; margin: 0 auto; background: var(--card);
+    border: 1px solid var(--line); border-radius: 16px; overflow: hidden;
+  }
+  .ded-row {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 15px 26px; border-bottom: 1px solid var(--line); font-size: 0.97rem;
+  }
+  .ded-row:last-child { border-bottom: none; }
+  .ded-row .amt { font-weight: 700; color: var(--accent2); white-space: nowrap; margin-left: 20px; }
+  .ded-row.hdr { background: rgba(245,158,11,0.08); font-weight: 700; }
+  .ded-note { text-align: center; color: var(--muted); font-size: 0.88rem; margin-top: 20px; max-width: 560px; margin-left: auto; margin-right: auto; }
+
+  /* How */
+  .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 20px; counter-reset: step; }
+  .step-c {
+    position: relative; padding: 30px 26px 26px;
+    border: 1px solid var(--line); border-radius: 14px; background: var(--card);
+  }
+  .step-c .n {
+    font-size: 2.4rem; font-weight: 800; color: rgba(245,158,11,0.25);
+    letter-spacing: -0.03em; line-height: 1; margin-bottom: 14px;
+  }
+  .step-c h3 { font-size: 1.02rem; margin-bottom: 8px; }
+  .step-c p { color: var(--muted); font-size: 0.92rem; }
+
+  /* Form */
+  .apply { background: var(--bg2); border-top: 1px solid var(--line); }
+  .form-card {
+    max-width: 560px; margin: 0 auto; background: var(--card);
+    border: 1px solid var(--line); border-radius: 18px; padding: 40px 36px;
+  }
+  .form-card h2 { font-size: 1.5rem; margin-bottom: 6px; letter-spacing: -0.01em; }
+  .form-card .fp { color: var(--muted); font-size: 0.92rem; margin-bottom: 26px; }
+  .fld { margin-bottom: 16px; }
+  .fld label { display: block; font-size: 0.85rem; font-weight: 600; margin-bottom: 6px; color: var(--muted); }
+  .fld input, .fld select, .fld textarea {
+    width: 100%; padding: 12px 14px; border-radius: 9px;
+    border: 1px solid var(--line); background: var(--bg);
+    color: var(--text); font-size: 0.97rem; font-family: inherit;
+  }
+  .fld input:focus, .fld select:focus, .fld textarea:focus {
+    outline: none; border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(245,158,11,0.15);
+  }
+  .fld-row { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .hp { position: absolute; left: -9999px; opacity: 0; height: 0; }
+  .form-card button { width: 100%; margin-top: 8px; }
+  .form-ok {
+    display: none; text-align: center; padding: 30px 10px 10px;
+  }
+  .form-ok .big { font-size: 2.6rem; margin-bottom: 12px; }
+  .form-ok h3 { font-size: 1.3rem; margin-bottom: 8px; }
+  .form-ok p { color: var(--muted); }
+  .form-err { display: none; color: #f87171; font-size: 0.88rem; margin-top: 10px; text-align: center; }
+
+  footer {
+    padding: 40px 0; border-top: 1px solid var(--line);
+    text-align: center; color: var(--muted); font-size: 0.85rem;
+  }
+  footer .fp2 { margin-bottom: 8px; }
+  footer a { color: var(--muted); }
+
+  @media (max-width: 640px) {
+    .hero { padding: 64px 0 56px; }
+    section { padding: 60px 0; }
+    .stats { gap: 32px; }
+    .fld-row { grid-template-columns: 1fr; }
+    .form-card { padding: 30px 22px; }
+  }
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="wrap">
+    <div class="logo">Truck<span>Provider</span></div>
+    <a class="nav-phone" href="tel:+17086072742">&#128222; (708) 607-2742</a>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="eyebrow">Flatbed &amp; Step-Deck Owner Operators Only</div>
+    <h1>Keep <span class="hl">88% of your gross</span>.<br>Run under a 15-year MC.</h1>
+    <p class="sub">No waiting on new authority. No hidden fees. Dispatch, load booking, back-office and accounting — handled. You drive, we do the rest.</p>
+    <div class="cta-row">
+      <a class="btn btn-primary" href="#apply">Apply in 2 minutes</a>
+      <a class="btn btn-ghost" href="tel:+17086072742">Call or text (708) 607-2742</a>
+    </div>
+    <div class="stats">
+      <div class="stat"><div class="num">88%</div><div class="lbl">of gross stays with you</div></div>
+      <div class="stat"><div class="num">15 yrs</div><div class="lbl">active MC/DOT authority</div></div>
+      <div class="stat"><div class="num">$12–15k</div><div class="lbl">target weekly gross</div></div>
+      <div class="stat"><div class="num">$4+</div><div class="lbl">average rate per mile</div></div>
+    </div>
+  </div>
+</header>
+
+<section>
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>Everything handled. One flat 12%.</h2>
+      <p>Most owner operators lose hours every week to paperwork, broker calls and invoicing. We take all of it off your plate.</p>
+    </div>
+    <div class="grid">
+      <div class="card"><div class="icon">&#128203;</div><h3>Dispatch &amp; load booking</h3><p>Dedicated dispatch finds and books consistent flatbed and step-deck freight at top market rates.</p></div>
+      <div class="card"><div class="icon">&#128179;</div><h3>Back-office &amp; accounting</h3><p>Invoicing, factoring coordination, settlements and paperwork — fully handled every week.</p></div>
+      <div class="card"><div class="icon">&#128737;</div><h3>Established authority</h3><p>Run under our MC/DOT active for 15 years. Brokers see a long-standing carrier, not a brand-new one.</p></div>
+      <div class="card"><div class="icon">&#128666;</div><h3>Trailer rental available</h3><p>No trailer? No problem. Rent one of ours and start earning immediately.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="ded">
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>Every deduction. Disclosed upfront.</h2>
+      <p>Most companies hide their numbers until after you sign. Here is exactly what comes off the top — before you ever commit.</p>
+    </div>
+    <div class="ded-table">
+      <div class="ded-row hdr"><span>Weekly deduction</span><span>Cost</span></div>
+      <div class="ded-row"><span>Trailer rental (if renting)</span><span class="amt">$250–400 /wk</span></div>
+      <div class="ded-row"><span>Insurance (auto + cargo)</span><span class="amt">$300–400 /wk</span></div>
+      <div class="ded-row"><span>Occupational accident</span><span class="amt">$50 /wk</span></div>
+      <div class="ded-row"><span>IFTA</span><span class="amt">$25–50 /wk</span></div>
+      <div class="ded-row"><span>ELD</span><span class="amt">$50–100 /wk</span></div>
+      <div class="ded-row"><span>Escrow (10 weeks, refundable)</span><span class="amt">$250 /wk</span></div>
+      <div class="ded-row"><span>Trailer maintenance escrow</span><span class="amt">$100 /wk</span></div>
+    </div>
+    <p class="ded-note">Other costs passed through at actuals: tolls, fuel, plates, physical damage, highway use tax. No markup, no surprises.</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="sec-head">
+      <h2>Rolling in days, not months</h2>
+      <p>Your own authority takes months to build broker trust. Ours is already there.</p>
+    </div>
+    <div class="steps">
+      <div class="step-c"><div class="n">01</div><h3>Apply or call</h3><p>Two-minute form below or a quick call. We confirm your equipment and experience.</p></div>
+      <div class="step-c"><div class="n">02</div><h3>Sign &amp; onboard</h3><p>Simple owner-operator agreement. We set up your dispatch, insurance and paperwork.</p></div>
+      <div class="step-c"><div class="n">03</div><h3>Start hauling</h3><p>Your dispatcher starts booking loads. You keep 88% of every dollar your truck grosses.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="apply" id="apply">
+  <div class="wrap">
+    <div class="form-card">
+      <h2>Apply now</h2>
+      <p class="fp">Takes 2 minutes. We call or text you back — usually same day.</p>
+      <form id="leadForm" novalidate>
+        <input class="hp" type="text" name="website" tabindex="-1" autocomplete="off">
+        <div class="fld-row">
+          <div class="fld"><label for="nm">Full name *</label><input id="nm" name="name" type="text" required autocomplete="name"></div>
+          <div class="fld"><label for="ph">Phone *</label><input id="ph" name="phone" type="tel" required autocomplete="tel"></div>
+        </div>
+        <div class="fld"><label for="em">Email</label><input id="em" name="email" type="email" autocomplete="email"></div>
+        <div class="fld-row">
+          <div class="fld">
+            <label for="eq">Equipment *</label>
+            <select id="eq" name="equipment" required>
+              <option value="">Select…</option>
+              <option value="flatbed">Flatbed</option>
+              <option value="stepdeck">Step-deck</option>
+              <option value="both">Both</option>
+              <option value="none">No trailer yet — need rental</option>
+            </select>
+          </div>
+          <div class="fld">
+            <label for="au">Your authority status</label>
+            <select id="au" name="authority">
+              <option value="">Select…</option>
+              <option value="own">Have my own MC/DOT</option>
+              <option value="new">New authority (&lt; 1 year)</option>
+              <option value="leased">Currently leased on elsewhere</option>
+              <option value="none">No authority</option>
+            </select>
+          </div>
+        </div>
+        <div class="fld"><label for="ms">Anything we should know? (optional)</label><textarea id="ms" name="message" rows="3"></textarea></div>
+        <button class="btn btn-primary" type="submit" id="submitBtn">Get started</button>
+        <div class="form-err" id="formErr">Something went wrong — please call or text us at (708) 607-2742.</div>
+      </form>
+      <div class="form-ok" id="formOk">
+        <div class="big">&#9989;</div>
+        <h3>Application received</h3>
+        <p>We'll call or text you back shortly — usually same day.<br>Want to talk now? <a href="tel:+17086072742" style="color:var(--accent2)">(708) 607-2742</a></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <div class="fp2"><strong>Truck Provider</strong> — flatbed &amp; step-deck owner operator partnerships</div>
+    <div>Call/text: <a href="tel:+17086072742">(708) 607-2742</a> &nbsp;·&nbsp; &copy; 2026 Truck Provider. All rights reserved.</div>
+  </div>
+</footer>
+
+<script>
+document.getElementById('leadForm').addEventListener('submit', async function(e) {
+  e.preventDefault();
+  const btn = document.getElementById('submitBtn');
+  const err = document.getElementById('formErr');
+  err.style.display = 'none';
+  const data = {
+    name: this.name.value.trim(),
+    phone: this.phone.value.trim(),
+    email: this.email.value.trim(),
+    equipment: this.equipment.value,
+    authority: this.authority.value,
+    message: this.message.value.trim(),
+    website: this.website.value
+  };
+  if (!data.name || !data.phone || !data.equipment) {
+    err.textContent = 'Please fill in name, phone and equipment.';
+    err.style.display = 'block';
+    return;
+  }
+  btn.disabled = true;
+  btn.textContent = 'Sending…';
+  try {
+    const res = await fetch('/api/inbound-leads', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data)
+    });
+    if (!res.ok) throw new Error('bad status');
+    this.style.display = 'none';
+    document.getElementById('formOk').style.display = 'block';
+  } catch (e2) {
+    err.textContent = 'Something went wrong — please call or text us at (708) 607-2742.';
+    err.style.display = 'block';
+    btn.disabled = false;
+    btn.textContent = 'Get started';
+  }
+});
+</script>
+
+</body>
+</html>

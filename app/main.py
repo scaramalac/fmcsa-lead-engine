@@ -40,7 +40,7 @@ async def start_background_workers():
 @app.middleware("http")
 async def public_access_guard(request, call_next):
     token = os.environ.get("PUBLIC_ACCESS_TOKEN")
-    open_paths = request.url.path == "/api/ses/events" or request.url.path.startswith("/api/track/open/") or request.url.path.startswith("/api/unsub/") or request.url.path.startswith("/api/click/") or request.url.path.startswith("/auth/")
+    open_paths = request.url.path == "/api/ses/events" or request.url.path.startswith("/api/track/open/") or request.url.path.startswith("/api/unsub/") or request.url.path.startswith("/api/click/") or request.url.path.startswith("/auth/") or (request.url.path == "/api/inbound-leads" and request.method == "POST")
     if not token or open_paths:
         return await call_next(request)
     if auth_configured() and valid_google_cookie(request):

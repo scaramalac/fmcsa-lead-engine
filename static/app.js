@@ -25,6 +25,7 @@ const els = {
   exportBtn: $('exportBtn'), exportScope: $('exportScope'), refreshBtn: $('refreshBtn'), resetBtn: $('resetBtn'), toast: $('toast'),
   drawerBackdrop: $('drawerBackdrop'), drawerClose: $('drawerClose'), detailContent: $('detailContent'),
   outreachBody: $('outreachBody'), queueStatus: $('queueStatus'), queueSearch: $('queueSearch'), exportQueueBtn: $('exportQueueBtn'), queueCount: $('queueCount'),
+  inboundBody: $('inboundBody'), inboundStatusFilter: $('inboundStatusFilter'), inboundCount: $('inboundCount'),
   templateList: $('templateList'), templateId: $('templateId'), templateChannel: $('templateChannel'), templateName: $('templateName'), templateSubject: $('templateSubject'), templateBody: $('templateBody'), saveTemplateBtn: $('saveTemplateBtn'), newTemplateBtn: $('newTemplateBtn'), deleteTemplateBtn: $('deleteTemplateBtn'), deleteSequenceBtn: $('deleteSequenceBtn'),
   sequenceList: $('sequenceList'), sequenceId: $('sequenceId'), sequenceName: $('sequenceName'), sequenceDescription: $('sequenceDescription'), sequenceSteps: $('sequenceSteps'), saveSequenceBtn: $('saveSequenceBtn'), newSequenceBtn: $('newSequenceBtn'), seqPositiveBranch: $('seqPositiveBranch'), seqNegativeBranch: $('seqNegativeBranch'), stepRows: $('stepRows'), addStepBtn: $('addStepBtn'),
   bulkBar: $('bulkBar'), selectedCount: $('selectedCount'), bulkCampaign: $('bulkCampaign'), bulkSequence: $('bulkSequence'), bulkTemplate: $('bulkTemplate'), queueSelectedBtn: $('queueSelectedBtn'), sendSelectedBtn: $('sendSelectedBtn'), selectPage: $('selectPage'),
@@ -1100,9 +1101,48 @@ async function pollInboxNow() {
   finally { els.pollInboxBtn.disabled = false; }
 }
 
+async function loadInboundLeads() {
+  if (!els.inboundBody) return;
+  const data = await fetchJson('/api/inbound-leads');
+  const rows = data.rows || [];
+  const newCount = rows.filter(r => r.status === 'new').length;
+  if (els.inboundCount) els.inboundCount.textContent = newCount ? String(newCount) : '';
+  const filter = els.inboundStatusFilter ? els.inboundStatusFilter.value : 'all';
+  const visible = filter === 'all' ? rows : rows.filter(r => r.status === filter);
+  if (!visible.length) {
+    els.inboundBody.innerHTML = '<tr><td colspan="7" class="empty">No inbound leads yet. They appear here when someone applies on truck-provider.com.</td></tr>';
+    return;
+  }
+  const statusLabel = {new:'New', contacted:'Contacted', in_progress:'In progress', signed:'Signed', dead:'Dead'};
+  els.inboundBody.innerHTML = visible.map(r => {
+    const opts = Object.keys(statusLabel).map(s => `<option value="${s}" ${s === r.status ? 'selected' : ''}>${statusLabel[s]}</option>`).join('');
+    return `<tr>
+      <td class="company-cell"><div class="company-name">${esc(r.name)}</div></td>
+      <td>${r.phone ? `<a href="tel:${esc(r.phone)}">${esc(r.phone)}</a>` : ''}${r.phone && r.email ? '<br>' : ''}${r.email ? `<span class="muted">${esc(r.email)}</span>` : ''}</td>
+      <td>${esc(r.equipment || '—')}</td>
+      <td>${esc(r.authority || '—')}</td>
+      <td><span class="muted">${esc((r.message || '—').slice(0, 140))}</span></td>
+      <td class="nowrap">${esc((r.created_at || '').slice(0, 10))}</td>
+      <td><select class="inbound-status" data-id="${r.id}">${opts}</select></td>
+    </tr>`;
+  }).join('');
+  els.inboundBody.querySelectorAll('.inbound-status').forEach(sel => {
+    sel.addEventListener('change', async () => {
+      try {
+        await postJson('/api/inbound-leads/' + sel.dataset.id + '/status', {status: sel.value});
+        showToast('Inbound lead updated');
+        loadInboundLeads().catch(() => {});
+      } catch (e) { showToast(e.message); }
+    });
+  });
+}
+
 function switchView(viewId) {
   document.querySelectorAll('.view-section').forEach(v => v.classList.toggle('hidden', v.id !== viewId));
   document.querySelectorAll('.nav-tab').forEach(t => t.classList.toggle('active', t.dataset.view === viewId));
+  if (viewId === 'inboundView') {
+    loadInboundLeads().catch(e => showToast(e.message));
+  }
   if (viewId === 'outreachView') {
     ensureCrmMeta().then(loadOutreachQueue).catch(e => showToast(e.message));
   } else if (viewId === 'templatesView') {
@@ -1123,6 +1163,7 @@ function switchView(viewId) {
 function wireCrmEvents() {
   document.querySelectorAll('.nav-tab').forEach(btn => btn.addEventListener('click', () => switchView(btn.dataset.view)));
   els.queueStatus.addEventListener('change', loadOutreachQueue);
+  if (els.inboundStatusFilter) els.inboundStatusFilter.addEventListener('change', loadInboundLeads);
   els.queueSearch.addEventListener('input', debounce(loadOutreachQueue, 400));
   els.exportQueueBtn.addEventListener('click', () => {
     const p = new URLSearchParams({status: els.queueStatus.value || 'all'});
