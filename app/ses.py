@@ -861,7 +861,7 @@ def imap_poll_once() -> dict[str, Any]:
         if (settings.get("imap_enabled") or "0") != "1":
             return result
         conn.commit()
-        for account in rows(conn, "SELECT * FROM sender_accounts WHERE enabled=1 ORDER BY id"):
+        for account in rows(conn, "SELECT * FROM sender_accounts ORDER BY id"):
             if (account["provider"] or "smtp").strip().lower() == "ses":
                 continue
             password = (account["app_password"] or "").replace(" ", "")
