@@ -312,26 +312,26 @@
         <div class="crm-card">
           <div class="card-heading"><h3>Sender settings</h3></div>
           <div class="editor-form outreach-form">
-            <div><label class="filter-label">Sending provider</label><select id="sesProvider"><option value="ses">AWS SES</option><option value="google_workspace">Google Workspace SMTP</option></select></div>
-            <div><label class="filter-label">AWS region</label><input id="sesRegion" placeholder="us-east-1" /></div>
-            <div><label class="filter-label">Daily sending limit</label><input id="sesDailyLimit" type="number" min="1" max="2000" value="20" /></div>
+            <div class="wide"><strong>Sending schedule</strong></div>
             <div><label class="filter-label">Send window start</label><input id="sesWindowStart" type="time" value="08:00" /></div>
             <div><label class="filter-label">Send window end</label><input id="sesWindowEnd" type="time" value="18:00" /></div>
             <div><label class="filter-label">Weekdays only</label><select id="sesWeekdaysOnly"><option value="1">Yes</option><option value="0">No</option></select></div>
             <div><label class="filter-label">Pause all sending</label><select id="sesPaused"><option value="0">No — sending active</option><option value="1">Yes — paused</option></select></div>
             <div><label class="filter-label">Spintax randomization</label><select id="sesSpintax"><option value="1">On</option><option value="0">Off</option></select></div>
-            <div><label class="filter-label">Sender name</label><input id="sesSenderName" placeholder="Stan" /></div>
-            <div><label class="filter-label">Sender email</label><input id="sesSenderEmail" placeholder="you@yourdomain.com" /></div>
-            <div><label class="filter-label">SMTP username</label><input id="sesSmtpUsername" placeholder="usually same as sender email" /></div>
-            <div><label class="filter-label">Reply-to email</label><input id="sesReplyTo" placeholder="optional" /></div>
+            <div><label class="filter-label">Global daily cap — all senders combined</label><input id="sesDailyLimit" type="number" min="1" max="50000" value="2000" /></div>
+            <div class="wide"><strong>Identity defaults</strong></div>
+            <div><label class="filter-label">Default sender name — for {{sender_name}} tag</label><input id="sesSenderName" placeholder="Stan" /></div>
+            <div><label class="filter-label">Reply-to inbox — lead replies land here</label><input id="sesReplyTo" placeholder="stan@truckprovider.com" /></div>
+            <div class="wide"><label class="filter-label">Postal address — required by law (CAN-SPAM), shown in every email footer</label><textarea id="sesPostalAddress" rows="3" placeholder="Required for CAN-SPAM"></textarea></div>
+            <div class="wide"><strong>Testing</strong></div>
             <div><label class="filter-label">Test recipient</label><input id="sesTestRecipient" placeholder="you@example.com" /></div>
-            <div class="wide"><label class="filter-label">Postal address</label><textarea id="sesPostalAddress" rows="3" placeholder="Required for CAN-SPAM"></textarea></div>
+            <div style="display:none"><select id="sesProvider"><option value="ses" selected>AWS SES</option><option value="google_workspace">Google Workspace SMTP</option></select><input id="sesRegion" value="us-east-2" /><input id="sesSenderEmail" /><input id="sesSmtpUsername" /></div>
           </div>
           <div class="form-actions ses-actions">
             <button id="saveSesBtn" class="button primary">Save settings</button>
             <button id="sendSesTestBtn" class="button secondary">Send test email</button>
           </div>
-          <p class="help-text">AWS SES requires verified identity, production access, and authenticated domain DNS. Google Workspace SMTP is suitable for low-volume testing and requires a Google app password; it does not provide automated bounce/complaint suppression.</p>
+          <p class="help-text">Sending runs through Amazon SES with automatic rotation across all enabled sender identities below — no provider configuration needed here. Actual per-sender volume is set on each account in Sender accounts; the global cap above is the fleet-wide ceiling.</p>
         </div>
         <div class="crm-card">
           <div class="card-heading"><h3>Due funnel sending</h3></div>
