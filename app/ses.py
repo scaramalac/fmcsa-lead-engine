@@ -1018,7 +1018,10 @@ def add_blocklist(payload: dict[str, Any]):
     conn = connect()
     added = 0
     try:
+        if FMCSA_DB_PATH.exists():
+            conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
         ts = now_iso()
+        conn.execute("CREATE TABLE IF NOT EXISTS blocklist (id INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT NOT NULL UNIQUE, kind TEXT NOT NULL DEFAULT 'email', reason TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)")
         for line in re.split(r"[\n,;]+", text):
             item = line.strip().lower()
             if not item or len(item) > 200:
