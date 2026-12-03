@@ -2370,6 +2370,53 @@ def ses_analytics():
             total = int(row["sent"] or 0)
             row["open_rate"] = round(100.0 * int(row["opened"] or 0) / total, 1) if total else 0.0
             row["reply_rate"] = round(100.0 * int(row["replied"] or 0) / total, 1) if total else 0.0
+        per_variant = rows(
+            conn,
+            """
+            SELECT v.template_id, v.body_hash, v.sent, v.opened, v.replied,
+                   (SELECT substr(body, 1, 90) FROM sent_messages WHERE body_hash=v.body_hash AND template_id=v.template_id AND body IS NOT NULL LIMIT 1) sample
+            FROM (
+                SELECT template_id, body_hash, count(*) sent,
+                       sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened,
+                       sum(case when replied_at is not null then 1 else 0 end) replied
+                FROM sent_messages
+                WHERE status='sent' AND body_hash IS NOT NULL AND body_hash != ''
+                  AND created_at >= datetime('now','-14 days')
+                GROUP BY template_id, body_hash HAVING count(*) >= 5
+            ) v ORDER BY v.template_id, v.sent DESC
+            """,
+        )
+        for row in per_variant:
+            total = int(row["sent"] or 0)
+            row["open_rate"] = round(100.0 * int(row["opened"] or 0) / total, 1) if total else 0.0
+            row["reply_rate"] = round(100.0 * int(row["replied"] or 0) / total, 1) if total else 0.0
+        per_identity = rows(
+            conn,
+            """
+            SELECT sa.sender_email, count(sm.id) sent,
+                   sum(case when sm.bounced_at is not null then 1 else 0 end) bounced,
+                   sum(case when sm.opened_at is not null and coalesce(sm.bot_open,0)=0 then 1 else 0 end) opened,
+                   sum(case when sm.replied_at is not null then 1 else 0 end) replied,
+                   max(sa.enabled) enabled, max(sa.daily_limit) daily_limit
+            FROM sender_accounts sa
+            LEFT JOIN sent_messages sm ON sm.sender_account_id=sa.id AND sm.status='sent' AND sm.created_at >= datetime('now','-7 days')
+            WHERE sa.provider='ses'
+            GROUP BY sa.id ORDER BY sent DESC
+            """,
+        )
+        for row in per_identity:
+            total = int(row["sent"] or 0)
+            br = 100.0 * int(row["bounced"] or 0) / total if total else 0.0
+            orate = 100.0 * int(row["opened"] or 0) / total if total else 0.0
+            row["bounce_rate"] = round(br, 1)
+            row["open_rate"] = round(orate, 1)
+            score = 100
+            if total >= 20:
+                score -= min(60, br * 20)
+                if orate < 2: score -= 20
+                elif orate < 5: score -= 10
+            row["health_score"] = max(0, round(score))
+            row["health"] = "good" if score >= 80 else ("watch" if score >= 55 else "risk")
         totals = conn.execute(
             """
             SELECT count(*) sent,
@@ -2502,7 +2549,7 @@ def ses_analytics():
             t = int(row["sent"] or 0)
             row["open_rate"] = round(100.0 * int(row["opened"] or 0) / t, 1) if t else 0.0
             row["reply_rate"] = round(100.0 * int(row["replied"] or 0) / t, 1) if t else 0.0
-        return {"per_template": per_template, "per_subject": per_subject, "per_domain_type": per_domain_type, "totals": dict(totals) if totals else {}, "per_day": per_day, "queue": queue_stat, "per_domain": per_domain, "funnel": funnel, "per_week": per_week, "per_state": per_state, "per_step": per_step, "per_hour": per_hour}
+        return {"per_template": per_template, "per_subject": per_subject, "per_domain_type": per_domain_type, "per_variant": per_variant, "per_identity": per_identity, "totals": dict(totals) if totals else {}, "per_day": per_day, "queue": queue_stat, "per_domain": per_domain, "funnel": funnel, "per_week": per_week, "per_state": per_state, "per_step": per_step, "per_hour": per_hour}
     finally:
         conn.close()
 

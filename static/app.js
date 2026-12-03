@@ -1121,6 +1121,28 @@ async function loadSesAnalytics() {
       h += '</tbody></table><div class="ana-note">Write multiple subject variants as spintax — e.g. <code>{Quick question|Question for you|Flatbed capacity?}</code> — and this table shows which one humans actually open. Needs 100+ sends per variant before differences mean anything.</div></div>';
     }
 
+    if ((data.per_variant || []).length) {
+      h += '<div class="ana-sec"><h4>A/B variant performance — which angle wins</h4><table class="ana-table"><thead><tr><th>Template</th><th>Variant (body opening)</th><th>Sent</th><th>Human opens</th><th>Reply rate</th></tr></thead><tbody>';
+      const vnames = {};
+      data.per_variant.forEach(v => {
+        const key = 'tpl' + v.template_id;
+        vnames[key] = (vnames[key] || 0) + 1;
+        const label = String.fromCharCode(64 + vnames[key]);
+        const reliable = (v.sent || 0) >= 100;
+        h += `<tr><td>template ${v.template_id}</td><td><strong>${label}</strong> — <span class="muted">${esc((v.sample || '').replace(/\n/g, ' ').slice(0, 60))}…</span></td><td>${v.sent}</td><td>${v.open_rate}%</td><td><strong>${v.reply_rate}%</strong>${reliable ? '' : ' <span class="ana-note">early</span>'}</td></tr>`;
+      });
+      h += '</tbody></table><div class="ana-note">Each letter is a distinct rendered version of the same template (angle + spintax combination). Reply rate is the truth metric — trust differences only at 100+ sends per variant.</div></div>';
+    }
+
+    if ((data.per_identity || []).length) {
+      h += '<div class="ana-sec"><h4>Sender identity health — per inbox</h4><table class="ana-table"><thead><tr><th>Sender</th><th>7d sent</th><th>Bounce</th><th>Human opens</th><th>Replies</th><th>Health</th></tr></thead><tbody>';
+      data.per_identity.forEach(s => {
+        const color = s.health === 'good' ? '#059669' : s.health === 'watch' ? '#d97706' : '#dc2626';
+        h += `<tr><td>${esc(s.sender_email)}</td><td>${s.sent || 0}</td><td>${s.bounce_rate}%</td><td>${s.open_rate}%</td><td>${s.replied || 0}</td><td><span style="color:${color};font-weight:800">${s.health_score} ${s.health}</span></td></tr>`;
+      });
+      h += '</tbody></table><div class="ana-note">Health drops on bounce spikes and dead open rates. Any identity stuck in "risk" gets paused manually in sender settings — rotation covers the gap automatically.</div></div>';
+    }
+
     if ((data.per_domain_type || []).length) {
       h += '<div class="ana-sec"><h4>By recipient mailbox type — deliverability x-ray</h4><table class="ana-table"><thead><tr><th>Mailbox type</th><th>Sent</th><th>Human open rate</th><th>Reply rate</th></tr></thead><tbody>';
       data.per_domain_type.forEach(s => {
