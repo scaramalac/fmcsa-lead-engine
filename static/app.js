@@ -1101,7 +1101,8 @@ async function loadSesAnalytics() {
       h += '<div class="ana-sec"><h4>Domain health — last 3 days, auto-pauses over 3% bounce</h4><table class="ana-table"><thead><tr><th>Domain</th><th>Sent</th><th>Bounce</th><th>Open</th><th>Identities</th><th>Status</th></tr></thead><tbody>';
       data.per_domain.forEach(d => {
         const bad = d.status !== 'active';
-        h += `<tr><td>${esc(d.domain)}</td><td>${d.sent}</td><td>${d.bounce_rate}%</td><td>${d.open_rate}%</td><td>${d.identities}</td><td class="${bad ? 'ana-bad' : 'ana-good'}">${bad ? 'PAUSED — needs attention' : 'ACTIVE'}</td></tr>`;
+        const bl = (d.blacklisted_on || []).length ? `<br><span class="ana-bad">BLACKLISTED: ${esc(d.blacklisted_on.join(', '))}</span>` : '';
+        h += `<tr><td>${esc(d.domain)}${bl}</td><td>${d.sent}</td><td>${d.bounce_rate}%</td><td>${d.open_rate}%</td><td>${d.identities}</td><td class="${bad ? 'ana-bad' : 'ana-good'}">${bad ? 'PAUSED — needs attention' : 'ACTIVE'}</td></tr>`;
       });
       h += '</tbody></table></div>';
     }

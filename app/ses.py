@@ -1275,6 +1275,81 @@ def poll_sqs_background() -> None:
 
 
 
+
+BLACKLISTS = ["dbl.spamhaus.org", "multi.surbl.org", "multi.uribl.com"]
+
+
+def dnsbl_check(domain: str, zone: str) -> bool:
+    try:
+        import subprocess
+        out = subprocess.run(["dig", "+short", "+time=3", "+tries=1", f"{domain}.{zone}"], capture_output=True, text=True, timeout=6).stdout.strip()
+        return bool(out) and "communications error" not in out.lower() and ";" not in out
+    except Exception:
+        return False
+
+
+def check_blacklists() -> dict[str, Any]:
+    conn = connect()
+    results: list[dict[str, Any]] = []
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS blacklist_checks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                domain TEXT NOT NULL,
+                list_name TEXT NOT NULL,
+                listed INTEGER NOT NULL DEFAULT 0,
+                checked_at TEXT NOT NULL,
+                UNIQUE(domain, list_name)
+            )
+            """
+        )
+        domains = [r[0] for r in conn.execute("SELECT DISTINCT lower(substr(sender_email, instr(sender_email,'@')+1)) FROM sender_accounts WHERE provider='ses'").fetchall()]
+        ts = now_iso()
+        for dom in domains:
+            listed_on = []
+            for zone in BLACKLISTS:
+                hit = dnsbl_check(dom, zone)
+                conn.execute(
+                    "INSERT INTO blacklist_checks(domain,list_name,listed,checked_at) VALUES(?,?,?,?) ON CONFLICT(domain,list_name) DO UPDATE SET listed=excluded.listed,checked_at=excluded.checked_at",
+                    (dom, zone, 1 if hit else 0, ts),
+                )
+                if hit:
+                    listed_on.append(zone)
+            results.append({"domain": dom, "listed_on": listed_on})
+        conn.commit()
+    finally:
+        conn.close()
+    return {"results": results, "any_listed": any(r["listed_on"] for r in results)}
+
+
+def maybe_check_blacklists() -> None:
+    now = datetime.utcnow()
+    if now.hour != 12:
+        return
+    conn = connect()
+    try:
+        settings = ses_settings(conn)
+        today = date.today().isoformat()
+        if (settings.get("last_blacklist_check") or "") == today:
+            return
+        result = check_blacklists()
+        conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('last_blacklist_check',?,datetime('now'))", (today,))
+        conn.commit()
+        if result["any_listed"]:
+            bad = [f"{r['domain']}: {', '.join(r['listed_on'])}" for r in result["results"] if r["listed_on"]]
+            send_notification(conn, settings, "WARNING: sending domain blacklisted", "One or more sending domains appear on a DNS blacklist:\n\n" + "\n".join(bad) + "\n\nPause that domain's identities and investigate. Portal: https://portal.truck-provider.com")
+    except Exception:
+        pass
+    finally:
+        conn.close()
+
+
+@router.post("/api/ses/check-blacklists")
+def check_blacklists_endpoint():
+    return check_blacklists()
+
+
 def maybe_send_digest() -> None:
     now = datetime.utcnow()
     if now.hour != 13:
@@ -1379,6 +1454,10 @@ async def staggered_sender_loop() -> None:
                 pass
             try:
                 await asyncio.to_thread(maybe_send_digest)
+            except Exception:
+                pass
+            try:
+                await asyncio.to_thread(maybe_check_blacklists)
             except Exception:
                 pass
         await asyncio.sleep(15)
@@ -1932,6 +2011,11 @@ def ses_analytics():
             row["bounce_rate"] = round(100.0 * int(row["bounced"] or 0) / total, 1) if total else 0.0
             row["open_rate"] = round(100.0 * int(row["opened"] or 0) / total, 1) if total else 0.0
             row["status"] = "active" if row["any_enabled"] else "paused"
+            try:
+                bl_rows = conn.execute("SELECT list_name FROM blacklist_checks WHERE domain=? AND listed=1", (row["domain"],)).fetchall()
+                row["blacklisted_on"] = [r["list_name"] for r in bl_rows]
+            except Exception:
+                row["blacklisted_on"] = []
         step1_sent = conn.execute("SELECT count(*) FROM sent_messages WHERE status='sent' AND coalesce(step_order,1)<=1").fetchone()[0]
         cls = {(r["classification"] or "unclassified"): r["n"] for r in conn.execute("SELECT classification, count(*) n FROM replies GROUP BY classification")}
         dnc = conn.execute("SELECT count(*) FROM outreach_leads WHERE status='do_not_contact'").fetchone()[0]
