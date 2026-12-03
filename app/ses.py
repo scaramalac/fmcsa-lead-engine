@@ -18,7 +18,7 @@ import secrets
 import smtplib
 import sqlite3
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from email import message_from_bytes
 from email.message import EmailMessage
 from email.utils import formataddr, parseaddr
@@ -201,7 +201,7 @@ def rewrite_links_for_click_tracking(html_body: str, click_base: str, skip_url: 
     return re.sub(r'(<a\s[^>]*?)href="([^"]+)"', rewrite, html_body)
 
 
-def send_email(client, settings: dict[str, str], recipient: str, subject: str, body: str, tracking_pixel_url: str = "", unsubscribe_url: str = "", account: dict[str, Any] | None = None, click_base: str = "") -> str:
+def send_email(client, settings: dict[str, str], recipient: str, subject: str, body: str, tracking_pixel_url: str = "", unsubscribe_url: str = "", account: dict[str, Any] | None = None, click_base: str = "", first_send: bool = False) -> str:
     require_sender(settings)
     sender_name = settings.get("sender_name") or "Stan"
     sender_email = settings["sender_email"]
@@ -214,6 +214,10 @@ def send_email(client, settings: dict[str, str], recipient: str, subject: str, b
         username = (account["smtp_username"] or account["sender_email"]).strip()
         password = (account["app_password"] or "").replace(" ", "")
         reply_to = account["reply_to"] or reply_to
+    if first_send:
+        addr = (settings.get("postal_address") or "").strip()
+        if addr and "[Add your postal address]" not in addr and addr not in body:
+            body = body.rstrip() + "\n\n" + addr
     if unsubscribe_url:
         if "{{unsubscribe_url}}" in body:
             body = body.replace("{{unsubscribe_url}}", unsubscribe_url)
@@ -480,7 +484,7 @@ def send_now(payload: dict[str, Any], request: Request):
                 account_dict = dict(account) if account else None
                 tracking_token = secrets.token_urlsafe(18)
                 base = request_base_url(request)
-                message_id = send_email(client, settings, email, subject, body, tracking_pixel_url(request, tracking_token), unsubscribe_url(base, tracking_token), account_dict)
+                message_id = send_email(client, settings, email, subject, body, tracking_pixel_url(request, tracking_token), unsubscribe_url(base, tracking_token), account_dict, first_send=True)
                 ts = now_iso()
                 existing = conn.execute("SELECT dot_number FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
                 if existing:
@@ -612,7 +616,7 @@ def run_due_sending(payload: dict[str, Any], request: Request):
                 account_dict = dict(account) if account else None
                 tracking_token = secrets.token_urlsafe(18)
                 base = request_base_url(request)
-                message_id = send_email(client, settings, email, subject, body, tracking_pixel_url(request, tracking_token), unsubscribe_url(base, tracking_token), account_dict)
+                message_id = send_email(client, settings, email, subject, body, tracking_pixel_url(request, tracking_token), unsubscribe_url(base, tracking_token), account_dict, first_send=int(step["step_order"] or 1) <= 1)
                 ts = now_iso()
                 following = next_step(conn, int(lead["sequence_id"]), int(step["step_order"]))
                 if following:
@@ -728,6 +732,7 @@ def enroll_in_sequence(conn: sqlite3.Connection, dot: str, sequence_id: int, kee
         )
 
 
+OPTOUT_REPLY_RE = re.compile(r"\b(unsubscribe|remove me|stop emailing|do not contact|don't contact|opt.?out)\b", re.IGNORECASE)
 NEGATIVE_REPLY_RE = re.compile(r"\b(unsubscribe|remove me|not interested|stop emailing|do not contact|don't contact|no thanks|opt.?out|wrong person)\b", re.IGNORECASE)
 
 
@@ -746,6 +751,60 @@ def send_window_open(settings: dict[str, str]) -> bool:
         return True
     current = now.hour * 60 + now.minute
     return sh * 60 + sm <= current <= eh * 60 + em
+
+
+STATE_TZ = {
+    "CT": "America/New_York", "ME": "America/New_York", "VT": "America/New_York", "NH": "America/New_York",
+    "MA": "America/New_York", "RI": "America/New_York", "NY": "America/New_York", "NJ": "America/New_York",
+    "PA": "America/New_York", "DE": "America/New_York", "MD": "America/New_York", "DC": "America/New_York",
+    "WV": "America/New_York", "VA": "America/New_York", "NC": "America/New_York", "SC": "America/New_York",
+    "GA": "America/New_York", "FL": "America/New_York", "OH": "America/New_York", "MI": "America/New_York",
+    "IN": "America/New_York", "KY": "America/New_York",
+    "WI": "America/Chicago", "IL": "America/Chicago", "MN": "America/Chicago", "IA": "America/Chicago",
+    "MO": "America/Chicago", "AR": "America/Chicago", "LA": "America/Chicago", "MS": "America/Chicago",
+    "AL": "America/Chicago", "OK": "America/Chicago", "KS": "America/Chicago", "NE": "America/Chicago",
+    "SD": "America/Chicago", "ND": "America/Chicago", "TX": "America/Chicago", "TN": "America/Chicago",
+    "MT": "America/Denver", "WY": "America/Denver", "UT": "America/Denver", "CO": "America/Denver",
+    "NM": "America/Denver", "ID": "America/Denver", "AZ": "America/Phoenix",
+    "WA": "America/Los_Angeles", "OR": "America/Los_Angeles", "CA": "America/Los_Angeles", "NV": "America/Los_Angeles",
+    "AK": "America/Anchorage", "HI": "Pacific/Honolulu",
+}
+
+
+def recipient_tz(state: str):
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(STATE_TZ.get((state or "").strip().upper(), "America/Chicago"))
+    except Exception:
+        return None
+
+
+def recipient_window(settings: dict[str, str], state: str):
+    start = (settings.get("send_window_start") or "").strip()
+    end = (settings.get("send_window_end") or "").strip()
+    if not start or not end:
+        return True, None
+    tz = recipient_tz(state)
+    if tz is None:
+        return send_window_open(settings), None
+    try:
+        sh, sm = (int(x) for x in start.split(":"))
+        eh, em = (int(x) for x in end.split(":"))
+    except Exception:
+        return True, None
+    weekdays_only = (settings.get("send_weekdays_only") or "0") == "1"
+    now_local = datetime.now(tz)
+    for day_offset in range(0, 9):
+        day = now_local.date() + timedelta(days=day_offset)
+        if weekdays_only and day.weekday() >= 5:
+            continue
+        open_dt = datetime(day.year, day.month, day.day, sh, sm, tzinfo=tz)
+        close_dt = datetime(day.year, day.month, day.day, eh, em, tzinfo=tz)
+        if open_dt <= now_local <= close_dt and day_offset == 0:
+            return True, None
+        if open_dt > now_local:
+            return False, open_dt
+    return False, None
 
 
 def extract_emails(text: str) -> list[str]:
@@ -867,6 +926,9 @@ def imap_poll_once() -> dict[str, Any]:
                                     conn.execute("UPDATE outreach_leads SET status='not_interested',updated_at=? WHERE dot_number=?", (ts_neg, reply_dot))
                                     conn.execute("UPDATE send_queue SET status='cancelled',error='negative reply auto-detected',updated_at=? WHERE dot_number=? AND status='pending'", (ts_neg, ts_neg, reply_dot))
                                     record_event(conn, reply_dot, "negative_reply_auto", "email", None, None, f"Negative keywords in reply from {sender}")
+                                    if OPTOUT_REPLY_RE.search(payload_text or "") or OPTOUT_REPLY_RE.search(subject or ""):
+                                        if "@" in sender:
+                                            suppress_domain(conn, sender.split("@")[-1], "reply opt-out")
                         conn.commit()
                     except Exception as exc:
                         result["errors"].append(f"message: {str(exc)[:120]}")
@@ -893,8 +955,6 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
         daily_limit = max(1, min(int(settings.get("daily_limit") or 20), 2000))
         if (settings.get("sending_paused") or "0") == "1":
             return {"processed": 0, "items": [], "deferred": "sending paused in settings"}
-        if not send_window_open(settings):
-            return {"processed": 0, "items": [], "deferred": "outside send window"}
         today_stat = conn.execute(
             "SELECT count(*) total, sum(case when bounced_at is not null then 1 else 0 end) bnc FROM sent_messages WHERE status='sent' AND substr(created_at,1,10)=?",
             (date.today().isoformat(),),
@@ -931,6 +991,18 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                 processed.append(item)
                 continue
             try:
+                lead_row = conn.execute("SELECT phy_state FROM fmcsa.leads WHERE dot_number=?", (claim["dot_number"],)).fetchone()
+                state = (lead_row["phy_state"] if lead_row else "") or ""
+                open_now, next_open = recipient_window(settings, state)
+                if not open_now and next_open is not None:
+                    conn.execute(
+                        "UPDATE send_queue SET status='pending',scheduled_at=?,error='',updated_at=? WHERE id=?",
+                        (iso_z(next_open.astimezone(timezone.utc).replace(tzinfo=None)), now_iso(), claim["id"]),
+                    )
+                    conn.commit()
+                    item.update({"status": "deferred", "reason": "recipient-local window", "scheduled_at": iso_z(next_open.astimezone(timezone.utc).replace(tzinfo=None))})
+                    processed.append(item)
+                    continue
                 require_sender(settings)
                 client = mail_client(settings)
                 account = pick_sender_account(conn, settings)
@@ -962,7 +1034,7 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                 if (settings.get("spintax_enabled") or "0") == "1":
                     final_subject = spintax(final_subject)
                     final_body = spintax(final_body)
-                message_id = send_email(client, settings, claim["recipient"], final_subject, final_body, pixel_url, unsub_url, account_dict, click_base)
+                message_id = send_email(client, settings, claim["recipient"], final_subject, final_body, pixel_url, unsub_url, account_dict, click_base, first_send=int(claim["step_order"] or 0) <= 1)
                 ts = now_iso()
                 dot = claim["dot_number"]
                 existing = conn.execute("SELECT dot_number FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
@@ -1179,6 +1251,8 @@ def perform_unsubscribe(token: str) -> str:
         ts = now_iso()
         suppress_email(conn, email, "unsubscribed")
         conn.execute("UPDATE send_queue SET status='cancelled',error='unsubscribed',updated_at=? WHERE lower(recipient)=lower(?) AND status='pending'", (ts, email))
+        if "@" in email:
+            suppress_domain(conn, email.split("@")[-1], "unsubscribed")
         conn.commit()
         return email
     finally:
@@ -1255,6 +1329,42 @@ def delete_sender_account(account_id: int):
         conn.close()
 
 
+def enforce_domain_health(conn: sqlite3.Connection) -> list[str]:
+    paused = []
+    try:
+        accounts = rows(conn, "SELECT id,sender_email,enabled FROM sender_accounts WHERE provider='ses'")
+    except Exception:
+        return paused
+    domains: dict[str, list[int]] = {}
+    for acct in accounts:
+        dom = (acct["sender_email"].split("@")[-1] or "").lower()
+        if dom:
+            domains.setdefault(dom, []).append(int(acct["id"]))
+    for dom, ids in domains.items():
+        placeholders = ",".join("?" for _ in ids)
+        stat = conn.execute(
+            f"""SELECT count(*) total, sum(case when bounced_at is not null then 1 else 0 end) bnc
+                FROM sent_messages WHERE status='sent' AND sender_account_id IN ({placeholders})
+                AND created_at >= datetime('now','-3 days')""",
+            ids,
+        ).fetchone()
+        total = int(stat["total"] or 0) if stat else 0
+        bnc = int(stat["bnc"] or 0) if stat else 0
+        if total >= 20 and bnc / total > 0.03:
+            cur = conn.execute(
+                f"UPDATE sender_accounts SET enabled=0 WHERE provider='ses' AND enabled=1 AND lower(sender_email) LIKE ?",
+                ("%@" + dom,),
+            )
+            if cur.rowcount:
+                conn.execute(
+                    "INSERT INTO ses_events(event_type,payload,created_at) VALUES(?,?,?)",
+                    ("domain_auto_pause", json.dumps({"domain": dom, "sends": total, "bounces": bnc, "rate": round(bnc / total, 4)}), now_iso()),
+                )
+                conn.commit()
+                paused.append(dom)
+    return paused
+
+
 def process_ses_payload(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, Any]:
     event_type = payload.get("Type") or payload.get("notificationType") or payload.get("eventType") or "unknown"
     conn.execute("INSERT INTO ses_events(event_type,payload,created_at) VALUES(?,?,?)", (event_type, json.dumps(payload)[:20000], now_iso()))
@@ -1284,12 +1394,14 @@ def process_ses_payload(conn: sqlite3.Connection, payload: dict[str, Any]) -> di
                 ts_evt = now_iso()
                 conn.execute("UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE lower(recipient)=lower(?) AND status='pending'", (f"SES {notification_type}", ts_evt, email))
                 conn.execute("UPDATE sent_messages SET bounced_at=? WHERE lower(recipient)=lower(?) AND status='sent' AND bounced_at IS NULL", (ts_evt, email))
+    paused_domains = enforce_domain_health(conn) if permanent else []
     return {
         "event_type": event_type,
         "notification_type": notification_type,
         "recipients": recipients,
         "permanent": permanent,
         "suppressed": suppressed,
+        "paused_domains": paused_domains,
     }
 
 
@@ -1351,6 +1463,41 @@ def suppress_email(conn: sqlite3.Connection, email: str, reason: str) -> int:
             )
         record_event(conn, dot, "ses_suppression", "email", None, None, f"{email}: {reason}")
         changed += 1
+    return changed
+
+
+FREE_MAILERS = {
+    "gmail.com", "yahoo.com", "outlook.com", "hotmail.com", "aol.com", "icloud.com", "msn.com",
+    "live.com", "comcast.net", "att.net", "verizon.net", "me.com", "mac.com", "protonmail.com",
+    "proton.me", "ymail.com", "googlemail.com", "mail.com", "zoho.com", "sbcglobal.net",
+}
+
+
+def suppress_domain(conn: sqlite3.Connection, domain: str, reason: str) -> int:
+    domain = (domain or "").strip().lower()
+    if not domain or domain in FREE_MAILERS:
+        return 0
+    matches = rows(conn, "SELECT dot_number,email_address FROM fmcsa.leads WHERE lower(email_address) LIKE ?", ("%@" + domain,))
+    ts = now_iso()
+    changed = 0
+    for match in matches:
+        dot = match["dot_number"]
+        existing = conn.execute("SELECT dot_number,status FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
+        if existing and existing["status"] == "do_not_contact":
+            continue
+        if existing:
+            conn.execute("UPDATE outreach_leads SET status='do_not_contact',notes=?,updated_at=? WHERE dot_number=?", (reason, ts, dot))
+        else:
+            conn.execute(
+                "INSERT INTO outreach_leads(dot_number,status,assigned_campaign,notes,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                (dot, "do_not_contact", "suppression", reason, ts, ts),
+            )
+        record_event(conn, dot, "ses_suppression", "email", None, None, f"domain opt-out {domain}: {reason}")
+        changed += 1
+    conn.execute(
+        "UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE lower(recipient) LIKE ? AND status='pending'",
+        ("domain opt-out", ts, "%@" + domain),
+    )
     return changed
 
 
@@ -1585,7 +1732,27 @@ def ses_analytics():
             """,
         )
         queue_stat = dict(conn.execute("SELECT sum(case when status='pending' then 1 else 0 end) pending, sum(case when status='sent' then 1 else 0 end) sent, sum(case when status='failed' then 1 else 0 end) failed, sum(case when status='cancelled' then 1 else 0 end) cancelled FROM send_queue").fetchone())
-        return {"per_template": per_template, "totals": dict(totals) if totals else {}, "per_day": per_day, "queue": queue_stat}
+        per_domain = rows(
+            conn,
+            """
+            SELECT lower(substr(sa.sender_email, instr(sa.sender_email,'@')+1)) domain,
+                   count(DISTINCT sa.id) identities,
+                   max(sa.enabled) any_enabled,
+                   count(sm.id) sent,
+                   sum(case when sm.bounced_at is not null then 1 else 0 end) bounced,
+                   sum(case when sm.opened_at is not null then 1 else 0 end) opened
+            FROM sender_accounts sa
+            LEFT JOIN sent_messages sm ON sm.sender_account_id=sa.id AND sm.status='sent' AND sm.created_at >= datetime('now','-3 days')
+            WHERE sa.provider='ses'
+            GROUP BY domain ORDER BY sent DESC
+            """,
+        )
+        for row in per_domain:
+            total = int(row["sent"] or 0)
+            row["bounce_rate"] = round(100.0 * int(row["bounced"] or 0) / total, 1) if total else 0.0
+            row["open_rate"] = round(100.0 * int(row["opened"] or 0) / total, 1) if total else 0.0
+            row["status"] = "active" if row["any_enabled"] else "paused"
+        return {"per_template": per_template, "totals": dict(totals) if totals else {}, "per_day": per_day, "queue": queue_stat, "per_domain": per_domain}
     finally:
         conn.close()
 

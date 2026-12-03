@@ -978,6 +978,13 @@ async function loadSesAnalytics() {
     (data.per_template || []).forEach(r => {
       lines.push(`${r.template_name}: ${r.sent} sent · ${r.opened} opened (${r.open_rate}%) · ${r.total_opens || 0} total opens · reply ${r.reply_rate}% · bounce ${r.bounce_rate}%`);
     });
+    if ((data.per_domain || []).length) {
+      lines.push('');
+      lines.push('Domain health — last 3 days (auto-pauses at >3% bounce):');
+      data.per_domain.forEach(d => {
+        lines.push(`${d.domain}: ${d.sent} sent · bounce ${d.bounce_rate}% · open ${d.open_rate}% · ${d.identities} identities · ${d.status === 'active' ? 'ACTIVE' : 'PAUSED — needs attention'}`);
+      });
+    }
     if ((data.per_day || []).length) {
       lines.push('');
       lines.push('Last 14 days:');
