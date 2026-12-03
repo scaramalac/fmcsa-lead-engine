@@ -1335,6 +1335,7 @@ async function loadSesReplies() {
           <button class="button secondary reply-classify${['negative','negative-auto'].includes(r.classification) ? ' cls-active-negative' : ''}" data-id="${r.id}" data-cls="negative">Negative${['negative','negative-auto'].includes(r.classification) ? ' ✓' : ''}</button>
           <button class="button secondary reply-classify${r.classification === 'not_interested' ? ' cls-active-notinterested' : ''}" data-id="${r.id}" data-cls="not_interested">Not interested${r.classification === 'not_interested' ? ' ✓' : ''}</button>
           <button class="button secondary reply-compose" data-id="${r.id}">Reply ✎</button>
+          <button class="button secondary reply-ai-draft" data-id="${r.id}">AI draft</button>
         </div>
         <div class="reply-compose-box hidden" data-id="${r.id}">
           <textarea rows="4" placeholder="Write your reply — it threads into the same email conversation, sent from the same address they know…"></textarea>
@@ -1353,6 +1354,27 @@ async function loadSesReplies() {
     els.sesReplies.querySelectorAll('.reply-compose').forEach(btn => btn.addEventListener('click', () => {
       const box = els.sesReplies.querySelector(`.reply-compose-box[data-id="${btn.dataset.id}"]`);
       if (box) box.classList.toggle('hidden');
+    }));
+    els.sesReplies.querySelectorAll('.reply-ai-draft').forEach(btn => btn.addEventListener('click', async () => {
+      const row = lastReplyRows.find(x => String(x.id) === String(btn.dataset.id));
+      const box = els.sesReplies.querySelector(`.reply-compose-box[data-id="${btn.dataset.id}"]`);
+      const ta = box?.querySelector('textarea');
+      if (!box || !ta) return;
+      if (row && row.drafted_reply) {
+        ta.value = row.drafted_reply;
+        box.classList.remove('hidden');
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = 'Drafting…';
+      try {
+        const result = await postJson(`/api/ses/replies/${btn.dataset.id}/draft`, {});
+        if (row) row.drafted_reply = result.draft;
+        ta.value = result.draft;
+        box.classList.remove('hidden');
+        showToast('AI draft ready — review and edit before sending');
+      } catch (e) { showToast(e.message); }
+      finally { btn.disabled = false; btn.textContent = 'AI draft'; }
     }));
     els.sesReplies.querySelectorAll('.reply-send').forEach(btn => btn.addEventListener('click', async () => {
       const box = els.sesReplies.querySelector(`.reply-compose-box[data-id="${btn.dataset.id}"]`);

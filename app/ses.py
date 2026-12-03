@@ -2802,6 +2802,89 @@ def list_sent_messages(limit: int = 50):
         conn.close()
 
 
+DRAFT_PROMPT = """You are writing a reply for Truck Provider, a flatbed/step-deck dispatch company, to a carrier who replied to a cold outreach email.
+
+Facts you must use accurately (never invent other numbers):
+- Carrier keeps 88% of gross; Truck Provider's cut is 12%
+- Run under Truck Provider's MC/DOT, active 15 years; flatbed and step-deck only
+- Trucks target $12,000-$15,000 weekly gross
+- Weekly deductions: trailer rental $275 (maintenance included), insurance (auto+cargo) $375, ELD $50, occupational accident $50, IFTA $25-50, IRP registration $65 (one-time $150 setup). No escrow required.
+- Physical damage additional, charged monthly by declared value (~$100/month trailer, ~$200/month tractor)
+- Pre-negotiated fuel discounts at a very good rate
+- Fleet and safety managers included; discounted tractor/trailer repair shop in Gardner IL plus over-the-road mechanic support
+- Contact: Stan, (708) 607-2742, https://truck-provider.com
+
+Their reply:
+---
+{their_reply}
+---
+
+Context: the original outreach offered dispatch services to their company {company_name} in {state}. {extra_context}
+
+Write a short, warm, plain-text reply (3-6 sentences max) in Stan's voice. If they asked a question, answer it using the facts above. If they showed interest, give the deduction breakdown briefly and push toward a phone call. If they said they're not interested or asked to be removed, write exactly: "Thanks for letting me know — I've removed you from the list. Safe miles." Never use emojis, bullet-point overload, or sales hype. Sign off as Stan with the phone number. Output ONLY the reply body, no subject line, no commentary."""
+
+
+def llm_draft_reply(conn, their_reply: str, company_name: str = "", state: str = "", extra_context: str = "") -> str:
+    """Draft a reply with the local Ollama model. Returns '' on failure."""
+    body_text = re.sub(r"\s+", " ", (their_reply or "")[:2000]).strip()
+    if len(body_text) < 3:
+        return ""
+    prompt = DRAFT_PROMPT.format(
+        their_reply=body_text,
+        company_name=company_name or "the carrier",
+        state=state or "their state",
+        extra_context=extra_context or "",
+    )
+    try:
+        import urllib.request as ulr
+        payload = json.dumps({
+            "model": get_setting(conn, "llm_ollama_model") or "qwen2.5:1.5b",
+            "prompt": prompt,
+            "stream": False,
+            "options": {"temperature": 0.3, "num_predict": 300},
+        }).encode()
+        req = ulr.Request("http://localhost:11434/api/generate", data=payload, headers={"Content-Type": "application/json"})
+        with ulr.urlopen(req, timeout=90) as resp:
+            data = json.loads(resp.read().decode())
+        out = (data.get("response") or "").strip()
+        if len(out) > 40:
+            return out[:4000]
+    except Exception:
+        pass
+    return ""
+
+
+@router.post("/api/ses/replies/{reply_id}/draft")
+def draft_reply_ai(reply_id: int):
+    conn = connect()
+    try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        rep = conn.execute("SELECT * FROM replies WHERE id=?", (int(reply_id),)).fetchone()
+        if not rep:
+            raise HTTPException(status_code=404, detail="reply not found")
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(replies)").fetchall()]
+        if "drafted_reply" not in cols:
+            conn.execute("ALTER TABLE replies ADD COLUMN drafted_reply TEXT")
+            conn.commit()
+        lead = conn.execute("SELECT legal_name company_name, phy_state state FROM fmcsa.leads WHERE dot_number=?", (rep["dot_number"],)).fetchone()
+        opens = conn.execute("SELECT count(*) FROM sent_messages WHERE dot_number=? AND opened_at IS NOT NULL", (rep["dot_number"],)).fetchone()[0]
+        extra = f"They opened our emails {opens} time(s)." if opens else ""
+        draft = llm_draft_reply(
+            conn,
+            rep["body"] or rep["snippet"] or "",
+            (lead["company_name"] if lead else "") or "",
+            (lead["state"] if lead else "") or "",
+            extra,
+        )
+        if not draft:
+            raise HTTPException(status_code=503, detail="AI drafting unavailable (local model not responding)")
+        conn.execute("UPDATE replies SET drafted_reply=? WHERE id=?", (draft, int(reply_id)))
+        conn.commit()
+        return {"ok": True, "draft": draft}
+    finally:
+        conn.close()
+
+
 @router.post("/api/ses/reply")
 def reply_to_carrier(payload: dict[str, Any], request: Request):
     reply_id = int(payload.get("reply_id") or 0)
