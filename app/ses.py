@@ -2529,6 +2529,36 @@ def reply_to_carrier(payload: dict[str, Any], request: Request):
         conn.close()
 
 
+
+
+@router.get("/api/ses/warm-leads.csv")
+def warm_leads_csv():
+    import csv as _csv
+    import io as _io
+    conn = connect()
+    try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        data = rows(
+            conn,
+            """
+            SELECT l.legal_name company, l.company_officer officer, l.phone, l.cell_phone cell, l.email_address email,
+                   l.phy_state state, sm.dot_number, sum(coalesce(sm.open_count,0)) total_opens, max(sm.last_opened_at) last_open
+            FROM sent_messages sm JOIN fmcsa.leads l ON l.dot_number=sm.dot_number
+            WHERE sm.status='sent' AND sm.opened_at IS NOT NULL AND coalesce(sm.bot_open,0)=0 AND sm.replied_at IS NULL AND sm.bounced_at IS NULL
+              AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=sm.dot_number AND ol.status IN ('do_not_contact','not_interested','positive','signed','closed'))
+            GROUP BY sm.dot_number ORDER BY total_opens DESC LIMIT 500
+            """,
+        )
+    finally:
+        conn.close()
+    out = _io.StringIO()
+    w = _csv.DictWriter(out, fieldnames=["company", "officer", "phone", "cell", "email", "state", "dot_number", "total_opens", "last_open"])
+    w.writeheader()
+    for r in data:
+        w.writerow(r)
+    return Response(content=out.getvalue(), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=warm-leads-call-list.csv"})
+
+
 @router.get("/api/ses/warm-leads")
 def warm_leads(limit: int = 100):
     if not FMCSA_DB_PATH.exists():
