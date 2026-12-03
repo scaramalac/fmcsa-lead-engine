@@ -1783,7 +1783,16 @@ def perform_unsubscribe(token: str) -> str:
         conn.close()
 
 
-UNSUB_PAGE = """<!doctype html><html><head><title>Unsubscribed</title><style>body{font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:80vh;background:#f6f7f9;}div{background:#fff;padding:32px 40px;border-radius:8px;box-shadow:0 1px 4px rgba(0,0,0,.1);max-width:420px;}</style></head><body><div><h2>You've been unsubscribed</h2><p>{message}</p></div></body></html>"""
+UNSUB_PAGE = """<!doctype html><html><head><title>Unsubscribed — Truck Provider</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+body{font-family:Inter,-apple-system,'Segoe UI',sans-serif;display:flex;align-items:center;justify-content:center;min-height:90vh;margin:0;background:linear-gradient(135deg,#0f1c2e,#1e293b);}
+.card{background:#fff;padding:40px 44px;border-radius:16px;box-shadow:0 24px 60px rgba(0,0,0,.3);max-width:440px;text-align:center;}
+.logo{font-weight:900;font-size:20px;letter-spacing:-.02em;color:#0f1c2e;margin-bottom:6px;}
+.logo span{color:#4f46e5;}
+h2{margin:18px 0 8px;color:#0f1c2e;font-size:22px;letter-spacing:-.02em;}
+p{color:#64748b;font-size:14px;line-height:1.6;margin:0;}
+.check{width:52px;height:52px;border-radius:50%;background:#ecfdf5;display:flex;align-items:center;justify-content:center;margin:0 auto;font-size:26px;color:#059669;}
+.foot{margin-top:22px;font-size:11.5px;color:#94a3b8;}
+</style></head><body><div class="card"><div class="logo">Truck<span>Provider</span></div><div class="check">&#10003;</div><h2>You've been unsubscribed</h2><p>{message}</p><div class="foot">You won't receive further emails from us. If this was a mistake, just reply to any previous email.</div></div></body></html>"""
 
 
 @router.get("/api/unsub/{token}", response_class=HTMLResponse)

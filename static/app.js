@@ -1381,7 +1381,7 @@ function switchView(viewId) {
     loadInboundLeads().catch(e => showToast(e.message));
   }
   if (viewId === 'outreachView') {
-    ensureCrmMeta().then(loadOutreachQueue).catch(e => showToast(e.message));
+    ensureCrmMeta().then(() => { loadOutreachQueue(); renderHotPipeline(); }).catch(e => showToast(e.message));
     loadDueTasksStrip().catch(() => {});
     loadWarmLeads().catch(() => {});
     loadTodayPreview().catch(() => {});
@@ -1485,6 +1485,28 @@ function applySavedFilter() {
   if (!saved[i]) return;
   restoreFilters(saved[i].filters);
   loadLeads().catch(e => showToast(e.message));
+}
+
+
+function renderHotPipeline() {
+  const box = $('hotPipeline');
+  if (!box || !crmMeta || !crmMeta.counts) return;
+  const stages = [
+    ['positive', 'Positive', 'hot'],
+    ['interested', 'Interested', 'hot'],
+    ['negotiating', 'Negotiating', 'hot'],
+    ['replied', 'Replied — needs review', 'warm'],
+    ['signed', 'Signed', 'good'],
+    ['active', 'Active carriers', 'good'],
+  ];
+  const chips = stages.filter(([k]) => (crmMeta.counts[k] || 0) > 0).map(([k, label, cls]) =>
+    `<span class="hot-chip hot-${cls}" data-stage="${k}">${label} <strong>${crmMeta.counts[k]}</strong></span>`
+  );
+  if (!chips.length) { box.innerHTML = ''; return; }
+  box.innerHTML = '<span class="hot-label">Pipeline:</span>' + chips.join('');
+  box.querySelectorAll('.hot-chip').forEach(chip => chip.addEventListener('click', () => {
+    if (els.queueStatus) { els.queueStatus.value = chip.dataset.stage === 'replied' ? 'all' : chip.dataset.stage; loadOutreachQueue().catch(() => {}); }
+  }));
 }
 
 function wireCrmEvents() {
