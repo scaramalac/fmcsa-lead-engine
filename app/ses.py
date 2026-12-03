@@ -60,6 +60,9 @@ SETTING_KEYS = {
     "imap_enabled",
     "sending_paused",
     "spintax_enabled",
+    "auto_queue_enabled",
+    "auto_queue_daily",
+    "notify_email",
 }
 
 DEFAULT_SETTINGS = {
@@ -1428,6 +1431,89 @@ def check_blacklists_endpoint():
     return check_blacklists()
 
 
+
+def auto_queue_leads() -> int:
+    conn = connect()
+    added = 0
+    try:
+        if not FMCSA_DB_PATH.exists():
+            return 0
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        settings = ses_settings(conn)
+        if (settings.get("auto_queue_enabled") or "0") != "1":
+            return 0
+        target = max(1, min(int(settings.get("auto_queue_daily") or 50), 500))
+        today = date.today().isoformat()
+        already = int(conn.execute("SELECT count(*) FROM outreach_events WHERE event_type='auto_queued' AND substr(created_at,1,10)=?", (today,)).fetchone()[0] or 0)
+        remaining = target - already
+        if remaining <= 0:
+            return 0
+        seq = conn.execute("SELECT id FROM sequences WHERE active=1 ORDER BY id LIMIT 1").fetchone()
+        if not seq:
+            return 0
+        seq_id = seq["id"]
+        cutoff = (date.today() - timedelta(days=270)).isoformat()
+        leads = rows(
+            conn,
+            """
+            SELECT l.dot_number FROM fmcsa.leads l
+            WHERE l.has_email=1 AND l.power_units BETWEEN 1 AND 5
+              AND l.qualifying_date >= ?
+              AND l.fit_category IN ('high_confidence','qualified')
+              AND coalesce(l.authority_status,'') = 'Active'
+              AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
+              AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)
+            ORDER BY l.qualifying_date DESC LIMIT ?
+            """,
+            (cutoff, remaining * 3),
+        )
+        ts = now_iso()
+        for lead in leads:
+            if added >= remaining:
+                break
+            dot = lead["dot_number"]
+            em = conn.execute("SELECT email_address FROM fmcsa.leads WHERE dot_number=?", (dot,)).fetchone()
+            if em and is_blocked(conn, em["email_address"] or ""):
+                continue
+            conn.execute(
+                "INSERT INTO outreach_leads(dot_number,status,assigned_campaign,sequence_id,current_step,notes,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                (dot, "queued", "auto", seq_id, 0, "auto-queued", ts, ts),
+            )
+            conn.execute(
+                "INSERT INTO outreach_events(dot_number,event_type,channel,sequence_id,notes,created_at) VALUES(?,?,?,?,?,?)",
+                (dot, "auto_queued", "email", seq_id, "auto-pipeline replenishment", ts),
+            )
+            added += 1
+        conn.commit()
+    except Exception:
+        pass
+    finally:
+        conn.close()
+    return added
+
+
+def maybe_auto_queue() -> None:
+    now = datetime.utcnow()
+    if now.hour != 12 or now.minute < 30:
+        return
+    conn = connect()
+    try:
+        settings = ses_settings(conn)
+        today = date.today().isoformat()
+        if (settings.get("last_auto_queue_date") or "") == today:
+            return
+        conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('last_auto_queue_date',?,datetime('now'))", (today,))
+        conn.commit()
+    finally:
+        conn.close()
+    auto_queue_leads()
+
+
+@router.post("/api/ses/auto-queue")
+def auto_queue_endpoint():
+    return {"added": auto_queue_leads()}
+
+
 def maybe_send_digest() -> None:
     now = datetime.utcnow()
     if now.hour != 13:
@@ -1536,6 +1622,10 @@ async def staggered_sender_loop() -> None:
                 pass
             try:
                 await asyncio.to_thread(maybe_check_blacklists)
+            except Exception:
+                pass
+            try:
+                await asyncio.to_thread(maybe_auto_queue)
             except Exception:
                 pass
         await asyncio.sleep(15)
