@@ -696,6 +696,28 @@ function outreachRowHtml(row) {
   </tr>`;
 }
 
+
+function updateQueueBulkBar() {
+  const checked = [...document.querySelectorAll('#outreachBody .bulk-check:checked')];
+  const bar = $('queueBulkBar');
+  if (!bar) return;
+  if (!checked.length) { bar.classList.add('hidden'); return; }
+  bar.classList.remove('hidden');
+  const cnt = $('queueBulkCount');
+  if (cnt) cnt.textContent = checked.length + ' selected';
+}
+async function bulkApply(action) {
+  const dots = [...document.querySelectorAll('#outreachBody .bulk-check:checked')].map(c => c.dataset.dot);
+  if (!dots.length) return;
+  const labels = {contacted: 'contacted', not_interested: 'not interested', do_not_contact: 'do not contact', nurture: 'nurture'};
+  if (!confirm(`Mark ${dots.length} leads as ${labels[action] || action}?`)) return;
+  try {
+    await postJson('/api/outreach/bulk-status', {dot_numbers: dots, status: action});
+    showToast('Updated ' + dots.length + ' leads');
+    loadOutreachQueue().catch(() => {});
+  } catch (e) { showToast(e.message); }
+}
+
 async function loadOutreachQueue() {
   if (!els.outreachBody) return;
   els.outreachBody.innerHTML = '<tr><td colspan="8" class="empty">Loading outreach queue…</td></tr>';
@@ -710,7 +732,7 @@ async function loadOutreachQueue() {
       if (ev.target.classList && ev.target.classList.contains('bulk-check')) return;
       openDetail(tr.dataset.dot);
     }));
-    document.querySelectorAll('.bulk-check').forEach(cb => cb.addEventListener('change', updateBulkBar));
+    document.querySelectorAll('#outreachBody .bulk-check').forEach(cb => cb.addEventListener('change', updateQueueBulkBar));
   } catch (e) {
     els.outreachBody.innerHTML = `<tr><td colspan="8" class="empty">${esc(e.message)}</td></tr>`;
   }
@@ -1743,7 +1765,15 @@ function wireCrmEvents() {
   $('replyFilter')?.addEventListener('change', () => loadSesReplies().catch(() => {}));
   $('dashPeriod')?.addEventListener('change', () => loadDashboard().catch(() => {}));
   $('reloadPipelineBtn')?.addEventListener('click', () => loadPipeline().catch(e => showToast(e.message)));
-  $('tagFilter')?.addEventListener('change', () => loadOutreachLeads(1).catch(() => {}));
+  $('tagFilter')?.addEventListener('change', () => loadOutreachQueue().catch(() => {}));
+  $('bulkContacted')?.addEventListener('click', () => bulkApply('contacted'));
+  $('bulkNotInterested')?.addEventListener('click', () => bulkApply('not_interested'));
+  $('bulkDnc')?.addEventListener('click', () => bulkApply('do_not_contact'));
+  $('bulkNurture')?.addEventListener('click', () => bulkApply('nurture'));
+  $('selectAllChecks')?.addEventListener('change', ev => {
+    document.querySelectorAll('#outreachBody .bulk-check').forEach(cb => { cb.checked = ev.target.checked; });
+    updateQueueBulkBar();
+  });
   populateTagFilter().catch(() => {});
   $('savedFilterSelect')?.addEventListener('change', applySavedFilter);
 
