@@ -657,7 +657,7 @@ def run_due_sending(payload: dict[str, Any], request: Request):
                     (new_status, int(step["step_order"]), follow_up, ts, ts, dot),
                 )
                 conn.execute(
-                    "INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,provider_message_id,tracking_token,status,error,created_at,sender_account_id,rfc_message_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,provider_message_id,tracking_token,status,error,created_at,sender_account_id,rfc_message_id,body_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (dot, step["template_id"], lead["sequence_id"], step["step_order"], email, subject, body, message_id, tracking_token, "sent", "", ts, account_dict["id"] if account_dict else None, rfc_id2),
                 )
                 record_event(conn, dot, "email_sent", "email", step["template_id"], lead["sequence_id"], f"SES message {message_id}")
@@ -1264,6 +1264,8 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                 if (settings.get("spintax_enabled") or "0") == "1":
                     final_subject = spintax(final_subject)
                     final_body = spintax(final_body)
+                import hashlib as _hl
+                body_hash = _hl.md5((final_body or '').encode()).hexdigest()[:8]
                 acct_email = (account_dict or {}).get("sender_email") or settings.get("sender_email") or ""
                 hdrs, rfc_id = thread_headers_for(conn, claim["dot_number"], claim["sequence_id"], int(claim["step_order"] or 0), acct_email)
                 message_id = send_email(client, settings, claim["recipient"], final_subject, final_body, pixel_url, unsub_url, account_dict, click_base, first_send=int(claim["step_order"] or 0) <= 1, extra_headers=hdrs)
@@ -1279,7 +1281,7 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     )
                 cursor = conn.execute(
                     "INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,provider_message_id,tracking_token,status,error,created_at,sender_account_id,rfc_message_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (dot, claim["template_id"], claim["sequence_id"], claim["step_order"], claim["recipient"], final_subject, final_body, message_id, tracking_token, "sent", "", ts, account_dict["id"], rfc_id),
+                    (dot, claim["template_id"], claim["sequence_id"], claim["step_order"], claim["recipient"], final_subject, final_body, message_id, tracking_token, "sent", "", ts, account_dict["id"], rfc_id, body_hash),
                 )
                 conn.execute(
                     "UPDATE send_queue SET status='sent',sent_message_id=?,error='',updated_at=? WHERE id=?",
