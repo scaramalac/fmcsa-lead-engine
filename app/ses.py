@@ -1379,6 +1379,13 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
                 continue
             if is_blocked(conn, email):
                 continue
+            if int(step["step_order"]) == 1:
+                already = conn.execute(
+                    "SELECT id FROM sent_messages WHERE lower(recipient)=lower(?) AND step_order IN (0,1) AND status='sent' LIMIT 1",
+                    (email,),
+                ).fetchone()
+                if already:
+                    continue
             dupe = conn.execute(
                 "SELECT id FROM send_queue WHERE dot_number=? AND sequence_id=? AND step_order=? AND status IN ('pending','processing','sent')",
                 (lead["dot_number"], lead["sequence_id"], int(step["step_order"])),
@@ -1551,6 +1558,10 @@ def auto_queue_leads() -> int:
             em = conn.execute("SELECT email_address FROM fmcsa.leads WHERE dot_number=?", (dot,)).fetchone()
             if em and is_blocked(conn, em["email_address"] or ""):
                 continue
+            if em and (em["email_address"] or "").strip():
+                prior = conn.execute("SELECT id FROM sent_messages WHERE lower(recipient)=lower(?) AND status='sent' LIMIT 1", (em["email_address"].strip(),)).fetchone()
+                if prior:
+                    continue
             conn.execute(
                 "INSERT INTO outreach_leads(dot_number,status,assigned_campaign,sequence_id,current_step,notes,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
                 (dot, "queued", "auto", seq_id, 0, "auto-queued", ts, ts),
@@ -2254,6 +2265,7 @@ def ses_analytics():
             row["open_rate"] = round(100.0 * int(row["opened"] or 0) / total, 1) if total else 0.0
             row["reply_rate"] = round(100.0 * int(row["replied"] or 0) / total, 1) if total else 0.0
             row["bounce_rate"] = round(100.0 * int(row["bounced"] or 0) / total, 1) if total else 0.0
+            row["click_rate"] = round(100.0 * int(row["clicked"] or 0) / total, 1) if total else 0.0
         totals = conn.execute(
             """
             SELECT count(*) sent,
