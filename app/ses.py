@@ -2548,6 +2548,52 @@ def reply_to_carrier(payload: dict[str, Any], request: Request):
 
 
 
+
+
+@router.get("/api/ses/period-stats")
+def period_stats(period: str = "today"):
+    conn = connect()
+    try:
+        if period == "week":
+            since = (date.today() - timedelta(days=date.today().weekday())).isoformat()
+        elif period == "month":
+            since = date.today().replace(day=1).isoformat()
+        elif period == "all":
+            since = "2000-01-01"
+        else:
+            since = date.today().isoformat()
+        row = conn.execute(
+            """
+            SELECT count(*) sent,
+                   sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened,
+                   sum(case when replied_at is not null then 1 else 0 end) replied,
+                   sum(case when bounced_at is not null then 1 else 0 end) bounced,
+                   sum(case when clicked_at is not null then 1 else 0 end) clicked
+            FROM sent_messages WHERE status='sent' AND substr(created_at,1,10)>=?
+            """,
+            (since,),
+        ).fetchone()
+        replies_period = conn.execute("SELECT count(*) c FROM replies WHERE substr(created_at,1,10)>=?", (since,)).fetchone()["c"]
+        positive = conn.execute("SELECT count(*) c FROM replies WHERE substr(created_at,1,10)>=? AND classification IN ('positive','positive-auto')", (since,)).fetchone()["c"]
+        inbound = 0
+        try:
+            inbound = conn.execute("SELECT count(*) c FROM inbound_leads WHERE substr(created_at,1,10)>=?", (since,)).fetchone()["c"]
+        except Exception:
+            pass
+        unclassified = conn.execute("SELECT count(*) c FROM replies WHERE coalesce(classification,'')=''").fetchone()["c"]
+        sent = int(row["sent"] or 0)
+        opened = int(row["opened"] or 0)
+        return {
+            "period": period, "since": since, "sent": sent, "opened": opened,
+            "open_rate": round(100.0 * opened / sent, 1) if sent else 0,
+            "replied": int(row["replied"] or 0), "bounced": int(row["bounced"] or 0),
+            "clicked": int(row["clicked"] or 0), "replies_inbox": replies_period,
+            "positive": positive, "inbound": inbound, "unclassified": unclassified,
+        }
+    finally:
+        conn.close()
+
+
 @router.get("/api/ses/warm-leads.csv")
 def warm_leads_csv():
     import csv as _csv

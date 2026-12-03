@@ -1532,13 +1532,18 @@ async function loadDashboard() {
     const hot = (counts.positive || 0) + (counts.interested || 0) + (counts.negotiating || 0);
     const dueTasks = (tasks.rows || []).filter(t => !t.due_date || t.due_date <= new Date().toISOString().slice(0, 10));
     const newInbound = (inbound.rows || []).filter(r => r.status === 'new');
+    const period = ($('dashPeriod') && $('dashPeriod').value) || 'today';
+    const ps = await fetchJson('/api/ses/period-stats?period=' + period).catch(() => null);
+    const labels = {today: 'sent today', week: 'sent this week', month: 'sent this month', all: 'sent all time'};
     const stats = [
-      [today ? today.sent_today : '—', 'sent today', ''],
-      [today ? today.total_pending : '—', 'in queue', ''],
+      [ps ? ps.sent : (today ? today.sent_today : '—'), labels[period] || 'sent', ''],
+      [ps ? ps.open_rate + '%' : '—', 'open rate', ''],
+      [ps ? ps.replied : '—', 'replies', ''],
       [unclassified.length, 'replies to classify', unclassified.length ? 'warn' : ''],
       [hot, 'hot pipeline', hot ? 'good' : ''],
-      [(warm.rows || []).length, 'warm leads', (warm.rows || []).length ? 'good' : ''],
-      [newInbound.length, 'new applications', newInbound.length ? 'good' : ''],
+      [ps ? ps.positive : 0, 'positive replies', (ps && ps.positive) ? 'good' : ''],
+      [ps ? ps.inbound : 0, 'inbound applications', (ps && ps.inbound) ? 'good' : ''],
+      [ps ? ps.bounced : '—', 'bounced', ''],
     ];
     $('dashStats').innerHTML = stats.map(([n, l, cls]) =>
       `<div class="ana-stat${cls === 'warn' && n ? ' ana-warn' : ''}"><div class="ana-num">${n}</div><div class="ana-lbl">${l}</div></div>`
@@ -1577,6 +1582,7 @@ function wireCrmEvents() {
   $('templateSubject')?.addEventListener('input', () => runSpamCheck());
   $('saveFilterBtn')?.addEventListener('click', saveCurrentFilter);
   $('replyFilter')?.addEventListener('change', () => loadSesReplies().catch(() => {}));
+  $('dashPeriod')?.addEventListener('change', () => loadDashboard().catch(() => {}));
   $('savedFilterSelect')?.addEventListener('change', applySavedFilter);
 
   els.queueStatus.addEventListener('change', loadOutreachQueue);
