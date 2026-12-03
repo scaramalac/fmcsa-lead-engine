@@ -200,6 +200,15 @@
 .faq-or { color: #a5b0c2; font-size: 14.5px; }
 .faq-or a { color: #fff; font-weight: 700; text-decoration: none; border-bottom: 1px solid #818cf8; }
 @media (max-width: 800px) { .faq-grid { grid-template-columns: 1fr; } }
+
+.sticky-mobile-cta { display: none; }
+@media (max-width: 800px) {
+  .sticky-mobile-cta { display: flex; position: fixed; bottom: 0; left: 0; right: 0; z-index: 50; background: rgba(10,14,22,.92); backdrop-filter: blur(10px); border-top: 1px solid rgba(255,255,255,.1); padding: 10px 14px; gap: 10px; }
+  .sticky-mobile-cta a { flex: 1; text-align: center; padding: 12px 10px; border-radius: 10px; font-weight: 800; font-size: 14.5px; text-decoration: none; }
+  .sticky-mobile-cta .smc-call { background: rgba(255,255,255,.1); color: #fff; border: 1px solid rgba(255,255,255,.2); }
+  .sticky-mobile-cta .smc-apply { background: linear-gradient(135deg, #4f46e5, #7c3aed); color: #fff; }
+  body { padding-bottom: 64px; }
+}
 </style>
 </head>
 <body>
@@ -408,5 +417,9 @@ document.getElementById('leadForm').addEventListener('submit', async function(e)
 });
 </script>
 
+<div class="sticky-mobile-cta">
+  <a class="smc-call" href="tel:+17086072742">Call (708) 607-2742</a>
+  <a class="smc-apply" href="#apply">Apply in 2 minutes</a>
+</div>
 </body>
 </html>

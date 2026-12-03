@@ -973,6 +973,13 @@ def imap_poll_once() -> dict[str, Any]:
                                         else:
                                             conn.execute("UPDATE outreach_leads SET status='positive',updated_at=? WHERE dot_number=?", (ts_pos, reply_dot))
                                         record_event(conn, reply_dot, "positive_reply_auto", "email", None, None, f"Positive keywords in reply from {sender}")
+                                        try:
+                                            comp_row = conn.execute("SELECT legal_name, phone FROM fmcsa.leads WHERE dot_number=?", (reply_dot,)).fetchone()
+                                            cname = (comp_row["legal_name"] or reply_dot) if comp_row else reply_dot
+                                            cphone = (comp_row["phone"] or "") if comp_row else ""
+                                            conn.execute("INSERT INTO tasks(dot_number,due_date,note,done,created_at) VALUES(?,?,?,0,?)", (reply_dot, date.today().isoformat(), f"CALL hot lead: {cname} {cphone} — replied positively, strike while hot", now_iso()))
+                                        except Exception:
+                                            pass
                                     except Exception:
                                         pass
                                 try:
@@ -2182,6 +2189,7 @@ def classify_reply(payload: dict[str, Any]):
         raise HTTPException(status_code=400, detail="classification must be positive, negative, or not_interested")
     conn = connect()
     try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
         reply = conn.execute("SELECT * FROM replies WHERE id=?", (reply_id,)).fetchone()
         if not reply:
             raise HTTPException(status_code=404, detail="Reply not found")
@@ -2214,6 +2222,15 @@ def classify_reply(payload: dict[str, Any]):
                 branch_row = conn.execute("SELECT name FROM sequences WHERE id=?", (enrolled,)).fetchone()
                 branch_name = branch_row["name"] if branch_row else ""
         record_event(conn, dot, f"reply_classified_{classification}", "email", None, None, f"Reply from {reply['sender']} classified {classification}" + (f", enrolled in {branch_name}" if branch_name else ""))
+        if classification == "positive":
+            try:
+                comp_row = conn.execute("SELECT legal_name, phone FROM fmcsa.leads WHERE dot_number=?", (dot,)).fetchone()
+                cname = (comp_row["legal_name"] or dot) if comp_row else dot
+                cphone = (comp_row["phone"] or "") if comp_row else ""
+                conn.execute("INSERT INTO tasks(dot_number,due_date,note,done,created_at) VALUES(?,?,?,0,?)", (dot, date.today().isoformat(), f"CALL hot lead: {cname} {cphone} — replied positively, strike while hot", now_iso()))
+                conn.commit()
+            except Exception:
+                pass
         conn.commit()
         return {"ok": True, "classification": classification, "enrolled_sequence_id": enrolled, "enrolled_sequence_name": branch_name}
     finally:
