@@ -2496,6 +2496,34 @@ def classify_reply(payload: dict[str, Any]):
                 branch_name = branch_row["name"] if branch_row else ""
         record_event(conn, dot, f"reply_classified_{classification}", "email", None, None, f"Reply from {reply['sender']} classified {classification}" + (f", enrolled in {branch_name}" if branch_name else ""))
         if classification == "positive":
+            import threading
+
+            def _bg_draft(rid: int) -> None:
+                try:
+                    c2 = connect()
+                    try:
+                        c2.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+                        rep2 = c2.execute("SELECT * FROM replies WHERE id=?", (rid,)).fetchone()
+                        if not rep2:
+                            return
+                        cols2 = [r[1] for r in c2.execute("PRAGMA table_info(replies)").fetchall()]
+                        if "drafted_reply" not in cols2:
+                            c2.execute("ALTER TABLE replies ADD COLUMN drafted_reply TEXT")
+                            c2.commit()
+                        if "drafted_reply" in rep2.keys() and rep2["drafted_reply"]:
+                            return
+                        ld2 = c2.execute("SELECT legal_name company_name, phy_state state FROM fmcsa.leads WHERE dot_number=?", (rep2["dot_number"],)).fetchone()
+                        draft2 = llm_draft_reply(c2, rep2["body"] or rep2["snippet"] or "", (ld2["company_name"] if ld2 else "") or "", (ld2["state"] if ld2 else "") or "", "They replied positively to our outreach.")
+                        if draft2:
+                            c2.execute("UPDATE replies SET drafted_reply=? WHERE id=?", (draft2, rid))
+                            c2.commit()
+                    finally:
+                        c2.close()
+                except Exception:
+                    pass
+
+            threading.Thread(target=_bg_draft, args=(reply_id,), daemon=True).start()
+        if classification == "positive":
             try:
                 comp_row = conn.execute("SELECT legal_name, phone FROM fmcsa.leads WHERE dot_number=?", (dot,)).fetchone()
                 cname = (comp_row["legal_name"] or dot) if comp_row else dot
