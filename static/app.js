@@ -745,7 +745,11 @@ async function saveTemplate() {
 
 function renderSequenceList(selectedId=null) {
   const sequences = crmMeta.sequences || [];
-  els.sequenceList.innerHTML = sequences.map(s => `<div class="item-row ${Number(selectedId) === Number(s.id) ? 'active' : ''}" data-sequence-id="${s.id}"><div class="item-title">${esc(s.name)}</div><div class="item-sub">${(s.steps || []).length} steps · ${esc(s.description || '')}</div></div>`).join('') || '<div class="empty">No funnels yet.</div>';
+  els.sequenceList.innerHTML = sequences.map(s => {
+    const enr = s.enrolled ? ` · <strong>${s.enrolled} active</strong>` : '';
+    const perStep = (s.steps || []).map(st => { const c = (s.step_counts || {})[String(st.step_order)] || 0; return c ? `st${st.step_order}:${c}` : null; }).filter(Boolean).join(' ');
+    return `<div class="item-row ${Number(selectedId) === Number(s.id) ? 'active' : ''}" data-sequence-id="${s.id}"><div class="item-title">${esc(s.name)}${s.active ? '' : ' <span class="muted">(off)</span>'}</div><div class="item-sub">${(s.steps || []).length} steps${enr} · ${esc((s.description || '').slice(0,60))}${perStep ? `<br><span class="badge blue" style="margin-top:3px">${perStep}</span>` : ''}</div></div>`;
+  }).join('') || '<div class="empty">No funnels yet.</div>';
   document.querySelectorAll('[data-sequence-id]').forEach(row => row.addEventListener('click', () => {
     const s = sequences.find(x => Number(x.id) === Number(row.dataset.sequenceId));
     if (s) selectSequence(s);
@@ -1176,15 +1180,26 @@ async function addSesDomain() {
   finally { els.addSesDomainBtn.disabled = false; }
 }
 
+let lastReplyRows = [];
+function replyMatchesFilter(r, f) {
+  if (!f) return true;
+  if (f === 'needs') return !r.classification || r.classification === '';
+  if (f === 'positive') return ['positive', 'positive-auto'].includes(r.classification);
+  if (f === 'negative') return ['negative', 'negative-auto'].includes(r.classification);
+  return r.classification === f;
+}
 async function loadSesReplies() {
   if (!els.sesReplies) return;
   try {
-    const data = await fetchJson('/api/ses/replies?limit=30');
-    if (!data.rows.length) {
-      els.sesReplies.textContent = 'No replies detected yet.';
+    const data = await fetchJson('/api/ses/replies?limit=100');
+    lastReplyRows = data.rows || [];
+    const filter = $('replyFilter') ? $('replyFilter').value : '';
+    const rows = lastReplyRows.filter(r => replyMatchesFilter(r, filter));
+    if (!rows.length) {
+      els.sesReplies.textContent = filter ? 'No replies in this category.' : 'No replies detected yet.';
       return;
     }
-    els.sesReplies.innerHTML = data.rows.map(r => `
+    els.sesReplies.innerHTML = rows.map(r => `
       <div class="reply-row">
         <div class="reply-meta">${esc(r.created_at?.slice(0,16).replace('T',' ') || '')} · ${esc(r.sender)}${r.company_name ? ' · ' + esc(r.company_name) : ''}${r.classification ? ' · <strong>' + esc(r.classification) + '</strong>' : ''}</div>
         <div class="reply-body">${esc(r.subject || '(no subject)')} — ${esc(r.snippet || '')}</div>
@@ -1480,6 +1495,7 @@ function wireCrmEvents() {
   $('templateBody')?.addEventListener('input', () => runSpamCheck());
   $('templateSubject')?.addEventListener('input', () => runSpamCheck());
   $('saveFilterBtn')?.addEventListener('click', saveCurrentFilter);
+  $('replyFilter')?.addEventListener('change', () => loadSesReplies().catch(() => {}));
   $('savedFilterSelect')?.addEventListener('change', applySavedFilter);
 
   els.queueStatus.addEventListener('change', loadOutreachQueue);

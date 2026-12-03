@@ -953,6 +953,13 @@ def imap_poll_once() -> dict[str, Any]:
                                     (reply_dot, sender, (msg.get("Subject") or "")[:200], snippet, account["sender_email"], cls, (payload_text or "")[:20000], ((msg.get("Message-ID") or "").strip())[:200], now_iso()),
                                 )
                                 fire_webhook(settings, "reply_received", {"dot_number": reply_dot, "sender": sender, "classification": cls, "snippet": snippet[:200]})
+                                if ooo:
+                                    try:
+                                        ts_ooo = now_iso()
+                                        conn.execute("UPDATE outreach_leads SET status='nurture',next_follow_up=date('now','+10 days'),updated_at=? WHERE dot_number=?", (ts_ooo, reply_dot))
+                                        record_event(conn, reply_dot, "ooo_auto", "email", None, None, f"Out-of-office auto-reply from {sender} — parked in nurture for 10 days")
+                                    except Exception:
+                                        pass
                                 if auto_positive:
                                     try:
                                         lead_row = conn.execute("SELECT sequence_id FROM outreach_leads WHERE dot_number=?", (reply_dot,)).fetchone()

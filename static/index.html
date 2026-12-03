@@ -444,7 +444,7 @@
           <p class="help-text">Blocked entries never receive email again — enforced at enqueue and send time across all funnels. Emails also cancel anything already queued.</p>
         </div>
         <div class="crm-card">
-          <div class="card-heading"><h3>Reply inbox</h3></div>
+          <div class="card-heading"><h3>Reply inbox</h3><select id="replyFilter" style="width:170px;padding:6px 8px;font-size:12.5px"><option value="">All replies</option><option value="needs" selected>Needs classification</option><option value="positive">Positive</option><option value="negative">Negative</option><option value="not_interested">Not interested</option><option value="out_of_office">Out of office</option></select></div>
           <div id="sesReplies" class="reply-list">Loading…</div>
           <p class="help-text">Replies detected from sender inboxes. Sequences pause automatically when a reply arrives. Classify each reply: positive/negative enrolls the lead into the branch funnel configured on their sequence; not interested stops all contact.</p>
         </div>

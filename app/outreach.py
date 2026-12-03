@@ -399,6 +399,9 @@ def sequence_list(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     seqs = rows(conn, "SELECT * FROM sequences ORDER BY active DESC, id")
     for seq in seqs:
         seq["steps"] = rows(conn, "SELECT * FROM sequence_steps WHERE sequence_id=? ORDER BY step_order", (seq["id"],))
+        counts = {r["current_step"]: r["n"] for r in conn.execute("SELECT current_step,count(*) n FROM outreach_leads WHERE sequence_id=? AND status NOT IN ('do_not_contact','not_interested','closed','nurture') GROUP BY current_step", (seq["id"],))}
+        seq["enrolled"] = sum(counts.values())
+        seq["step_counts"] = {str(k): v for k, v in counts.items()}
     return seqs
 
 
