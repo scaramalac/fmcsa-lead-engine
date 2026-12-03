@@ -1063,9 +1063,9 @@ async function loadSesReplies() {
         <div class="reply-body">${esc(r.subject || '(no subject)')} — ${esc(r.snippet || '')}</div>
         ${r.body ? `<button class="reply-expand" type="button">Read full reply ▾</button><pre class="reply-full hidden">${esc(r.body)}</pre>` : ''}
         <div class="reply-actions">
-          <button class="button secondary reply-classify" data-id="${r.id}" data-cls="positive">Positive</button>
-          <button class="button secondary reply-classify" data-id="${r.id}" data-cls="negative">Negative</button>
-          <button class="button secondary reply-classify" data-id="${r.id}" data-cls="not_interested">Not interested</button>
+          <button class="button secondary reply-classify${['positive'].includes(r.classification) ? ' cls-active-positive' : ''}" data-id="${r.id}" data-cls="positive">Positive${['positive'].includes(r.classification) ? ' ✓' : ''}</button>
+          <button class="button secondary reply-classify${['negative','negative-auto'].includes(r.classification) ? ' cls-active-negative' : ''}" data-id="${r.id}" data-cls="negative">Negative${['negative','negative-auto'].includes(r.classification) ? ' ✓' : ''}</button>
+          <button class="button secondary reply-classify${r.classification === 'not_interested' ? ' cls-active-notinterested' : ''}" data-id="${r.id}" data-cls="not_interested">Not interested${r.classification === 'not_interested' ? ' ✓' : ''}</button>
         </div>
       </div>`).join('');
     els.sesReplies.querySelectorAll('.reply-expand').forEach(btn => {

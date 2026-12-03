@@ -180,3 +180,6 @@ td.row-select { width: 36px; }
 .reply-expand:hover { text-decoration: underline; }
 .reply-full { white-space: pre-wrap; word-wrap: break-word; font-size: 13px; background: #f6f7f9; border: 1px solid #e2e5ea; border-radius: 6px; padding: 10px 12px; margin: 6px 0; max-height: 400px; overflow-y: auto; font-family: inherit; }
 .reply-full.hidden { display: none; }
+.cls-active-positive { background: #16a34a !important; color: #fff !important; border-color: #16a34a !important; }
+.cls-active-negative { background: #dc2626 !important; color: #fff !important; border-color: #dc2626 !important; }
+.cls-active-notinterested { background: #6b7280 !important; color: #fff !important; border-color: #6b7280 !important; }
