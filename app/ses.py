@@ -1081,6 +1081,44 @@ def prior_step1_subject(conn: sqlite3.Connection, dot_number: str, sequence_id: 
     return (row["subject"] if row else "") or ""
 
 
+
+def validate_domain_for_sending(conn, domain: str) -> tuple[bool, str]:
+    import subprocess
+    conn.execute("CREATE TABLE IF NOT EXISTS email_validation_cache(domain TEXT PRIMARY KEY,valid INTEGER NOT NULL,reason TEXT,checked_at TEXT NOT NULL)")
+    domain = (domain or "").lower().strip()
+    if not domain or "." not in domain:
+        return False, "malformed domain"
+    cached = conn.execute(
+        "SELECT valid,reason,checked_at FROM email_validation_cache WHERE domain=?", (domain,)
+    ).fetchone()
+    if cached:
+        try:
+            age = (datetime.now(timezone.utc) - datetime.fromisoformat(str(cached["checked_at"]).replace("Z", "+00:00"))).days
+        except Exception:
+            age = 999
+        if age < 30:
+            return bool(cached["valid"]), cached["reason"] or ""
+    valid, reason = True, ""
+    try:
+        mx = subprocess.run(["dig", "+short", "+time=3", "+tries=1", "MX", domain], capture_output=True, text=True, timeout=6).stdout.strip()
+        if mx and "communications error" not in mx.lower() and not mx.startswith(";"):
+            valid = True
+        else:
+            a = subprocess.run(["dig", "+short", "+time=3", "+tries=1", "A", domain], capture_output=True, text=True, timeout=6).stdout.strip()
+            if a and "communications error" not in a.lower() and not a.startswith(";"):
+                valid = True
+            else:
+                valid, reason = False, "no MX/A record"
+    except Exception:
+        valid = True
+    conn.execute(
+        "INSERT INTO email_validation_cache(domain,valid,reason,checked_at) VALUES(?,?,?,?) ON CONFLICT(domain) DO UPDATE SET valid=excluded.valid,reason=excluded.reason,checked_at=excluded.checked_at",
+        (domain, 1 if valid else 0, reason, now_iso()),
+    )
+    conn.commit()
+    return valid, reason
+
+
 def process_send_queue(max_items: int = 1) -> dict[str, Any]:
     if not FMCSA_DB_PATH.exists():
         raise HTTPException(status_code=503, detail="FMCSA database not built")
@@ -1146,6 +1184,18 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                 if not account:
                     raise RuntimeError("No enabled sender account with remaining daily capacity")
                 account_dict = dict(account)
+                vdomain = claim["recipient"].rsplit("@", 1)[-1] if "@" in (claim["recipient"] or "") else ""
+                ok_domain, why = validate_domain_for_sending(conn, vdomain)
+                if not ok_domain:
+                    ts_v = now_iso()
+                    conn.execute("UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE id=?", (f"invalid domain: {why}", ts_v, claim["id"]))
+                    conn.execute("UPDATE outreach_leads SET status='do_not_contact',updated_at=? WHERE dot_number=? AND status NOT IN ('do_not_contact','not_interested','closed')", (ts_v, claim["dot_number"]))
+                    conn.execute("UPDATE send_queue SET status='cancelled',error='invalid domain pre-check',updated_at=? WHERE dot_number=? AND status='pending'", (ts_v, claim["dot_number"]))
+                    conn.execute("INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)", (claim["dot_number"], "email_validation_failed", "email", f"{claim['recipient']} — {why}", ts_v))
+                    conn.commit()
+                    item.update({"status": "cancelled", "reason": f"invalid domain: {why}"})
+                    processed.append(item)
+                    continue
                 if is_blocked(conn, claim["recipient"]):
                     ts_bl = now_iso()
                     conn.execute(
