@@ -1841,7 +1841,8 @@ def send_notification(conn: sqlite3.Connection, settings: dict[str, str], subjec
         client = mail_client(settings)
         send_email(client, settings, target, subject, body, account=account_dict)
         return True
-    except Exception:
+    except Exception as exc:
+        print(f"NOTIFICATION FAILURE — could not send '{subject}' to {target}: {type(exc).__name__}: {exc}", flush=True)
         return False
 
 
