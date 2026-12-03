@@ -1150,10 +1150,10 @@ def thread_headers_for(conn: sqlite3.Connection, dot_number: str, sequence_id: A
     dom = sender_email.split("@")[-1] if "@" in sender_email else "localhost"
     rfc_id = f"<{secrets.token_urlsafe(18)}@{dom}>"
     headers: dict[str, str] = {"Message-ID": rfc_id}
-    if sequence_id and int(step_order or 0) > 1:
+    if int(step_order or 0) > 1:
         priors = conn.execute(
-            "SELECT rfc_message_id FROM sent_messages WHERE dot_number=? AND sequence_id=? AND step_order<? AND status='sent' AND coalesce(rfc_message_id,'')!='' ORDER BY step_order",
-            (dot_number, sequence_id, int(step_order)),
+            "SELECT rfc_message_id FROM sent_messages WHERE dot_number=? AND step_order<? AND status='sent' AND coalesce(rfc_message_id,'')!='' ORDER BY id",
+            (dot_number, int(step_order)),
         ).fetchall()
         ids = [r["rfc_message_id"] for r in priors]
         if ids:
@@ -1163,11 +1163,16 @@ def thread_headers_for(conn: sqlite3.Connection, dot_number: str, sequence_id: A
 
 
 def prior_step1_subject(conn: sqlite3.Connection, dot_number: str, sequence_id: Any) -> str:
-    if not sequence_id:
-        return ""
+    if sequence_id:
+        row = conn.execute(
+            "SELECT subject FROM sent_messages WHERE dot_number=? AND sequence_id=? AND status='sent' ORDER BY step_order ASC, id ASC LIMIT 1",
+            (dot_number, sequence_id),
+        ).fetchone()
+        if row and row["subject"]:
+            return row["subject"]
     row = conn.execute(
-        "SELECT subject FROM sent_messages WHERE dot_number=? AND sequence_id=? AND status='sent' ORDER BY step_order ASC, id ASC LIMIT 1",
-        (dot_number, sequence_id),
+        "SELECT subject FROM sent_messages WHERE dot_number=? AND status='sent' AND coalesce(step_order,1) <= 1 ORDER BY id ASC LIMIT 1",
+        (dot_number,),
     ).fetchone()
     return (row["subject"] if row else "") or ""
 
