@@ -243,6 +243,18 @@ def init_outreach_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS tasks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                dot_number TEXT NOT NULL DEFAULT '',
+                due_date TEXT NOT NULL DEFAULT '',
+                note TEXT NOT NULL DEFAULT '',
+                done INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_sent_messages_tracking ON sent_messages(tracking_token) WHERE tracking_token != ''")
         seed_defaults(conn)
         update_offer_templates(conn)
@@ -756,6 +768,89 @@ def update_inbound_status(lead_id: int, payload: dict[str, Any]):
             "UPDATE inbound_leads SET status=?, notes=COALESCE(NULLIF(?,''),notes) WHERE id=?",
             (status, notes, lead_id),
         )
+        conn.commit()
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+@router.get("/api/outreach/timeline/{dot_number}")
+def lead_timeline(dot_number: str):
+    conn = connect()
+    try:
+        items: list[dict[str, Any]] = []
+        for r in conn.execute("SELECT subject, opened_at, open_count, replied_at, bounced_at, created_at, status FROM sent_messages WHERE dot_number=? ORDER BY created_at DESC LIMIT 100", (dot_number,)):
+            items.append({
+                "kind": "email_sent",
+                "ts": r["created_at"],
+                "title": r["subject"] or "Email sent",
+                "detail": f"opened {int(r['open_count'] or 0)}x" if r["opened_at"] else ("bounced" if r["bounced_at"] else "sent"),
+                "opened": bool(r["opened_at"]),
+                "replied": bool(r["replied_at"]),
+                "bounced": bool(r["bounced_at"]),
+            })
+        for r in conn.execute("SELECT subject, snippet, classification, created_at FROM replies WHERE dot_number=? ORDER BY created_at DESC LIMIT 50", (dot_number,)):
+            items.append({
+                "kind": "reply",
+                "ts": r["created_at"],
+                "title": "Reply: " + (r["subject"] or "")[:80],
+                "detail": (r["snippet"] or "")[:200] + (f" — classified {r['classification']}" if r["classification"] else ""),
+                "classification": r["classification"] or "",
+            })
+        for r in conn.execute("SELECT event_type, channel, notes, created_at FROM outreach_events WHERE dot_number=? ORDER BY created_at DESC LIMIT 100", (dot_number,)):
+            items.append({
+                "kind": "event",
+                "ts": r["created_at"],
+                "title": r["event_type"] or "event",
+                "detail": ((r["channel"] or "") + (" · " if r["channel"] and r["notes"] else "") + (r["notes"] or ""))[:240],
+            })
+        items.sort(key=lambda x: x["ts"] or "", reverse=True)
+        return {"rows": items[:150]}
+    finally:
+        conn.close()
+
+
+@router.get("/api/outreach/tasks")
+def list_tasks(dot_number: str | None = None, open_only: bool = True):
+    conn = connect()
+    try:
+        where = ["1=1"]
+        params: list[Any] = []
+        if dot_number:
+            where.append("t.dot_number=?")
+            params.append(dot_number)
+        if open_only:
+            where.append("t.done=0")
+        sql_where = " AND ".join(where)
+        if FMCSA_DB_PATH.exists():
+            conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+            return {"rows": rows(conn, f"SELECT t.*, l.legal_name, l.company_officer FROM tasks t LEFT JOIN fmcsa.leads l ON l.dot_number=t.dot_number WHERE {sql_where} ORDER BY t.done ASC, t.due_date ASC LIMIT 300", params)}
+        return {"rows": rows(conn, f"SELECT t.*, '' legal_name, '' company_officer FROM tasks t WHERE {sql_where} ORDER BY t.done ASC, t.due_date ASC LIMIT 300", params)}
+    finally:
+        conn.close()
+
+
+@router.post("/api/outreach/tasks")
+def create_task(payload: dict[str, Any]):
+    dot = str(payload.get("dot_number") or "").strip()
+    due = str(payload.get("due_date") or "").strip()[:10]
+    note = str(payload.get("note") or "").strip()[:500]
+    if not note:
+        raise HTTPException(status_code=422, detail="note required")
+    conn = connect()
+    try:
+        cur = conn.execute("INSERT INTO tasks(dot_number,due_date,note,created_at) VALUES(?,?,?,?)", (dot, due, note, now_iso()))
+        conn.commit()
+        return {"ok": True, "id": cur.lastrowid}
+    finally:
+        conn.close()
+
+
+@router.post("/api/outreach/tasks/{task_id}/done")
+def complete_task(task_id: int):
+    conn = connect()
+    try:
+        conn.execute("UPDATE tasks SET done=1 WHERE id=?", (task_id,))
         conn.commit()
         return {"ok": True}
     finally:
