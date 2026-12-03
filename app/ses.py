@@ -1508,6 +1508,7 @@ def ses_analytics():
             SELECT coalesce(t.name,'(no template)') template_name, sm.template_id,
                    count(*) sent,
                    sum(case when sm.opened_at is not null then 1 else 0 end) opened,
+                   sum(coalesce(sm.open_count,0)) total_opens,
                    sum(case when sm.clicked_at is not null then 1 else 0 end) clicked,
                    sum(case when sm.replied_at is not null then 1 else 0 end) replied,
                    sum(case when sm.bounced_at is not null then 1 else 0 end) bounced
@@ -1525,6 +1526,7 @@ def ses_analytics():
             """
             SELECT count(*) sent,
                    sum(case when opened_at is not null then 1 else 0 end) opened,
+                   sum(coalesce(open_count,0)) total_opens,
                    sum(case when clicked_at is not null then 1 else 0 end) clicked,
                    sum(case when replied_at is not null then 1 else 0 end) replied,
                    sum(case when bounced_at is not null then 1 else 0 end) bounced

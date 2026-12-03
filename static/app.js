@@ -902,14 +902,14 @@ async function loadSesAnalytics() {
     const t = data.totals || {};
     const q = data.queue || {};
     const lines = [];
-    lines.push(`Totals: ${t.sent || 0} sent · ${t.opened || 0} opened · ${t.clicked || 0} clicked · ${t.replied || 0} replied · ${t.bounced || 0} bounced`);
+    lines.push(`Totals: ${t.sent || 0} sent · ${t.opened || 0} opened (${t.sent ? (100*(t.opened||0)/t.sent).toFixed(1) : 0}%) · ${t.total_opens || 0} total opens · ${t.clicked || 0} clicked · ${t.replied || 0} replied · ${t.bounced || 0} bounced`);
     if (t.sent) {
-      lines.push(`Rates: open ${(100*(t.opened||0)/t.sent).toFixed(1)}% · reply ${(100*(t.replied||0)/t.sent).toFixed(1)}% · bounce ${(100*(t.bounced||0)/t.sent).toFixed(1)}%`);
+      lines.push(`Rates: open ${(100*(t.opened||0)/t.sent).toFixed(1)}% · opens per sent email ${((t.total_opens||0)/t.sent).toFixed(2)} · reply ${(100*(t.replied||0)/t.sent).toFixed(1)}% · bounce ${(100*(t.bounced||0)/t.sent).toFixed(1)}%`);
     }
     lines.push(`Queue: ${q.pending || 0} pending · ${q.sent || 0} sent · ${q.cancelled || 0} cancelled · ${q.failed || 0} failed`);
     lines.push('');
     (data.per_template || []).forEach(r => {
-      lines.push(`${r.template_name}: ${r.sent} sent · open ${r.open_rate}% · reply ${r.reply_rate}% · bounce ${r.bounce_rate}%`);
+      lines.push(`${r.template_name}: ${r.sent} sent · ${r.opened} opened (${r.open_rate}%) · ${r.total_opens || 0} total opens · reply ${r.reply_rate}% · bounce ${r.bounce_rate}%`);
     });
     if ((data.per_day || []).length) {
       lines.push('');
