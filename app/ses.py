@@ -784,7 +784,7 @@ def llm_classify_reply(conn, subject: str, text: str) -> str:
     if len(body_text) < 5:
         return ""
     prompt = CLASSIFY_PROMPT.format(subject=(subject or "")[:200], text=body_text)
-    gemini_key = get_setting(conn, "llm_gemini_key", "")
+    gemini_key = get_setting(conn, "llm_gemini_key") or ""
     valid = {"positive", "negative", "not_interested", "out_of_office", "question", "other"}
     if gemini_key:
         try:
@@ -802,7 +802,7 @@ def llm_classify_reply(conn, subject: str, text: str) -> str:
     try:
         import urllib.request as ulr
         payload = json.dumps({
-            "model": get_setting(conn, "llm_ollama_model", "qwen2.5:0.5b"),
+            "model": get_setting(conn, "llm_ollama_model") or "qwen2.5:1.5b",
             "prompt": prompt,
             "stream": False,
             "options": {"temperature": 0, "num_predict": 12},
