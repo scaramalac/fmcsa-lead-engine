@@ -745,6 +745,21 @@ async def create_inbound_lead(request: Request):
             (name, phone, email, equipment, authority, message, now_iso()),
         )
         conn.commit()
+        try:
+            from app.ses import send_notification, ses_settings
+            settings = ses_settings(conn)
+            eq_label = {"flatbed": "Flatbed", "stepdeck": "Step-deck", "both": "Both", "none": "Needs trailer rental"}.get(equipment, equipment or "?")
+            auth_label = {"own": "Has own MC/DOT", "new": "New authority (<1yr)", "leased": "Leased on elsewhere", "none": "No authority"}.get(authority, authority or "?")
+            nbody = (
+                f"New application on truck-provider.com — respond fast, this lead is warm.\n\n"
+                f"Name: {name}\nPhone: {phone}\nEmail: {email or '(none)'}\n"
+                f"Equipment: {eq_label}\nAuthority: {auth_label}\n"
+                + (f"Message: {message}\n" if message else "")
+                + "\nView in portal → Inbound leads tab: https://portal.truck-provider.com"
+            )
+            send_notification(conn, settings, f"New inbound application: {name}", nbody)
+        except Exception:
+            pass
         return {"ok": True, "id": cur.lastrowid}
     finally:
         conn.close()

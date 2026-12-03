@@ -943,6 +943,15 @@ def imap_poll_once() -> dict[str, Any]:
                                     "INSERT INTO replies(dot_number,sender,subject,snippet,account_email,classification,body,inbound_msg_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
                                     (reply_dot, sender, (msg.get("Subject") or "")[:200], snippet, account["sender_email"], "negative-auto" if auto_negative else "", (payload_text or "")[:20000], ((msg.get("Message-ID") or "").strip())[:200], now_iso()),
                                 )
+                                try:
+                                    company = ""
+                                    crow = conn.execute("SELECT legal_name FROM fmcsa.leads WHERE dot_number=?", (reply_dot,)).fetchone() if True else None
+                                    if crow:
+                                        company = crow["legal_name"] or ""
+                                    nbody = f"New reply in your outreach inbox.\n\nFrom: {sender}\nCompany: {company} (DOT {reply_dot})\nSubject: {(msg.get('Subject') or '')[:120]}\n\n{snippet[:600]}\n\nClassify it in the portal: https://portal.truck-provider.com"
+                                    send_notification(conn, settings, f"Reply from {company or sender}", nbody)
+                                except Exception:
+                                    pass
                                 if auto_negative:
                                     ts_neg = now_iso()
                                     conn.execute("UPDATE outreach_leads SET status='not_interested',updated_at=? WHERE dot_number=?", (ts_neg, reply_dot))
@@ -1246,6 +1255,89 @@ def poll_sqs_background() -> None:
         conn.close()
 
 
+
+
+def maybe_send_digest() -> None:
+    now = datetime.utcnow()
+    if now.hour != 13:
+        return
+    conn = connect()
+    try:
+        settings = ses_settings(conn)
+        today = date.today().isoformat()
+        if (settings.get("last_digest_date") or "") == today:
+            return
+        if send_morning_digest(conn, settings):
+            conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('last_digest_date',?,datetime('now'))", (today,))
+            conn.commit()
+    except Exception:
+        pass
+    finally:
+        conn.close()
+
+
+def send_notification(conn: sqlite3.Connection, settings: dict[str, str], subject: str, body: str) -> bool:
+    target = (settings.get("notify_email") or "stan@truckprovider.com").strip()
+    if not target or "@" not in target:
+        return False
+    try:
+        account = conn.execute("SELECT * FROM sender_accounts WHERE enabled=1 AND provider='ses' ORDER BY id LIMIT 1").fetchone()
+        account_dict = dict(account) if account else None
+        client = mail_client(settings)
+        send_email(client, settings, target, subject, body, account=account_dict)
+        return True
+    except Exception:
+        return False
+
+
+def send_morning_digest(conn: sqlite3.Connection, settings: dict[str, str]) -> bool:
+    yesterday = (date.today() - timedelta(days=1)).isoformat()
+    row = conn.execute(
+        "SELECT count(*) sent, sum(case when opened_at is not null then 1 else 0 end) opened, sum(case when replied_at is not null then 1 else 0 end) replied, sum(case when bounced_at is not null then 1 else 0 end) bounced FROM sent_messages WHERE status='sent' AND substr(created_at,1,10)=?",
+        (yesterday,),
+    ).fetchone()
+    totals = conn.execute("SELECT count(*) c FROM sent_messages WHERE status='sent'").fetchone()["c"]
+    queue = conn.execute("SELECT count(*) c FROM send_queue WHERE status='pending'").fetchone()["c"]
+    inbound = conn.execute("SELECT count(*) c FROM inbound_leads WHERE substr(created_at,1,10)=?", (yesterday,)).fetchone()["c"]
+    inbound_new = conn.execute("SELECT count(*) c FROM inbound_leads WHERE status='new'").fetchone()["c"]
+    replies_y = conn.execute("SELECT count(*) c FROM replies WHERE substr(created_at,1,10)=?", (yesterday,)).fetchone()["c"]
+    unclassified = conn.execute("SELECT count(*) c FROM replies WHERE coalesce(classification,'')=''").fetchone()["c"]
+    domains = conn.execute(
+        """
+        SELECT lower(substr(sa.sender_email, instr(sa.sender_email,'@')+1)) d,
+               count(sm.id) sent,
+               sum(case when sm.bounced_at is not null then 1 else 0 end) bnc
+        FROM sender_accounts sa LEFT JOIN sent_messages sm ON sm.sender_account_id=sa.id AND sm.status='sent' AND sm.created_at >= datetime('now','-3 days')
+        WHERE sa.provider='ses' GROUP BY d
+        """
+    ).fetchall()
+    sent = int(row["sent"] or 0)
+    opened = int(row["opened"] or 0)
+    lines = [
+        f"Yesterday ({yesterday}):",
+        f"  Sent: {sent}",
+        f"  Opened: {opened} ({round(100.0*opened/sent,1) if sent else 0}%)",
+        f"  Replies detected: {replies_y}",
+        f"  Bounced: {int(row['bounced'] or 0)}",
+        "",
+        f"Landing page applications yesterday: {inbound}  (total awaiting response: {inbound_new})",
+        f"Replies awaiting classification: {unclassified}",
+        "",
+        "Domain health (3 days):",
+    ]
+    for d in domains:
+        dsent = int(d["sent"] or 0)
+        rate = round(100.0 * int(d["bnc"] or 0) / dsent, 1) if dsent else 0.0
+        lines.append(f"  {d['d']}: {dsent} sent, bounce {rate}%")
+    lines += [
+        "",
+        f"All-time sent: {totals} · queue pending: {queue}",
+        "",
+        "Portal: https://portal.truck-provider.com",
+    ]
+    return send_notification(conn, settings, f"FMCSA daily digest — {yesterday}", "\n".join(lines))
+
+
 async def staggered_sender_loop() -> None:
     global _last_imap_poll
     while True:
@@ -1265,6 +1357,10 @@ async def staggered_sender_loop() -> None:
                 pass
             try:
                 await asyncio.to_thread(poll_sqs_background)
+            except Exception:
+                pass
+            try:
+                await asyncio.to_thread(maybe_send_digest)
             except Exception:
                 pass
         await asyncio.sleep(15)
