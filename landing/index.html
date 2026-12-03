@@ -181,6 +181,20 @@
     .fld-row { grid-template-columns: 1fr; }
     .form-card { padding: 30px 22px; }
   }
+
+.faq { padding: 84px 0 10px; }
+.faq h2 { text-align: center; margin-bottom: 34px; }
+.faq-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; max-width: 980px; margin: 0 auto; }
+.faq-item { background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.09); border-radius: 14px; padding: 18px 20px; }
+.faq-item summary { cursor: pointer; font-weight: 700; font-size: 15.5px; letter-spacing: -.01em; list-style: none; }
+.faq-item summary::after { content: "+"; float: right; color: #818cf8; font-size: 20px; margin-top: -2px; transition: transform .18s; }
+.faq-item[open] summary::after { transform: rotate(45deg); }
+.faq-item summary::-webkit-details-marker { display: none; }
+.faq-item p { color: #a5b0c2; font-size: 14px; line-height: 1.6; margin: 12px 0 0; }
+.faq-cta { text-align: center; margin: 38px 0 10px; display: flex; align-items: center; justify-content: center; gap: 18px; flex-wrap: wrap; }
+.faq-or { color: #a5b0c2; font-size: 14.5px; }
+.faq-or a { color: #fff; font-weight: 700; text-decoration: none; border-bottom: 1px solid #818cf8; }
+@media (max-width: 800px) { .faq-grid { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
@@ -258,6 +272,40 @@
       <div class="step-c"><div class="n">02</div><h3>Sign &amp; onboard</h3><p>Simple owner-operator agreement. We set up your dispatch, insurance and paperwork.</p></div>
       <div class="step-c"><div class="n">03</div><h3>Start hauling</h3><p>Your dispatcher starts booking loads. You keep 88% of every dollar your truck grosses.</p></div>
     </div>
+  </div>
+</section>
+
+
+<section class="faq">
+  <div class="wrap">
+    <h2>Common questions</h2>
+    <div class="faq-grid">
+      <details class="faq-item">
+        <summary>Do I need my own authority?</summary>
+        <p>No. You run under our MC/DOT, active for 15 years. Brokers see a long-standing carrier instead of a brand-new one — which means better loads from day one, no waiting months for your own authority to build history.</p>
+      </details>
+      <details class="faq-item">
+        <summary>What does the 12% cover?</summary>
+        <p>Dispatch, load booking, back-office support, accounting, fleet and safety managers. You drive and choose your home time — we handle everything else.</p>
+      </details>
+      <details class="faq-item">
+        <summary>What if I don't have a trailer?</summary>
+        <p>Trailer rental is available at $275/week — and maintenance on the rental is included. If you have your own flatbed or step-deck, even better.</p>
+      </details>
+      <details class="faq-item">
+        <summary>Is there an escrow or deposit?</summary>
+        <p>No. No escrow required, period. We don't hold thousands of dollars of your money hostage like most carriers do.</p>
+      </details>
+      <details class="faq-item">
+        <summary>How fast can I start?</summary>
+        <p>Most owner-operators are hauling within about a week of applying — paperwork, insurance and onboarding move fast because everything is in-house.</p>
+      </details>
+      <details class="faq-item">
+        <summary>What happens when my truck breaks down?</summary>
+        <p>You get discounted rates at our tractor and trailer repair shop in Gardner, IL, plus mechanic support over the road when you're nowhere near us.</p>
+      </details>
+    </div>
+    <div class="faq-cta"><a class="btn btn-primary" href="#apply">Apply in 2 minutes</a><span class="faq-or">or call/text <a href="tel:+17086072742">(708) 607-2742</a></span></div>
   </div>
 </section>
 
