@@ -185,6 +185,7 @@ def init_outreach_db() -> None:
             "rfc_message_id": "ALTER TABLE sent_messages ADD COLUMN rfc_message_id TEXT NOT NULL DEFAULT ''",
             "bot_open": "ALTER TABLE sent_messages ADD COLUMN bot_open INTEGER NOT NULL DEFAULT 0",
             "complained_at": "ALTER TABLE sent_messages ADD COLUMN complained_at TEXT",
+        "user_agent": "ALTER TABLE sent_messages ADD COLUMN user_agent TEXT",
         }
         for column, statement in sent_migrations.items():
             if column not in sent_columns:
