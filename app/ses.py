@@ -1165,7 +1165,7 @@ def thread_headers_for(conn: sqlite3.Connection, dot_number: str, sequence_id: A
 def prior_step1_subject(conn: sqlite3.Connection, dot_number: str, sequence_id: Any) -> str:
     if sequence_id:
         row = conn.execute(
-            "SELECT subject FROM sent_messages WHERE dot_number=? AND sequence_id=? AND status='sent' ORDER BY step_order ASC, id ASC LIMIT 1",
+            "SELECT subject FROM sent_messages WHERE dot_number=? AND sequence_id=? AND coalesce(step_order,1)<=1 AND status='sent' ORDER BY step_order ASC, id ASC LIMIT 1",
             (dot_number, sequence_id),
         ).fetchone()
         if row and row["subject"]:
