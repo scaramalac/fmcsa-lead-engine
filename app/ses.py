@@ -1587,6 +1587,56 @@ def auto_queue_leads() -> int:
 
 
 
+def reengagement_sweep(conn=None) -> int:
+    """Re-enroll cooled nurture leads back into step 1 of their sequence.
+    Leads park in nurture (OOO, manual, post-sequence) with next_follow_up as the re-touch date.
+    Once that date passes and they never replied, they re-enter the funnel from step 1.
+    Capped per run; controlled by settings auto_reengage_enabled/auto_reengage_cap.
+    """
+    own = conn is None
+    if conn is None:
+        conn = db()
+    try:
+        if get_setting(conn, "auto_reengage_enabled", "0") != "1":
+            return 0
+        cap = int(get_setting(conn, "auto_reengage_cap", "30") or 30)
+        rows = conn.execute(
+            """SELECT dot_number, email, sequence_id FROM outreach_leads
+               WHERE status='nurture'
+                 AND COALESCE(replied_at,'')=''
+                 AND COALESCE(bounced_at,'')=''
+                 AND COALESCE(unsubscribed_at,'')=''
+                 AND next_follow_up IS NOT NULL AND next_follow_up <= datetime('now')
+                 AND email IS NOT NULL AND email != ''
+                 AND COALESCE(sequence_id,2)=2
+               LIMIT ?""",
+            (cap,),
+        ).fetchall()
+        count = 0
+        for row in rows:
+            email = row["email"].strip().lower()
+            if is_blocked(conn, email):
+                continue
+            conn.execute(
+                """UPDATE outreach_leads
+                   SET status='follow_up', current_step=0, next_follow_up=datetime('now'), updated_at=datetime('now')
+                   WHERE dot_number=?""",
+                (row["dot_number"],),
+            )
+            conn.execute(
+                "INSERT INTO outreach_events(dot_number,event_type,payload,created_at) VALUES(?,?,?,datetime('now'))",
+                (row["dot_number"], "reengage", "cooling period over — re-entered funnel step 1"),
+            )
+            count += 1
+        conn.commit()
+        if count:
+            print(f"reengagement sweep: {count} leads re-entered funnel")
+        return count
+    finally:
+        if own:
+            conn.close()
+
+
 def nurture_sweep() -> int:
     conn = connect()
     moved = 0
@@ -1634,6 +1684,7 @@ def maybe_auto_queue() -> None:
         conn.close()
     auto_queue_leads()
     nurture_sweep()
+    reengagement_sweep()
 
 
 @router.post("/api/ses/auto-queue")

@@ -167,6 +167,8 @@ def init_outreach_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_outreach_followup ON outreach_leads(next_follow_up);
             CREATE INDEX IF NOT EXISTS idx_events_dot ON outreach_events(dot_number, created_at);
             CREATE INDEX IF NOT EXISTS idx_sent_messages_created ON sent_messages(created_at);
+            CREATE INDEX IF NOT EXISTS idx_sent_dot ON sent_messages(dot_number);
+            CREATE INDEX IF NOT EXISTS idx_queue_status ON send_queue(status);
             """
         )
         sent_columns = {row["name"] for row in conn.execute("PRAGMA table_info(sent_messages)")}
