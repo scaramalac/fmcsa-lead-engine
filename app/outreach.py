@@ -1074,3 +1074,83 @@ def complete_task(task_id: int):
         return {"ok": True}
     finally:
         conn.close()
+
+
+@router.get("/api/outreach/call-list")
+def call_list():
+    """Power-dial list: positive replies and warm openers who haven't replied, scored and sorted."""
+    conn = connect()
+    try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        rows_out = rows(
+            conn,
+            """
+            WITH warm AS (
+                SELECT sm.dot_number,
+                       count(*) total_sends,
+                       sum(case when sm.opened_at IS NOT NULL then 1 else 0 end) opens,
+                       sum(coalesce(sm.click_count,0)) clicks,
+                       max(sm.opened_at) last_open
+                FROM sent_messages sm
+                WHERE sm.status='sent'
+                GROUP BY sm.dot_number
+            )
+            SELECT w.dot_number, w.opens, w.clicks, w.total_sends, w.last_open,
+                   l.legal_name company_name, l.company_officer, l.phone, l.cell_phone, l.phy_state state,
+                   l.power_units, l.authority_grant_date,
+                   ol.status pipeline_status,
+                   (SELECT classification FROM replies r WHERE r.dot_number=w.dot_number ORDER BY r.id DESC LIMIT 1) last_reply_cls,
+                   (SELECT max(created_at) FROM replies r WHERE r.dot_number=w.dot_number) last_reply_at
+            FROM warm w
+            JOIN outreach_leads ol ON ol.dot_number=w.dot_number
+            LEFT JOIN fmcsa.leads l ON l.dot_number=w.dot_number
+            WHERE w.opens > 0
+              AND ol.status NOT IN ('do_not_contact','not_interested','signed','active','nurture','bounced','unsubscribed')
+              AND NOT EXISTS (SELECT 1 FROM replies r WHERE r.dot_number=w.dot_number AND r.classification IN ('negative','negative-auto','not_interested'))
+            ORDER BY (case when EXISTS (SELECT 1 FROM replies r2 WHERE r2.dot_number=w.dot_number) then 100 else 0 end) + w.opens*2 + w.clicks*5 DESC
+            LIMIT 200
+            """,
+        )
+        for r in rows_out:
+            r["score"] = (100 if r.get("last_reply_at") else 0) + int(r.get("opens") or 0) * 2 + int(r.get("clicks") or 0) * 5
+        return {"rows": rows_out, "count": len(rows_out)}
+    finally:
+        conn.close()
+
+
+@router.post("/api/outreach/call-log")
+def log_call(payload: dict):
+    dot = str(payload.get("dot_number") or "").strip()
+    outcome = (payload.get("outcome") or "").strip()
+    notes = (payload.get("notes") or "").strip()
+    if not dot or outcome not in ("no_answer", "left_voicemail", "talked_interested", "talked_not_interested", "talked_callback", "wrong_number"):
+        raise HTTPException(status_code=422, detail="dot_number and valid outcome required")
+    conn = connect()
+    try:
+        ts = now_iso()
+        label = outcome.replace("_", " ")
+        conn.execute(
+            "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
+            (dot, "call_logged", "phone", f"Call outcome: {label}" + (f" — {notes}" if notes else ""), ts),
+        )
+        status_map = {
+            "talked_interested": "positive",
+            "talked_not_interested": "not_interested",
+            "talked_callback": "negotiating",
+        }
+        new_status = status_map.get(outcome)
+        if new_status:
+            conn.execute("UPDATE outreach_leads SET status=?,updated_at=? WHERE dot_number=?", (new_status, ts, dot))
+        if outcome in ("no_answer", "left_voicemail", "talked_callback"):
+            due = (datetime.utcnow() + timedelta(days=1 if outcome != "talked_callback" else 2)).strftime("%Y-%m-%d")
+            conn.execute(
+                "INSERT INTO tasks(dot_number,due_date,note,created_at) VALUES(?,?,?,?)",
+                (dot, due, f"Call back — last attempt: {label}" + (f" — {notes}" if notes else ""), ts),
+            )
+        if outcome == "talked_not_interested":
+            conn.execute("UPDATE send_queue SET status='cancelled',updated_at=? WHERE dot_number=? AND status='pending'", (ts, dot))
+        conn.execute("UPDATE outreach_leads SET last_contacted_at=?,updated_at=? WHERE dot_number=?", (ts, ts, dot))
+        conn.commit()
+        return {"ok": True, "status_set": new_status or ""}
+    finally:
+        conn.close()

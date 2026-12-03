@@ -1522,6 +1522,96 @@ async function loadInboundLeads() {
   });
 }
 
+
+let callListRows = [];
+let callListActiveDot = null;
+async function loadCallList() {
+  const queue = $('callListQueue');
+  if (!queue) return;
+  try {
+    const data = await fetchJson('/api/outreach/call-list');
+    callListRows = data.rows || [];
+    const badge = $('callListCount');
+    if (badge) badge.textContent = callListRows.length || '';
+    if (!callListRows.length) {
+      queue.innerHTML = '<div class="empty">No warm leads right now — they appear here when carriers open your emails.</div>';
+      $('callListActive').innerHTML = '<div class="empty">Nothing to dial.</div>';
+      return;
+    }
+    queue.innerHTML = callListRows.map((r, i) => `
+      <div class="cl-item${String(r.dot_number) === String(callListActiveDot) ? ' cl-selected' : ''}" data-dot="${esc(r.dot_number)}" data-idx="${i}">
+        <div class="cl-name">${esc(r.company_name || r.dot_number)}</div>
+        <div class="cl-sub">${r.opens} open${r.opens === 1 ? '' : 's'}${r.last_reply_at ? ' · <strong>replied</strong>' : ''}${r.state ? ' · ' + esc(r.state) : ''}</div>
+      </div>`).join('');
+    queue.querySelectorAll('.cl-item').forEach(el => el.addEventListener('click', () => {
+      callListActiveDot = el.dataset.dot;
+      renderCallListActive();
+      queue.querySelectorAll('.cl-item').forEach(x => x.classList.toggle('cl-selected', x.dataset.dot === el.dataset.dot));
+    }));
+    if (!callListActiveDot || !callListRows.find(r => String(r.dot_number) === String(callListActiveDot))) {
+      callListActiveDot = callListRows[0].dot_number;
+    }
+    renderCallListActive();
+  } catch (e) {
+    queue.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+  }
+}
+
+function renderCallListActive() {
+  const box = $('callListActive');
+  const r = callListRows.find(x => String(x.dot_number) === String(callListActiveDot));
+  if (!box || !r) return;
+  const phone = (r.cell_phone || r.phone || '').trim();
+  const officer = (r.company_officer || '').trim();
+  const first = officer ? officer.split(/\s+/)[0] : '';
+  box.innerHTML = `
+    <div class="cl-card">
+      <div class="cl-card-head">
+        <div>
+          <div class="cl-company">${esc(r.company_name || '')}</div>
+          <div class="cl-meta">DOT ${esc(r.dot_number)}${r.state ? ' · ' + esc(r.state) : ''}${r.power_units ? ' · ' + r.power_units + ' trucks' : ''}${officer ? ' · ' + esc(officer) : ''}</div>
+        </div>
+        <div class="cl-score">score ${r.score}</div>
+      </div>
+      <a class="cl-phone" href="tel:${esc(phone)}">${esc(phone || 'no phone on file')}</a>
+      <div class="cl-stats">${r.opens} email open${r.opens === 1 ? '' : 's'} · ${r.total_sends} sent${r.last_open ? ' · last open ' + esc(String(r.last_open).slice(0, 16).replace('T', ' ')) : ''}${r.last_reply_at ? ' · <strong>REPLIED ' + esc(String(r.last_reply_at).slice(0, 10)) + '</strong>' : ''}</div>
+      ${first ? `<div class="cl-script">Opener: "Hi ${esc(first)}, this is Stan from Truck Provider — you opened a couple of my emails about flatbed dispatch. Got two minutes?"</div>` : ''}
+      <textarea id="callNotes" rows="2" placeholder="Notes from the call…"></textarea>
+      <div class="cl-outcomes">
+        <button class="button secondary cl-outcome" data-outcome="no_answer">No answer</button>
+        <button class="button secondary cl-outcome" data-outcome="left_voicemail">Voicemail</button>
+        <button class="button secondary cl-outcome" data-outcome="talked_callback">Call back later</button>
+        <button class="button secondary cl-outcome" data-outcome="wrong_number">Wrong number</button>
+        <button class="button primary cl-outcome" data-outcome="talked_interested">Interested!</button>
+        <button class="button danger cl-outcome" data-outcome="talked_not_interested">Not interested</button>
+      </div>
+      <div class="cl-nav-row"><button class="button secondary" id="clSkip">Skip →</button><span class="muted" id="clStatus"></span></div>
+    </div>`;
+  box.querySelectorAll('.cl-outcome').forEach(btn => btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    try {
+      const res = await postJson('/api/outreach/call-log', {
+        dot_number: r.dot_number,
+        outcome: btn.dataset.outcome,
+        notes: ($('callNotes')?.value || '').trim(),
+      });
+      showToast(btn.dataset.outcome === 'talked_interested' ? 'Logged — moved to positive. Follow up fast!' : 'Call logged');
+      callListRows = callListRows.filter(x => String(x.dot_number) !== String(r.dot_number));
+      callListActiveDot = callListRows.length ? callListRows[0].dot_number : null;
+      await loadCallList();
+    } catch (e) { showToast(e.message); btn.disabled = false; }
+  }));
+  const skip = $('clSkip');
+  if (skip) skip.addEventListener('click', () => {
+    const idx = callListRows.findIndex(x => String(x.dot_number) === String(callListActiveDot));
+    if (callListRows.length > 1) {
+      callListActiveDot = callListRows[(idx + 1) % callListRows.length].dot_number;
+      renderCallListActive();
+      $('callListQueue')?.querySelectorAll('.cl-item').forEach(x => x.classList.toggle('cl-selected', x.dataset.dot === String(callListActiveDot)));
+    }
+  });
+}
+
 function switchView(viewId) {
   document.querySelectorAll('.view-section').forEach(v => v.classList.toggle('hidden', v.id !== viewId));
   document.querySelectorAll('.nav-tab').forEach(t => t.classList.toggle('active', t.dataset.view === viewId));
@@ -1551,6 +1641,8 @@ function switchView(viewId) {
     loadDashboard().catch(() => {});
   } else if (viewId === 'pipelineView') {
     loadPipeline().catch(() => {});
+  } else if (viewId === 'calllistView') {
+    loadCallList().catch(() => {});
   }
 }
 
@@ -1807,6 +1899,7 @@ async function populateTagFilter() {
 
 function wireCrmEvents() {
   document.querySelectorAll('.nav-tab').forEach(btn => btn.addEventListener('click', () => switchView(btn.dataset.view)));
+  $('reloadCallListBtn')?.addEventListener('click', () => loadCallList().catch(e => showToast(e.message)));
 
   $('queueSort')?.addEventListener('change', () => loadOutreachQueue().catch(e => showToast(e.message)));
   $('reloadActivityBtn')?.addEventListener('click', () => loadActivity().catch(e => showToast(e.message)));

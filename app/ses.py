@@ -1936,6 +1936,46 @@ def send_morning_digest(conn: sqlite3.Connection, settings: dict[str, str]) -> b
     return send_notification(conn, settings, f"FMCSA daily digest — {yesterday}", "\n".join(lines))
 
 
+def check_send_stall(conn, settings: dict[str, str]) -> None:
+    """Alert once per day if sends have stalled during the sending window while work is pending."""
+    try:
+        if not send_window_open(settings):
+            return
+        last_alert = get_setting(conn, "stall_alert_date") or ""
+        today = now_iso()[:10]
+        if last_alert == today:
+            return
+        row = conn.execute("SELECT max(created_at) last_sent FROM sent_messages WHERE status='sent'").fetchone()
+        last_sent = row["last_sent"] if row else None
+        due = conn.execute("SELECT count(*) FROM send_queue WHERE status='pending' AND scheduled_at<=?", (now_iso(),)).fetchone()[0]
+        if not due:
+            return
+        stalled = True
+        if last_sent:
+            try:
+                from datetime import datetime as dt
+                last_dt = dt.fromisoformat(str(last_sent).replace("Z", ""))
+                age_h = (dt.utcnow() - last_dt).total_seconds() / 3600
+                stalled = age_h > 2
+            except Exception:
+                stalled = True
+        if stalled:
+            conn.execute(
+                "INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('stall_alert_date',?,datetime('now'))", (today,)
+            )
+            conn.commit()
+            send_notification(
+                conn, settings,
+                "ALERT: sending appears stalled",
+                f"No emails sent in 2+ hours during the sending window, but {due} emails are due in the queue.\n\n"
+                f"Last successful send: {last_sent or 'never'}\n\n"
+                "Check the portal's Email sending tab for errors — common causes: SES throttle, sender account issues, or service crash.\n"
+                "Portal: https://portal.truck-provider.com",
+            )
+    except Exception:
+        pass
+
+
 async def staggered_sender_loop() -> None:
     global _last_imap_poll
     while True:
@@ -1967,6 +2007,16 @@ async def staggered_sender_loop() -> None:
                 pass
             try:
                 await asyncio.to_thread(maybe_auto_queue)
+            except Exception:
+                pass
+            try:
+                def _stall():
+                    c = connect()
+                    try:
+                        check_send_stall(c, ses_settings(c))
+                    finally:
+                        c.close()
+                await asyncio.to_thread(_stall)
             except Exception:
                 pass
         await asyncio.sleep(15)

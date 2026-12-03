@@ -31,6 +31,7 @@
       <button class="nav-tab" data-view="leadsView">Lead search</button>
       <button class="nav-tab" data-view="outreachView">Outreach queue <span id="queueCount" class="nav-count"></span></button>
       <button class="nav-tab" data-view="inboundView">Inbound leads <span id="inboundCount" class="nav-count"></span></button>
+      <button class="nav-tab" data-view="calllistView">Call list <span id="callListCount" class="nav-count"></span></button>
       <button class="nav-tab" data-view="pipelineView">Pipeline</button>
       <button class="nav-tab" data-view="templatesView">Templates & funnels</button>
       <button class="nav-tab" data-view="sendingView">Email sending</button>
@@ -321,6 +322,22 @@
           <thead><tr><th>Applicant</th><th>Contact</th><th>Equipment</th><th>Authority</th><th>Message</th><th>Applied</th><th>Status</th></tr></thead>
           <tbody id="inboundBody"><tr><td colspan="7" class="empty">Loading…</td></tr></tbody>
         </table>
+      </div>
+    </section>
+
+    <section class="view-section hidden" id="calllistView">
+      <div class="crm-panel">
+        <div class="section-header">
+          <div>
+            <h2>Power call list</h2>
+            <p>Warm leads — opened your emails but haven't replied. Highest-value first. Log the outcome, auto-advance to the next.</p>
+          </div>
+          <div class="section-actions"><button id="reloadCallListBtn" class="button secondary">Reload</button></div>
+        </div>
+        <div class="calllist-layout">
+          <div class="calllist-queue" id="callListQueue"><div class="empty">Loading…</div></div>
+          <div class="calllist-active" id="callListActive"><div class="empty">Select a lead on the left to start dialing.</div></div>
+        </div>
       </div>
     </section>
 

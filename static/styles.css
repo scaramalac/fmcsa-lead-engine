@@ -374,3 +374,24 @@ td.row-select { width: 36px; }
 .button.small { padding: 5px 12px; font-size: 12px; }
 .button.danger { color: #dc2626; border-color: #fecaca; }
 .bulk-check-cell { width: 30px; text-align: center; }
+
+/* Power call list */
+.calllist-layout { display: grid; grid-template-columns: 300px 1fr; gap: 18px; align-items: start; }
+.calllist-queue { max-height: 70vh; overflow-y: auto; border: 1px solid var(--border,#e5e7eb); border-radius: 12px; background: #fff; }
+.cl-item { padding: 10px 14px; border-bottom: 1px solid #f1f5f9; cursor: pointer; }
+.cl-item:hover { background: #f8faff; }
+.cl-item.cl-selected { background: #eef2ff; border-left: 3px solid #6366f1; }
+.cl-name { font-weight: 600; font-size: 0.9rem; }
+.cl-sub { font-size: 0.78rem; color: #64748b; margin-top: 2px; }
+.cl-card { background: #fff; border: 1px solid var(--border,#e5e7eb); border-radius: 14px; padding: 22px; }
+.cl-card-head { display: flex; justify-content: space-between; align-items: flex-start; }
+.cl-company { font-size: 1.25rem; font-weight: 700; }
+.cl-meta { color: #64748b; font-size: 0.85rem; margin-top: 4px; }
+.cl-score { background: #eef2ff; color: #4f46e5; border-radius: 999px; padding: 4px 12px; font-size: 0.8rem; font-weight: 600; }
+.cl-phone { display: block; font-size: 1.6rem; font-weight: 700; color: #4f46e5; text-decoration: none; margin: 14px 0 6px; }
+.cl-stats { font-size: 0.85rem; color: #475569; margin-bottom: 10px; }
+.cl-script { background: #f8fafc; border-left: 3px solid #6366f1; padding: 10px 14px; border-radius: 8px; font-size: 0.88rem; color: #334155; margin: 8px 0 12px; font-style: italic; }
+.cl-outcomes { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.cl-nav-row { margin-top: 12px; display: flex; align-items: center; gap: 12px; }
+.button.danger { background: #dc2626; color: #fff; }
+@media (max-width: 900px) { .calllist-layout { grid-template-columns: 1fr; } }
