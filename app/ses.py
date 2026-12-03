@@ -1947,7 +1947,7 @@ async def staggered_sender_loop() -> None:
             await asyncio.to_thread(process_send_queue, 3)
         except Exception:
             pass
-        if time.time() - _last_imap_poll > 300:
+        if time.time() - _last_imap_poll > 60:
             _last_imap_poll = time.time()
             try:
                 await asyncio.to_thread(imap_poll_once)
