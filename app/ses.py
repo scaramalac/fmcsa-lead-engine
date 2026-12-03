@@ -1778,6 +1778,10 @@ def send_notification(conn: sqlite3.Connection, settings: dict[str, str], subjec
 
 def send_morning_digest(conn: sqlite3.Connection, settings: dict[str, str]) -> bool:
     yesterday = (date.today() - timedelta(days=1)).isoformat()
+    try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+    except Exception:
+        pass
     row = conn.execute(
         "SELECT count(*) sent, sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened, sum(case when replied_at is not null then 1 else 0 end) replied, sum(case when bounced_at is not null then 1 else 0 end) bounced FROM sent_messages WHERE status='sent' AND substr(created_at,1,10)=?",
         (yesterday,),
@@ -1817,6 +1821,16 @@ def send_morning_digest(conn: sqlite3.Connection, settings: dict[str, str]) -> b
         dsent = int(d["sent"] or 0)
         rate = round(100.0 * int(d["bnc"] or 0) / dsent, 1) if dsent else 0.0
         lines.append(f"  {d['d']}: {dsent} sent, bounce {rate}%")
+    if positive_waiting:
+        lines += ["", f"!!! {positive_waiting} POSITIVE replies still waiting — call them today, speed wins these deals"]
+    if tasks_due:
+        lines += ["", "Tasks due/overdue:"]
+        for t in tasks_due:
+            lines.append(f"  • {t['note'][:60]} — {t['legal_name'] or ''} ({t['due_date']})")
+    if hot_leads_digest:
+        lines += ["", "Warm leads to call today (opened, no reply yet):"]
+        for hl in hot_leads_digest:
+            lines.append(f"  • {(hl['legal_name'] or '')[:40]} — {hl['phone'] or 'no phone'} — opened {hl['opens']}x")
     lines += [
         "",
         f"All-time sent: {totals} · queue pending: {queue}",
