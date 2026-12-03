@@ -26,7 +26,7 @@ const els = {
   drawerBackdrop: $('drawerBackdrop'), drawerClose: $('drawerClose'), detailContent: $('detailContent'),
   outreachBody: $('outreachBody'), queueStatus: $('queueStatus'), queueSearch: $('queueSearch'), exportQueueBtn: $('exportQueueBtn'), queueCount: $('queueCount'),
   inboundBody: $('inboundBody'), inboundStatusFilter: $('inboundStatusFilter'), inboundCount: $('inboundCount'),
-  templateList: $('templateList'), templateId: $('templateId'), templateChannel: $('templateChannel'), templateName: $('templateName'), templateSubject: $('templateSubject'), templateBody: $('templateBody'), saveTemplateBtn: $('saveTemplateBtn'), newTemplateBtn: $('newTemplateBtn'), deleteTemplateBtn: $('deleteTemplateBtn'), deleteSequenceBtn: $('deleteSequenceBtn'),
+  templateList: $('templateList'), templateId: $('templateId'), templateChannel: $('templateChannel'), templateName: $('templateName'), templateSubject: $('templateSubject'), templateBody: $('templateBody'), saveTemplateBtn: $('saveTemplateBtn'), newTemplateBtn: $('newTemplateBtn'), testSpintaxBtn: $('testSpintaxBtn'), spintaxPreview: $('spintaxPreview'), deleteTemplateBtn: $('deleteTemplateBtn'), deleteSequenceBtn: $('deleteSequenceBtn'),
   sequenceList: $('sequenceList'), sequenceId: $('sequenceId'), sequenceName: $('sequenceName'), sequenceDescription: $('sequenceDescription'), sequenceSteps: $('sequenceSteps'), saveSequenceBtn: $('saveSequenceBtn'), newSequenceBtn: $('newSequenceBtn'), seqPositiveBranch: $('seqPositiveBranch'), seqNegativeBranch: $('seqNegativeBranch'), stepRows: $('stepRows'), addStepBtn: $('addStepBtn'),
   bulkBar: $('bulkBar'), selectedCount: $('selectedCount'), bulkCampaign: $('bulkCampaign'), bulkSequence: $('bulkSequence'), bulkTemplate: $('bulkTemplate'), queueSelectedBtn: $('queueSelectedBtn'), sendSelectedBtn: $('sendSelectedBtn'), selectPage: $('selectPage'),
   sesStatusCards: $('sesStatusCards'), sesProvider: $('sesProvider'), sesRegion: $('sesRegion'), sesDailyLimit: $('sesDailyLimit'), sesSenderName: $('sesSenderName'), sesSenderEmail: $('sesSenderEmail'), sesSmtpUsername: $('sesSmtpUsername'), sesReplyTo: $('sesReplyTo'), sesTestRecipient: $('sesTestRecipient'), sesPostalAddress: $('sesPostalAddress'),
@@ -1247,6 +1247,33 @@ async function loadDueTasksStrip() {
   } catch { strip.style.display = 'none'; }
 }
 
+function resolveSpintax(text) {
+  let out = text;
+  let guard = 0;
+  while (guard++ < 200) {
+    const m = out.match(/\{([^{}]*)\|([^{}]*)\}/);
+    if (!m) break;
+    const inner = m[0].slice(1, -1);
+    const parts = inner.split('|');
+    const pick = parts[Math.floor(Math.random() * parts.length)];
+    out = out.slice(0, m.index) + pick + out.slice(m.index + m[0].length);
+  }
+  return out;
+}
+
+function testSpintax() {
+  if (!els.spintaxPreview) return;
+  const subject = els.templateSubject.value || '';
+  const body = els.templateBody.value || '';
+  if (!body.trim() && !subject.trim()) return showToast('Nothing to test yet');
+  const samples = [];
+  for (let i = 0; i < 3; i++) {
+    samples.push(`<div class="spintax-sample"><div class="spintax-h">Variant ${i + 1}</div><strong>${esc(resolveSpintax(subject))}</strong><br><br>${esc(resolveSpintax(body))}</div>`);
+  }
+  els.spintaxPreview.innerHTML = samples.join('');
+  els.spintaxPreview.style.display = '';
+}
+
 async function loadInboundLeads() {
   if (!els.inboundBody) return;
   const data = await fetchJson('/api/inbound-leads');
@@ -1317,6 +1344,7 @@ function wireCrmEvents() {
     window.location.href = '/api/outreach/export.csv?' + p.toString();
   });
   els.saveTemplateBtn.addEventListener('click', saveTemplate);
+  if (els.testSpintaxBtn) els.testSpintaxBtn.addEventListener('click', testSpintax);
   if (els.deleteTemplateBtn) els.deleteTemplateBtn.addEventListener('click', deleteTemplate);
   if (els.deleteSequenceBtn) els.deleteSequenceBtn.addEventListener('click', deleteSequence);
   els.newTemplateBtn.addEventListener('click', newTemplate);
