@@ -43,6 +43,7 @@ async def public_access_guard(request, call_next):
     valid_query_token = request.query_params.get("access_token") == token
     if request.cookies.get("fmcsa_access") == token or valid_query_token:
         response = await call_next(request)
+        response.headers["Cache-Control"] = "no-cache"
         if valid_query_token:
             response.set_cookie("fmcsa_access", token, max_age=30 * 24 * 3600, httponly=True, samesite="lax")
         return response
