@@ -13,9 +13,10 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.google_auth import auth_configured, router as google_auth_router, valid_google_cookie
 from app.outreach import OUTREACH_DB_PATH, init_outreach_db, router as outreach_router
 from app.ses import router as ses_router, start_staggered_sender
 
@@ -28,6 +29,7 @@ app = FastAPI(title="FMCSA Lead Engine MVP")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 app.include_router(outreach_router)
 app.include_router(ses_router)
+app.include_router(google_auth_router)
 
 
 @app.on_event("startup")
@@ -38,8 +40,13 @@ async def start_background_workers():
 @app.middleware("http")
 async def public_access_guard(request, call_next):
     token = os.environ.get("PUBLIC_ACCESS_TOKEN")
-    if not token or request.url.path == "/api/ses/events" or request.url.path.startswith("/api/track/open/") or request.url.path.startswith("/api/unsub/") or request.url.path.startswith("/api/click/"):
+    open_paths = request.url.path == "/api/ses/events" or request.url.path.startswith("/api/track/open/") or request.url.path.startswith("/api/unsub/") or request.url.path.startswith("/api/click/") or request.url.path.startswith("/auth/")
+    if not token or open_paths:
         return await call_next(request)
+    if auth_configured() and valid_google_cookie(request):
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
     valid_query_token = request.query_params.get("access_token") == token
     if request.cookies.get("fmcsa_access") == token or valid_query_token:
         response = await call_next(request)
@@ -47,6 +54,8 @@ async def public_access_guard(request, call_next):
         if valid_query_token:
             response.set_cookie("fmcsa_access", token, max_age=30 * 24 * 3600, httponly=True, samesite="lax")
         return response
+    if auth_configured() and not request.url.path.startswith("/api/"):
+        return RedirectResponse("/auth/login", status_code=302)
     return PlainTextResponse("Missing or invalid access token", status_code=401)
 
 refresh_state: dict[str, Any] = {"running": False, "started_at": None, "finished_at": None, "returncode": None, "log_tail": ""}
