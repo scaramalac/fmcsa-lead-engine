@@ -902,9 +902,10 @@ def lead_timeline(dot_number: str):
     conn = connect()
     try:
         items: list[dict[str, Any]] = []
-        for r in conn.execute("SELECT subject, opened_at, open_count, replied_at, bounced_at, created_at, status FROM sent_messages WHERE dot_number=? ORDER BY created_at DESC LIMIT 100", (dot_number,)):
+        for r in conn.execute("SELECT id, subject, opened_at, open_count, replied_at, bounced_at, created_at, status FROM sent_messages WHERE dot_number=? ORDER BY created_at DESC LIMIT 100", (dot_number,)):
             items.append({
                 "kind": "email_sent",
+                "message_id": r["id"],
                 "ts": r["created_at"],
                 "title": r["subject"] or "Email sent",
                 "detail": f"opened {int(r['open_count'] or 0)}x" if r["opened_at"] else ("bounced" if r["bounced_at"] else "sent"),

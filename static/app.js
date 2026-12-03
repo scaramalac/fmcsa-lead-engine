@@ -557,8 +557,23 @@ async function loadOutreachEvents(dot) {
         if (ev.classification === 'positive') extra = ' <span class="tl-good">positive</span>';
         else if (ev.classification) extra = ` <span class="tl-bad">${esc(ev.classification)}</span>`;
       }
-      return `<div class="tl-row"><span class="tl-icon">${icon}</span><div><strong>${esc(ev.title)}</strong>${extra}<br><span class="muted">${esc((ev.ts || '').slice(0,16).replace('T',' '))}${ev.detail && ev.kind !== 'email_sent' ? ' · ' + esc(ev.detail) : ''}</span></div></div>`;
+      const expandable = ev.kind === 'email_sent' && ev.message_id;
+      return `<div class="tl-row${expandable ? ' tl-expandable' : ''}"${expandable ? ` data-mid="${ev.message_id}"` : ''}><span class="tl-icon">${icon}</span><div><strong>${esc(ev.title)}</strong>${extra}${expandable ? ' <span class="tl-view">view email</span>' : ''}<br><span class="muted">${esc((ev.ts || '').slice(0,16).replace('T',' '))}${ev.detail && ev.kind !== 'email_sent' ? ' · ' + esc(ev.detail) : ''}</span><div class="tl-body hidden"></div></div></div>`;
     }).join('');
+    box.querySelectorAll('.tl-expandable').forEach(row => row.addEventListener('click', async () => {
+      const body = row.querySelector('.tl-body');
+      if (!body) return;
+      if (!body.classList.contains('hidden')) { body.classList.add('hidden'); return; }
+      if (!body.dataset.loaded) {
+        body.textContent = 'Loading…';
+        try {
+          const msg = await fetchJson('/api/ses/messages/' + row.dataset.mid + '/body');
+          body.textContent = msg.body_text || '(no body stored)';
+          body.dataset.loaded = '1';
+        } catch (e) { body.textContent = 'Could not load email.'; }
+      }
+      body.classList.remove('hidden');
+    }));
   } catch {
     box.textContent = 'No activity yet.';
   }

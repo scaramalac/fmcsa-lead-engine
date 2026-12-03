@@ -2617,6 +2617,18 @@ def reply_to_carrier(payload: dict[str, Any], request: Request):
 
 
 
+@router.get("/api/ses/messages/{message_id}/body")
+def sent_message_body(message_id: int):
+    conn = connect()
+    try:
+        row = conn.execute("SELECT subject, body, recipient, created_at FROM sent_messages WHERE id=?", (message_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "message not found")
+        return {"subject": row["subject"], "body_text": row["body"], "recipient": row["recipient"], "created_at": row["created_at"]}
+    finally:
+        conn.close()
+
+
 @router.get("/api/ses/period-stats")
 def period_stats(period: str = "today"):
     conn = connect()
