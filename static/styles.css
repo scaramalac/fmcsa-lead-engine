@@ -338,3 +338,13 @@ td.row-select { width: 36px; }
 .hot-hot { background: #fef2f2; color: var(--red); border: 1px solid #fecaca; }
 .hot-warm { background: #fffbeb; color: var(--amber); border: 1px solid #fde68a; }
 .hot-good { background: #ecfdf5; color: var(--green); border: 1px solid #a7f3d0; }
+
+/* ── Dashboard ──────────────────────── */
+.dash-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.dash-card-wide { grid-column: 1 / -1; }
+.dash-list { padding: 8px 10px 12px; max-height: 300px; overflow-y: auto; }
+.dash-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 10px; border-radius: 10px; cursor: pointer; transition: background .13s; font-size: 13px; }
+.dash-row:hover { background: #f5f7ff; }
+.dash-row .muted { font-size: 12px; margin-top: 2px; }
+.dash-empty { padding: 18px 12px; color: var(--muted); font-size: 13px; text-align: center; }
+@media (max-width: 1000px) { .dash-grid { grid-template-columns: 1fr; } }

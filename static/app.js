@@ -1399,6 +1399,8 @@ function switchView(viewId) {
     loadSesDomains();
   } else if (viewId === 'activityView') {
     loadActivity().catch(() => {});
+  } else if (viewId === 'dashboardView') {
+    loadDashboard().catch(() => {});
   }
 }
 
@@ -1509,6 +1511,63 @@ function renderHotPipeline() {
   }));
 }
 
+
+async function loadDashboard() {
+  const greet = $('dashGreeting');
+  if (!greet) return;
+  const hr = new Date().getHours();
+  greet.textContent = hr < 12 ? 'Morning briefing' : hr < 18 ? 'Afternoon briefing' : 'Evening briefing';
+  $('dashDateLine').textContent = new Date().toLocaleDateString('en-US', {weekday: 'long', month: 'long', day: 'numeric'});
+  try {
+    const [meta, today, replies, warm, tasks, inbound] = await Promise.all([
+      fetchJson('/api/outreach/meta').catch(() => null),
+      fetchJson('/api/outreach/today-preview').catch(() => null),
+      fetchJson('/api/ses/replies?limit=100').catch(() => ({rows: []})),
+      fetchJson('/api/ses/warm-leads').catch(() => ({rows: []})),
+      fetchJson('/api/outreach/tasks').catch(() => ({rows: []})),
+      fetchJson('/api/inbound-leads').catch(() => ({rows: []})),
+    ]);
+    const unclassified = (replies.rows || []).filter(r => !r.classification);
+    const counts = (meta && meta.counts) || {};
+    const hot = (counts.positive || 0) + (counts.interested || 0) + (counts.negotiating || 0);
+    const dueTasks = (tasks.rows || []).filter(t => !t.due_date || t.due_date <= new Date().toISOString().slice(0, 10));
+    const newInbound = (inbound.rows || []).filter(r => r.status === 'new');
+    const stats = [
+      [today ? today.sent_today : '—', 'sent today', ''],
+      [today ? today.total_pending : '—', 'in queue', ''],
+      [unclassified.length, 'replies to classify', unclassified.length ? 'warn' : ''],
+      [hot, 'hot pipeline', hot ? 'good' : ''],
+      [(warm.rows || []).length, 'warm leads', (warm.rows || []).length ? 'good' : ''],
+      [newInbound.length, 'new applications', newInbound.length ? 'good' : ''],
+    ];
+    $('dashStats').innerHTML = stats.map(([n, l, cls]) =>
+      `<div class="ana-stat${cls === 'warn' && n ? ' ana-warn' : ''}"><div class="ana-num">${n}</div><div class="ana-lbl">${l}</div></div>`
+    ).join('');
+
+    $('dashReplies').innerHTML = unclassified.length
+      ? unclassified.slice(0, 5).map(r => `<div class="dash-row" data-goto="sendingView"><div><strong>${esc(r.company_name || r.sender)}</strong><div class="muted">${esc((r.snippet || '').slice(0, 90))}</div></div><span class="muted">${esc((r.created_at || '').slice(5, 10))}</span></div>`).join('')
+      : '<div class="dash-empty">Inbox zero — nothing waiting.</div>';
+
+    const warmRows = (warm.rows || []).slice(0, 5);
+    $('dashWarm').innerHTML = warmRows.length
+      ? warmRows.map(w => `<div class="dash-row" data-dot="${esc(w.dot_number)}"><div><strong>${esc(w.company || w.dot_number)}</strong><div class="muted">${w.total_opens} opens · ${esc(w.phone || '')}</div></div><span class="score-pill score-warm">call</span></div>`).join('')
+      : '<div class="dash-empty">No warm leads right now — they appear as carriers open emails.</div>';
+
+    $('dashTasks').innerHTML = dueTasks.length
+      ? dueTasks.slice(0, 5).map(t => `<div class="dash-row" data-dot="${esc(t.dot_number)}"><div><strong>${esc(t.company || t.dot_number)}</strong><div class="muted">${esc(t.note)}</div></div><span class="task-due${t.due_date < new Date().toISOString().slice(0,10) ? ' task-overdue' : ''}">${esc(t.due_date || 'today')}</span></div>`).join('')
+      : '<div class="dash-empty">No tasks due. Add them from any lead drawer.</div>';
+
+    $('dashInbound').innerHTML = newInbound.length
+      ? newInbound.slice(0, 5).map(l => `<div class="dash-row" data-goto="inboundView"><div><strong>${esc(l.name)}</strong><div class="muted">${esc(l.equipment || '')} · ${esc(l.phone || '')}</div></div><span class="score-pill score-hot">new</span></div>`).join('')
+      : '<div class="dash-empty">No new applications — share truck-provider.com.</div>';
+
+    document.querySelectorAll('#dashboardView .dash-row[data-goto]').forEach(row => row.addEventListener('click', () => switchView(row.dataset.goto)));
+    document.querySelectorAll('#dashboardView .dash-row[data-dot]').forEach(row => row.addEventListener('click', () => openDetail(row.dataset.dot)));
+  } catch (e) {
+    $('dashStats').innerHTML = `<div class="ana-note">${esc(e.message)}</div>`;
+  }
+}
+
 function wireCrmEvents() {
   document.querySelectorAll('.nav-tab').forEach(btn => btn.addEventListener('click', () => switchView(btn.dataset.view)));
 
@@ -1565,6 +1624,7 @@ function wireCrmEvents() {
 wireEvents();
 wireCrmEvents();
 renderSavedFilters();
+loadDashboard().catch(() => {});
 ensureCrmMeta().then(() => {
   renderTemplateList();
   renderSequenceList();

@@ -27,7 +27,8 @@
     </header>
 
     <nav class="app-nav" aria-label="Workspace navigation">
-      <button class="nav-tab active" data-view="leadsView">Lead search</button>
+      <button class="nav-tab active" data-view="dashboardView">Dashboard</button>
+      <button class="nav-tab" data-view="leadsView">Lead search</button>
       <button class="nav-tab" data-view="outreachView">Outreach queue <span id="queueCount" class="nav-count"></span></button>
       <button class="nav-tab" data-view="inboundView">Inbound leads <span id="inboundCount" class="nav-count"></span></button>
       <button class="nav-tab" data-view="templatesView">Templates & funnels</button>
@@ -42,7 +43,32 @@
       <div class="stat-card skeleton"></div>
     </section>
 
-    <main class="workspace view-section" id="leadsView">
+    <section class="view-section" id="dashboardView">
+      <div class="dash-grid">
+        <div class="crm-panel dash-card-wide">
+          <div class="section-header"><div><h2 id="dashGreeting">Morning briefing</h2><p id="dashDateLine"></p></div></div>
+          <div class="ana-strip" id="dashStats" style="padding:6px 18px 18px"></div>
+        </div>
+        <div class="crm-panel">
+          <div class="section-header"><div><h2>Needs your attention</h2><p>Replies awaiting classification — each one is a carrier who wrote back.</p></div></div>
+          <div id="dashReplies" class="dash-list">Loading…</div>
+        </div>
+        <div class="crm-panel">
+          <div class="section-header"><div><h2>Warm leads to call</h2><p>Opened your emails, never replied — highest-value manual calls.</p></div></div>
+          <div id="dashWarm" class="dash-list">Loading…</div>
+        </div>
+        <div class="crm-panel">
+          <div class="section-header"><div><h2>Tasks due</h2><p>Your follow-up reminders.</p></div></div>
+          <div id="dashTasks" class="dash-list">Loading…</div>
+        </div>
+        <div class="crm-panel">
+          <div class="section-header"><div><h2>Inbound applications</h2><p>Fresh sign-ups from truck-provider.com.</p></div></div>
+          <div id="dashInbound" class="dash-list">Loading…</div>
+        </div>
+      </div>
+    </section>
+
+    <main class="workspace view-section hidden" id="leadsView">
       <aside class="filters-panel">
         <div class="panel-title">Lead filters</div>
         <div class="saved-filters"><select id="savedFilterSelect"><option value="">Saved filters…</option></select><button id="saveFilterBtn" class="button ghost" type="button" title="Save current filters">Save</button></div>
