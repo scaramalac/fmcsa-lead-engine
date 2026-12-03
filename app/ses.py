@@ -761,7 +761,7 @@ def enroll_in_sequence(conn: sqlite3.Connection, dot: str, sequence_id: int, kee
 OPTOUT_REPLY_RE = re.compile(r"\b(unsubscribe|remove me|stop emailing|do not contact|don't contact|opt.?out)\b", re.IGNORECASE)
 NEGATIVE_REPLY_RE = re.compile(r"\b(unsubscribe|remove me|not interested|stop emailing|do not contact|don't contact|no thanks|opt.?out|wrong person|leave me alone|stop contacting|take me off)\b", re.IGNORECASE)
 OOO_REPLY_RE = re.compile(r"out of office|automatic reply|auto-?reply|on vacation|away from (the )?office|will return|maternity leave|paternity leave|limited access to (my )?email|currently out of the office|en vacances|fuera de la oficina", re.I)
-POSITIVE_REPLY_RE = re.compile(r"\b(interested|send (me |us )?(over |the )?(details|info|information|terms)|tell me more|sounds good|let'?s talk|call me|sign me up|how do (i|we) (start|sign up|get started)|when can (i|we) start|yes[,!.\s]|i'?m in|count me in|more details|what are the terms|how does it work)\b", re.IGNORECASE)
+POSITIVE_REPLY_RE = re.compile(r"\b(interested|send (me |us )?(over |the )?(details|info|information|terms)|tell me more|sounds good|let'?s talk|call me|sign me up|how do (i|we) (start|sign up|get started)|when can (i|we) start|yes[,!.\s]|i'?m in|count me in|more details|what are the terms|how does it work|how much|what('s| is| are) the (rate|rates|cost|price|pricing|fee|percentage|split)|what do (i|you) need|send (me )?(the )?(application|paperwork|contract)|where do i sign|pricing\??|still have (spots|trucks|openings))\b", re.IGNORECASE)
 
 
 def send_window_open(settings: dict[str, str]) -> bool:
@@ -1686,6 +1686,7 @@ def send_morning_digest(conn: sqlite3.Connection, settings: dict[str, str]) -> b
     inbound_new = conn.execute("SELECT count(*) c FROM inbound_leads WHERE status='new'").fetchone()["c"]
     replies_y = conn.execute("SELECT count(*) c FROM replies WHERE substr(created_at,1,10)=?", (yesterday,)).fetchone()["c"]
     unclassified = conn.execute("SELECT count(*) c FROM replies WHERE coalesce(classification,'')=''").fetchone()["c"]
+    complaints = conn.execute("SELECT count(*) c FROM sent_messages WHERE complained_at IS NOT NULL").fetchone()["c"]
     domains = conn.execute(
         """
         SELECT lower(substr(sa.sender_email, instr(sa.sender_email,'@')+1)) d,
@@ -1706,6 +1707,7 @@ def send_morning_digest(conn: sqlite3.Connection, settings: dict[str, str]) -> b
         "",
         f"Landing page applications yesterday: {inbound}  (total awaiting response: {inbound_new})",
         f"Replies awaiting classification: {unclassified}",
+        f"Spam complaints (hard limit 0.3%): {complaints}",
         "",
         "Domain health (3 days):",
     ]
@@ -2290,7 +2292,8 @@ def ses_analytics():
                    sum(coalesce(open_count,0)) total_opens,
                    sum(case when clicked_at is not null then 1 else 0 end) clicked,
                    sum(case when replied_at is not null then 1 else 0 end) replied,
-                   sum(case when bounced_at is not null then 1 else 0 end) bounced
+                   sum(case when bounced_at is not null then 1 else 0 end) bounced,
+                   sum(case when complained_at is not null then 1 else 0 end) complained
             FROM sent_messages WHERE status='sent'
             """,
         ).fetchone()
@@ -2401,7 +2404,20 @@ def ses_analytics():
             row["open_rate"] = round(100.0 * int(row["opened"] or 0) / total, 1) if total else 0.0
             row["reply_rate"] = round(100.0 * int(row["replied"] or 0) / total, 1) if total else 0.0
             row["label"] = step_names.get(int(row["step_order"]), f"Step {row['step_order']}")
-        return {"per_template": per_template, "totals": dict(totals) if totals else {}, "per_day": per_day, "queue": queue_stat, "per_domain": per_domain, "funnel": funnel, "per_week": per_week, "per_state": per_state, "per_step": per_step}
+        per_hour = rows(
+            conn,
+            """
+            SELECT substr(created_at,12,2) hour, count(*) sent,
+                   sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened,
+                   sum(case when replied_at is not null then 1 else 0 end) replied
+            FROM sent_messages WHERE status='sent' GROUP BY hour ORDER BY hour
+            """,
+        )
+        for row in per_hour:
+            t = int(row["sent"] or 0)
+            row["open_rate"] = round(100.0 * int(row["opened"] or 0) / t, 1) if t else 0.0
+            row["reply_rate"] = round(100.0 * int(row["replied"] or 0) / t, 1) if t else 0.0
+        return {"per_template": per_template, "totals": dict(totals) if totals else {}, "per_day": per_day, "queue": queue_stat, "per_domain": per_domain, "funnel": funnel, "per_week": per_week, "per_state": per_state, "per_step": per_step, "per_hour": per_hour}
     finally:
         conn.close()
 

@@ -1121,6 +1121,18 @@ async function loadSesAnalytics() {
       h += '</tbody></table></div>';
     }
 
+    if ((data.per_hour || []).length && data.per_hour.some(hh => hh.sent >= 5)) {
+      const maxH = Math.max(...data.per_hour.map(hh => hh.sent), 1);
+      h += '<div class="ana-sec"><h4>Open rate by send hour (UTC) — where to aim the window</h4><div class="ana-chart">';
+      data.per_hour.forEach(hh => {
+        const ht = Math.max(4, Math.round((hh.sent / maxH) * 82));
+        h += `<div class="ana-chart-bar" style="height:${ht}px"><span class="ana-tip">${hh.hour}:00 — ${hh.sent} sent · ${hh.open_rate}% opens · ${hh.reply_rate}% replies</span></div>`;
+      });
+      h += '</div><div class="ana-chart-x">';
+      data.per_hour.forEach(hh => { h += `<span>${hh.hour}</span>`; });
+      h += '</div><div class="ana-note">Benchmarks say 7:30–9:30am recipient-local peaks for logistics — watch your own data as volume grows and shift the window toward whatever hours actually produce opens.</div></div>';
+    }
+
     if ((data.per_state || []).length) {
       h += '<div class="ana-sec"><h4>By state — where carriers respond</h4><table class="ana-table"><thead><tr><th>State</th><th>Sent</th><th>Open rate</th><th>Reply rate</th><th>Bounced</th></tr></thead><tbody>';
       data.per_state.forEach(s => {
