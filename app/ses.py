@@ -1639,6 +1639,54 @@ def reengagement_sweep(conn=None) -> int:
             conn.close()
 
 
+def positive_escalation(conn=None) -> int:
+    """Re-alert when a positive reply has sat unworked for 20+ hours.
+    'Unworked' = lead never moved to negotiating/signed/active and no newer outbound sent to them.
+    Fires at most once per lead per 24h via the escalation flag event."""
+    own = conn is None
+    if conn is None:
+        conn = db()
+    try:
+        rows = conn.execute(
+            """SELECT r.dot_number, r.from_email, r.created_at reply_at
+               FROM replies r
+               JOIN outreach_leads ol ON ol.dot_number = r.dot_number
+               WHERE r.classification='positive'
+                 AND r.created_at <= datetime('now','-20 hours')
+                 AND r.created_at >= datetime('now','-14 days')
+                 AND ol.status NOT IN ('negotiating','signed','active','do_not_contact')
+                 AND NOT EXISTS (
+                     SELECT 1 FROM outreach_events e
+                     WHERE e.dot_number=r.dot_number AND e.event_type='positive_escalation'
+                       AND e.created_at >= datetime('now','-24 hours'))
+               LIMIT 20"""
+        ).fetchall()
+        count = 0
+        for row in rows:
+            conn.execute(
+                "INSERT INTO outreach_events(dot_number,event_type,payload,created_at) VALUES(?,?,?,datetime('now'))",
+                (row["dot_number"], "positive_escalation", f"positive reply unworked since {row['reply_at']}"),
+            )
+            count += 1
+        conn.commit()
+        if count:
+            try:
+                settings = ses_settings(conn)
+                fire_webhook(settings, "positive_escalation", {"count": count, "leads": [dict(r) for r in rows]})
+                lines = "\n".join(f"• {r['dot_number']} — {r['from_email']} (positive since {r['reply_at'][:16]})" for r in rows)
+                send_notification(
+                    conn, settings,
+                    f"HOT LEADS WAITING — {count} positive repl{'y' if count == 1 else 'ies'} unworked 20h+",
+                    "These carriers replied positively and have been waiting over 20 hours. Strike while hot:\n\n" + lines + "\n\nOpen the portal, call them, move them to negotiating.",
+                )
+            except Exception:
+                pass
+        return count
+    finally:
+        if own:
+            conn.close()
+
+
 def nurture_sweep() -> int:
     conn = connect()
     moved = 0
@@ -1687,6 +1735,7 @@ def maybe_auto_queue() -> None:
     auto_queue_leads()
     nurture_sweep()
     reengagement_sweep()
+    positive_escalation()
 
 
 @router.post("/api/ses/auto-queue")

@@ -14,7 +14,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Body
 from fastapi.responses import StreamingResponse
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -194,6 +194,9 @@ def init_outreach_db() -> None:
         queue_columns = {row["name"] for row in conn.execute("PRAGMA table_info(send_queue)")}
         if "sender_account_id" not in queue_columns:
             conn.execute("ALTER TABLE send_queue ADD COLUMN sender_account_id INTEGER")
+        lead_cols = {row["name"] for row in conn.execute("PRAGMA table_info(outreach_leads)")}
+        if "tags" not in lead_cols:
+            conn.execute("ALTER TABLE outreach_leads ADD COLUMN tags TEXT")
         account_columns = {row["name"] for row in conn.execute("PRAGMA table_info(sender_accounts)")}
         if "warmup_enabled" not in account_columns:
             conn.execute("ALTER TABLE sender_accounts ADD COLUMN warmup_enabled INTEGER NOT NULL DEFAULT 0")
@@ -526,6 +529,7 @@ def list_outreach_leads(
     campaign: str | None = None,
     q: str | None = None,
     sort: str | None = None,
+    tag: str | None = None,
     page: int = Query(1),
     page_size: int = Query(100),
 ):
@@ -542,6 +546,10 @@ def list_outreach_leads(
         if campaign:
             where.append("ol.assigned_campaign=?")
             params.append(campaign)
+        if tag:
+            where.append("(ol.tags LIKE ? OR ol.tags LIKE ? OR ol.tags LIKE ? OR ol.tags=?)")
+            t = tag.strip().lower()
+            params.extend([t+",%", "%,"+t+",%", "%,"+t, t])
         if q:
             like = f"%{q.strip()}%"
             where.append("(l.legal_name LIKE ? OR l.dba_name LIKE ? OR l.email_address LIKE ? OR ol.dot_number LIKE ? OR l.docket_number LIKE ?)")
@@ -931,6 +939,36 @@ def lead_timeline(dot_number: str):
             })
         items.sort(key=lambda x: x["ts"] or "", reverse=True)
         return {"rows": items[:150]}
+    finally:
+        conn.close()
+
+
+@router.post("/api/outreach/leads/{dot_number}/tags")
+def set_lead_tags(dot_number: str, payload: dict[str, Any] = Body(...)):
+    tags = payload.get("tags") or []
+    if not isinstance(tags, list):
+        raise HTTPException(status_code=400, detail="tags must be a list")
+    clean = sorted({str(t).strip().lower() for t in tags if str(t).strip()})[:20]
+    conn = connect()
+    try:
+        conn.execute("UPDATE outreach_leads SET tags=?, updated_at=datetime('now') WHERE dot_number=?", (",".join(clean), dot_number))
+        conn.commit()
+        return {"ok": True, "tags": clean}
+    finally:
+        conn.close()
+
+
+@router.get("/api/outreach/tags")
+def list_tags():
+    conn = connect()
+    try:
+        counts: dict[str, int] = {}
+        for r in conn.execute("SELECT tags FROM outreach_leads WHERE tags IS NOT NULL AND tags != ''"):
+            for t in (r["tags"] or "").split(","):
+                t = t.strip()
+                if t:
+                    counts[t] = counts.get(t, 0) + 1
+        return {"tags": [{"tag": k, "count": v} for k, v in sorted(counts.items(), key=lambda x: -x[1])]}
     finally:
         conn.close()
 

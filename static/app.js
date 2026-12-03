@@ -295,6 +295,11 @@ async function openDetail(dot) {
         <div class="form-actions"><button id="sendNowBtn" class="button primary">Send email now</button></div>
       </div>
 
+      <div class="detail-section"><h3>Tags</h3>
+        <div class="task-add"><input id="leadTagsInput" placeholder="vip, flatbed-only, call-back — comma separated" value="${esc((lead.tags || '').split(',').filter(Boolean).join(', '))}" /><button id="saveTagsBtn" class="button secondary">Save</button></div>
+        <div class="ana-note">Tags let you segment the queue — filter by tag in the outreach queue.</div>
+      </div>
+
       <div class="detail-section"><h3>Tasks &amp; reminders</h3>
         <div class="task-add"><input id="taskNote" placeholder="e.g. Call about flatbed availability" /><input id="taskDue" type="date" /><button id="addTaskBtn" class="button secondary">Add</button></div>
         <div id="leadTasks" class="task-list">Loading…</div>
@@ -611,6 +616,14 @@ async function loadLeadTasks(dot) {
 
 function wireDetailCrm(lead) {
   const dot = lead.dot_number;
+  $('saveTagsBtn')?.addEventListener('click', async () => {
+    const raw = ($('leadTagsInput')?.value || '').split(',').map(t => t.trim()).filter(Boolean);
+    try {
+      await postJson('/api/outreach/leads/' + dot + '/tags', {tags: raw});
+      lead.tags = raw.join(',');
+      showToast('Tags saved');
+    } catch (e) { showToast(e.message); }
+  });
   const save = async (extra={}, message='Outreach saved') => {
     try {
       await postJson('/api/outreach/leads/' + encodeURIComponent(dot), detailPayload(extra));
@@ -688,6 +701,7 @@ async function loadOutreachQueue() {
   try {
     const p = new URLSearchParams({status: els.queueStatus.value || 'all', page_size: '500'});
     if ($('queueSort') && $('queueSort').value) p.set('sort', $('queueSort').value);
+    if ($('tagFilter') && $('tagFilter').value) p.set('tag', $('tagFilter').value);
     if (els.queueSearch.value.trim()) p.set('q', els.queueSearch.value.trim());
     const data = await fetchJson('/api/outreach/leads?' + p.toString());
     els.outreachBody.innerHTML = data.rows.length ? data.rows.map(outreachRowHtml).join('') : '<tr><td colspan="7" class="empty">No leads in this outreach stage.</td></tr>';
@@ -1701,6 +1715,18 @@ async function loadPipeline() {
   }
 }
 
+
+async function populateTagFilter() {
+  const sel = $('tagFilter');
+  if (!sel) return;
+  try {
+    const data = await fetchJson('/api/outreach/tags');
+    const cur = sel.value;
+    sel.innerHTML = '<option value="">All tags</option>' + (data.tags || []).map(t => `<option value="${esc(t.tag)}">${esc(t.tag)} (${t.count})</option>`).join('');
+    sel.value = cur;
+  } catch {}
+}
+
 function wireCrmEvents() {
   document.querySelectorAll('.nav-tab').forEach(btn => btn.addEventListener('click', () => switchView(btn.dataset.view)));
 
@@ -1712,6 +1738,8 @@ function wireCrmEvents() {
   $('replyFilter')?.addEventListener('change', () => loadSesReplies().catch(() => {}));
   $('dashPeriod')?.addEventListener('change', () => loadDashboard().catch(() => {}));
   $('reloadPipelineBtn')?.addEventListener('click', () => loadPipeline().catch(e => showToast(e.message)));
+  $('tagFilter')?.addEventListener('change', () => loadOutreachLeads(1).catch(() => {}));
+  populateTagFilter().catch(() => {});
   $('savedFilterSelect')?.addEventListener('change', applySavedFilter);
 
   els.queueStatus.addEventListener('change', loadOutreachQueue);
