@@ -677,7 +677,7 @@ def upsert_signed_carrier(payload: dict[str, Any] = Body(...)):
                  payload.get("start_date") or "", float(payload.get("weekly_gross") or 0), payload.get("notes") or "", ts, ts),
             )
         conn.execute(
-            "INSERT INTO outreach_events(dot_number,event_type,payload,created_at) VALUES(?,?,?,datetime('now'))",
+            "INSERT INTO outreach_events(dot_number,event_type,notes,created_at) VALUES(?,?,?,datetime('now'))",
             (dot, "carrier_signed", f"signed — {payload.get('trucks') or 1} truck(s), weekly gross {payload.get('weekly_gross') or 0}"),
         )
         conn.execute("UPDATE outreach_leads SET status='signed', updated_at=datetime('now') WHERE dot_number=?", (dot,))

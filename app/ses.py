@@ -1626,7 +1626,7 @@ def reengagement_sweep(conn=None) -> int:
                 (row["dot_number"],),
             )
             conn.execute(
-                "INSERT INTO outreach_events(dot_number,event_type,payload,created_at) VALUES(?,?,?,datetime('now'))",
+                "INSERT INTO outreach_events(dot_number,event_type,notes,created_at) VALUES(?,?,?,datetime('now'))",
                 (row["dot_number"], "reengage", "cooling period over — re-entered funnel step 1"),
             )
             count += 1
@@ -1664,7 +1664,7 @@ def positive_escalation(conn=None) -> int:
         count = 0
         for row in rows:
             conn.execute(
-                "INSERT INTO outreach_events(dot_number,event_type,payload,created_at) VALUES(?,?,?,datetime('now'))",
+                "INSERT INTO outreach_events(dot_number,event_type,notes,created_at) VALUES(?,?,?,datetime('now'))",
                 (row["dot_number"], "positive_escalation", f"positive reply unworked since {row['reply_at']}"),
             )
             count += 1
