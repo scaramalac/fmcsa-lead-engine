@@ -1072,7 +1072,11 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
             step = next_step(conn, int(lead["sequence_id"]), int(lead["current_step"] or 0))
             if not step or step["channel"] != "email":
                 continue
-            template = conn.execute("SELECT * FROM templates WHERE id=? AND active=1", (step["template_id"],)).fetchone()
+            variant_id = step["template_id"]
+            b_id = step["template_b_id"] if "template_b_id" in step.keys() else None
+            if b_id and random.random() < 0.5:
+                variant_id = b_id
+            template = conn.execute("SELECT * FROM templates WHERE id=? AND active=1", (variant_id,)).fetchone()
             email = (lead.get("email_address") or "").strip()
             if not template or not email or "@" not in email:
                 continue
@@ -1089,7 +1093,7 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
             scheduled = iso_z(datetime.utcnow().replace(microsecond=0) + timedelta(minutes=random.randint(2, 6) + added * random.randint(2, 4)))
             conn.execute(
                 "INSERT INTO send_queue(dot_number,template_id,sequence_id,step_order,recipient,subject,body,status,scheduled_at,attempts,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'pending',?,0,'',?,?)",
-                (lead["dot_number"], step["template_id"], lead["sequence_id"], int(step["step_order"]), email, subject, body, scheduled, ts, ts),
+                (lead["dot_number"], variant_id, lead["sequence_id"], int(step["step_order"]), email, subject, body, scheduled, ts, ts),
             )
             added += 1
         if added:

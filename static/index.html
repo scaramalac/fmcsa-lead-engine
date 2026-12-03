@@ -293,7 +293,7 @@
             <label class="filter-label">Steps JSON</label>
             <textarea id="sequenceSteps" rows="10" spellcheck="false"></textarea>
             <div class="form-actions"><button id="saveSequenceBtn" class="button primary">Save funnel</button></div>
-            <p class="help-text">Each step: {"delay_days":0,"channel":"email","template_id":1,"instructions":"optional"}. Delay is days since the previous step. Branch sub-funnels trigger when you classify a reply in the Reply inbox — create separate funnels (e.g. "Positive reply — booking", "Objection handling") with their own templates, then select them here. Negative replies containing "unsubscribe", "not interested", "remove me" etc. are auto-detected and stop all sending.</p>
+            <p class="help-text">Each step: {"delay_days":0,"channel":"email","template_id":1,"instructions":"optional"}. Delay is days since the previous step. A/B testing: add "template_b_id":2 to a step — half of leads randomly get template A, half get template B, and campaign analytics compare them automatically since each variant is its own template. Branch sub-funnels trigger when you classify a reply in the Reply inbox — create separate funnels (e.g. "Positive reply — booking", "Objection handling") with their own templates, then select them here. Negative replies containing "unsubscribe", "not interested", "remove me" etc. are auto-detected and stop all sending.</p>
           </div>
         </div>
       </div>
