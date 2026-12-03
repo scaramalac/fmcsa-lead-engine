@@ -1280,7 +1280,7 @@ async function loadSesReplies() {
       return;
     }
     els.sesReplies.innerHTML = rows.map(r => `
-      <div class="reply-row">
+      <div class="reply-row" data-reply-id="${r.id}">
         <div class="reply-meta">${esc(r.created_at?.slice(0,16).replace('T',' ') || '')} · ${esc(r.sender)}${r.company_name ? ' · ' + esc(r.company_name) : ''}${r.classification ? ' · <strong>' + esc(r.classification) + '</strong>' : ''}</div>
         <div class="reply-body">${esc(r.subject || '(no subject)')} — ${esc(r.snippet || '')}</div>
         ${r.body ? `<button class="reply-expand" type="button">Read full reply ▾</button><pre class="reply-full hidden">${esc(r.body)}</pre>` : ''}

@@ -2318,6 +2318,23 @@ def track_click(token: str, u: str = ""):
     return RedirectResponse(target, status_code=302)
 
 
+@router.get("/api/ses/replies/{reply_id}/conversation")
+def reply_conversation(reply_id: int):
+    conn = connect()
+    try:
+        reply = conn.execute("SELECT * FROM replies WHERE id=?", (reply_id,)).fetchone()
+        if not reply:
+            raise HTTPException(404, "reply not found")
+        sent = rows(
+            conn,
+            "SELECT id, subject, body, created_at, step_order FROM sent_messages WHERE dot_number=? AND status='sent' ORDER BY created_at DESC LIMIT 5",
+            (reply["dot_number"],),
+        )
+        return {"sent": sent, "reply": {"subject": reply["subject"], "body": reply["body"], "created_at": reply["created_at"], "from_email": reply["from_email"]}}
+    finally:
+        conn.close()
+
+
 @router.post("/api/ses/replies/classify")
 def classify_reply(payload: dict[str, Any]):
     reply_id = int(payload.get("reply_id") or 0)
