@@ -1279,13 +1279,19 @@ def poll_sqs_background() -> None:
 BLACKLISTS = ["dbl.spamhaus.org", "multi.surbl.org", "multi.uribl.com"]
 
 
-def dnsbl_check(domain: str, zone: str) -> bool:
+def dnsbl_check(domain: str, zone: str) -> bool | None:
     try:
         import subprocess
-        out = subprocess.run(["dig", "+short", "+time=3", "+tries=1", f"{domain}.{zone}"], capture_output=True, text=True, timeout=6).stdout.strip()
-        return bool(out) and "communications error" not in out.lower() and ";" not in out
+        out = subprocess.run(["dig", "+short", "+time=3", "+tries=1", f"{domain}.{zone}"], capture_output=True, text=True, timeout=6).stdout.strip().split()
+        ips = [x for x in out if re.match(r"^\d+\.\d+\.\d+\.\d+$", x)]
+        if not ips:
+            return False
+        ip = ips[0]
+        if ip.startswith("127.255.255.") or ip == "127.0.0.1":
+            return None
+        return True
     except Exception:
-        return False
+        return None
 
 
 def check_blacklists() -> dict[str, Any]:
@@ -1310,6 +1316,8 @@ def check_blacklists() -> dict[str, Any]:
             listed_on = []
             for zone in BLACKLISTS:
                 hit = dnsbl_check(dom, zone)
+                if hit is None:
+                    continue
                 conn.execute(
                     "INSERT INTO blacklist_checks(domain,list_name,listed,checked_at) VALUES(?,?,?,?) ON CONFLICT(domain,list_name) DO UPDATE SET listed=excluded.listed,checked_at=excluded.checked_at",
                     (dom, zone, 1 if hit else 0, ts),
