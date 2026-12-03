@@ -249,6 +249,17 @@ def init_outreach_db() -> None:
         )
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS blocklist (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                value TEXT NOT NULL UNIQUE,
+                kind TEXT NOT NULL DEFAULT 'email',
+                reason TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS tasks (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 dot_number TEXT NOT NULL DEFAULT '',

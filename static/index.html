@@ -427,6 +427,15 @@
           <p class="help-text">After adding, create the shown DNS records at your registrar. Verification usually completes within minutes of the records going live. Once verified, add sender identities above as type "SES identity" — any name works (stan@, dispatch@), no mailbox or password needed.</p>
         </div>
         <div class="crm-card">
+          <div class="card-heading"><h3>Global blocklist</h3></div>
+          <div class="editor-form">
+            <label class="filter-label">Emails or domains — one per line</label>
+            <textarea id="blocklistInput" rows="3" placeholder="badactor@gmail.com&#10;spammydomain.com"></textarea>
+          </div>
+          <div class="form-actions"><button id="addBlocklistBtn" class="button primary">Block these</button><span id="blocklistStatus" class="muted" style="margin-left:10px"></span></div>
+          <p class="help-text">Blocked entries never receive email again — enforced at enqueue and send time across all funnels. Emails also cancel anything already queued.</p>
+        </div>
+        <div class="crm-card">
           <div class="card-heading"><h3>Reply inbox</h3></div>
           <div id="sesReplies" class="reply-list">Loading…</div>
           <p class="help-text">Replies detected from sender inboxes. Sequences pause automatically when a reply arrives. Classify each reply: positive/negative enrolls the lead into the branch funnel configured on their sequence; not interested stops all contact.</p>

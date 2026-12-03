@@ -32,7 +32,7 @@ const els = {
   sesStatusCards: $('sesStatusCards'), sesProvider: $('sesProvider'), sesRegion: $('sesRegion'), sesDailyLimit: $('sesDailyLimit'), sesSenderName: $('sesSenderName'), sesSenderEmail: $('sesSenderEmail'), sesSmtpUsername: $('sesSmtpUsername'), sesReplyTo: $('sesReplyTo'), sesTestRecipient: $('sesTestRecipient'), sesPostalAddress: $('sesPostalAddress'),
   saveSesBtn: $('saveSesBtn'), sendSesTestBtn: $('sendSesTestBtn'), checkSesBtn: $('checkSesBtn'), dryRunSesBtn: $('dryRunSesBtn'), runSesBtn: $('runSesBtn'), pollSesBtn: $('pollSesBtn'), sesRunLimit: $('sesRunLimit'), sesRunOutput: $('sesRunOutput'), sesMessages: $('sesMessages'),
   sesWindowStart: $('sesWindowStart'), sesWindowEnd: $('sesWindowEnd'), sesWeekdaysOnly: $('sesWeekdaysOnly'),
-  senderAccountsList: $('senderAccountsList'), saLabel: $('saLabel'), saEmail: $('saEmail'), saName: $('saName'), saPassword: $('saPassword'), saDailyLimit: $('saDailyLimit'), saWarmup: $('saWarmup'), saProvider: $('saProvider'), sesDomainInput: $('sesDomainInput'), addSesDomainBtn: $('addSesDomainBtn'), sesDomainsList: $('sesDomainsList'), saSmtpHost: $('saSmtpHost'), saSmtpPort: $('saSmtpPort'), saImapHost: $('saImapHost'), saImapPort: $('saImapPort'), addSenderAccountBtn: $('addSenderAccountBtn'), pollInboxBtn: $('pollInboxBtn'), sesPaused: $('sesPaused'), sesSpintax: $('sesSpintax'), sesAnalytics: $('sesAnalytics'), sesReplies: $('sesReplies'),
+  senderAccountsList: $('senderAccountsList'), saLabel: $('saLabel'), saEmail: $('saEmail'), saName: $('saName'), saPassword: $('saPassword'), saDailyLimit: $('saDailyLimit'), saWarmup: $('saWarmup'), saProvider: $('saProvider'), sesDomainInput: $('sesDomainInput'), addSesDomainBtn: $('addSesDomainBtn'), sesDomainsList: $('sesDomainsList'), saSmtpHost: $('saSmtpHost'), saSmtpPort: $('saSmtpPort'), saImapHost: $('saImapHost'), saImapPort: $('saImapPort'), addSenderAccountBtn: $('addSenderAccountBtn'), pollInboxBtn: $('pollInboxBtn'), sesPaused: $('sesPaused'), sesSpintax: $('sesSpintax'), sesAnalytics: $('sesAnalytics'), sesReplies: $('sesReplies'), blocklistInput: $('blocklistInput'), addBlocklistBtn: $('addBlocklistBtn'), blocklistStatus: $('blocklistStatus'),
 };
 
 function esc(value) {
@@ -1380,6 +1380,18 @@ function wireCrmEvents() {
   els.newTemplateBtn.addEventListener('click', newTemplate);
   els.saveSequenceBtn.addEventListener('click', saveSequence);
   els.newSequenceBtn.addEventListener('click', newSequence);
+  if (els.addBlocklistBtn) els.addBlocklistBtn.addEventListener('click', async () => {
+    const text = (els.blocklistInput.value || '').trim();
+    if (!text) return showToast('Paste emails or domains first');
+    els.addBlocklistBtn.disabled = true;
+    try {
+      const result = await postJson('/api/blocklist', {text});
+      els.blocklistInput.value = '';
+      if (els.blocklistStatus) els.blocklistStatus.textContent = `${result.added} blocked`;
+      showToast(`${result.added} entries blocked`);
+    } catch (e) { showToast(e.message); }
+    finally { els.addBlocklistBtn.disabled = false; }
+  });
   if (els.addStepBtn) els.addStepBtn.addEventListener('click', addStepRow);
   els.saveSesBtn.addEventListener('click', () => saveSesSettings().catch(e => showToast(e.message)));
   els.sendSesTestBtn.addEventListener('click', sendSesTest);

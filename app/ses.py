@@ -994,6 +994,61 @@ _last_imap_poll = 0.0
 
 
 
+
+def is_blocked(conn: sqlite3.Connection, email: str) -> bool:
+    email_l = (email or "").strip().lower()
+    if not email_l or "@" not in email_l:
+        return False
+    dom = email_l.rsplit("@", 1)[-1]
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM blocklist WHERE (kind='email' AND lower(value)=?) OR (kind='domain' AND lower(value)=?) LIMIT 1",
+            (email_l, dom),
+        ).fetchone()
+        return bool(row)
+    except Exception:
+        return False
+
+
+@router.post("/api/blocklist")
+def add_blocklist(payload: dict[str, Any]):
+    text = (payload.get("text") or "").strip()
+    if not text:
+        raise HTTPException(status_code=422, detail="paste emails or domains, one per line")
+    conn = connect()
+    added = 0
+    try:
+        ts = now_iso()
+        for line in re.split(r"[\n,;]+", text):
+            item = line.strip().lower()
+            if not item or len(item) > 200:
+                continue
+            kind = "email" if "@" in item else "domain"
+            try:
+                conn.execute("INSERT INTO blocklist(value,kind,reason,created_at) VALUES(?,?,?,?)", (item, kind, (payload.get("reason") or "manual block")[:200], ts))
+                added += 1
+                if kind == "email":
+                    suppress_email(conn, item, "manual blocklist")
+                else:
+                    suppress_domain(conn, item, "manual blocklist")
+            except sqlite3.IntegrityError:
+                pass
+        conn.commit()
+    finally:
+        conn.close()
+    return {"ok": True, "added": added}
+
+
+@router.get("/api/blocklist")
+def list_blocklist():
+    conn = connect()
+    try:
+        data = rows(conn, "SELECT * FROM blocklist ORDER BY id DESC LIMIT 500")
+        return {"rows": data, "total": len(data)}
+    finally:
+        conn.close()
+
+
 def thread_headers_for(conn: sqlite3.Connection, dot_number: str, sequence_id: Any, step_order: int, sender_email: str) -> tuple[dict[str, str], str]:
     dom = sender_email.split("@")[-1] if "@" in sender_email else "localhost"
     rfc_id = f"<{secrets.token_urlsafe(18)}@{dom}>"
@@ -1085,6 +1140,16 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                 if not account:
                     raise RuntimeError("No enabled sender account with remaining daily capacity")
                 account_dict = dict(account)
+                if is_blocked(conn, claim["recipient"]):
+                    ts_bl = now_iso()
+                    conn.execute(
+                        "UPDATE send_queue SET status='cancelled',error='blocklisted',updated_at=? WHERE id=?",
+                        (ts_bl, claim["id"]),
+                    )
+                    conn.commit()
+                    item.update({"status": "cancelled", "reason": "blocklisted"})
+                    processed.append(item)
+                    continue
                 if not recipient_valid(claim["recipient"]):
                     ts_inv = now_iso()
                     conn.execute(
@@ -1229,6 +1294,8 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
             template = conn.execute("SELECT * FROM templates WHERE id=? AND active=1", (variant_id,)).fetchone()
             email = (lead.get("email_address") or "").strip()
             if not template or not email or "@" not in email:
+                continue
+            if is_blocked(conn, email):
                 continue
             dupe = conn.execute(
                 "SELECT id FROM send_queue WHERE dot_number=? AND sequence_id=? AND step_order=? AND status IN ('pending','processing','sent')",
