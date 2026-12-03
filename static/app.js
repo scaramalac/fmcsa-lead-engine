@@ -1452,17 +1452,23 @@ function resolveSpintax(text) {
   return out;
 }
 
-function testSpintax() {
+async function testSpintax() {
   if (!els.spintaxPreview) return;
   const subject = els.templateSubject.value || '';
   const body = els.templateBody.value || '';
   if (!body.trim() && !subject.trim()) return showToast('Nothing to test yet');
-  const samples = [];
-  for (let i = 0; i < 3; i++) {
-    samples.push(`<div class="spintax-sample"><div class="spintax-h">Variant ${i + 1}</div><strong>${esc(resolveSpintax(subject))}</strong><br><br>${esc(resolveSpintax(body))}</div>`);
-  }
-  els.spintaxPreview.innerHTML = samples.join('');
+  els.spintaxPreview.innerHTML = '<div class="muted">Rendering with a real sample lead…</div>';
   els.spintaxPreview.style.display = '';
+  try {
+    const samples = [];
+    for (let i = 0; i < 2; i++) {
+      const r = await postJson('/api/outreach/preview-raw', {subject, body});
+      samples.push(`<div class="spintax-sample"><div class="spintax-h">Variant ${i + 1} — as ${esc(r.sample_lead?.company_name || 'a real lead')} (${esc(r.sample_lead?.state || '')}) sees it${r.unresolved_spintax ? ' · <strong style="color:#dc2626">WARNING: unresolved spintax braces</strong>' : ''}</div><strong>${esc(r.subject)}</strong><br><br>${esc(r.body)}</div>`);
+    }
+    els.spintaxPreview.innerHTML = samples.join('');
+  } catch (e) {
+    els.spintaxPreview.innerHTML = `<div class="muted">Preview error: ${esc(e.message)}</div>`;
+  }
 }
 
 async function loadWarmLeads() {

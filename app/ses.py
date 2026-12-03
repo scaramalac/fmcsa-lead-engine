@@ -36,7 +36,7 @@ except Exception:  # pragma: no cover - dependency may be absent in minimal dev 
     Config = None
     BotoCoreError = ClientError = Exception
 
-from app.outreach import FMCSA_DB_PATH, connect, now_iso, render_text, rows
+from app.outreach import FMCSA_DB_PATH, connect, now_iso, render_text, rows, spintax
 
 router = APIRouter()
 
@@ -148,14 +148,6 @@ def require_sender(settings: dict[str, str]) -> None:
         raise HTTPException(status_code=400, detail="Postal address must be configured before live sending")
 
 
-def spintax(text: str) -> str:
-    def repl(match: re.Match) -> str:
-        return random.choice(match.group(1).split("|"))
-    previous = None
-    while previous != text:
-        previous = text
-        text = re.sub(r"\{([^{}]*\|[^{}]*)\}", repl, text, count=1)
-    return text
 
 
 _mx_cache: dict[str, bool] = {}

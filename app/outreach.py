@@ -840,6 +840,18 @@ def first_name(officer: str | None) -> str:
     return (cleaned.split() or ["there"])[0].title()
 
 
+def spintax(text: str) -> str:
+    import random as _rnd
+
+    def repl(match: re.Match) -> str:
+        return _rnd.choice(match.group(1).split("|"))
+    previous = None
+    while previous != text:
+        previous = text
+        text = re.sub(r"\{([^{}]*\|[^{}]*)\}", repl, text, count=1)
+    return text
+
+
 def render_text(text: str, lead: dict[str, Any], extra: dict[str, Any] | None = None) -> str:
     values = dict(lead)
     values.update(
@@ -874,8 +886,8 @@ def preview_template(template_id: int, dot_number: str):
         return {
             "template": dict(template),
             "lead": ld,
-            "subject": render_text(template["subject"], ld),
-            "body": render_text(template["body"], ld),
+            "subject": spintax(render_text(template["subject"], ld)),
+            "body": spintax(render_text(template["body"], ld)),
         }
     finally:
         conn.close()
@@ -1154,3 +1166,31 @@ def log_call(payload: dict):
         return {"ok": True, "status_set": new_status or ""}
     finally:
         conn.close()
+
+@router.post("/api/outreach/preview-raw")
+def preview_raw(payload: dict):
+    """Render unsaved template text (spintax resolved) against a random sample lead."""
+    if not FMCSA_DB_PATH.exists():
+        raise HTTPException(status_code=503, detail="FMCSA database not built")
+    conn = connect()
+    try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        lead = conn.execute(
+            "SELECT * FROM fmcsa.leads WHERE email_address!='' AND company_officer!='' ORDER BY RANDOM() LIMIT 1"
+        ).fetchone()
+        if not lead:
+            raise HTTPException(status_code=404, detail="no sample lead found")
+        ld = dict(lead)
+        extra = {"sender_name": "Stan", "sender_postal_address": "Truck Provider, 601 N East, Gardner, IL 60424", "previous_subject": "New authority — capacity question"}
+        subject = spintax(render_text((payload.get("subject") or ""), ld, extra))
+        body = spintax(render_text((payload.get("body") or ""), ld, extra))
+        leftover = len(re.findall(r"\{[^{}]*\|[^{}]*\}", body + " " + subject))
+        return {
+            "subject": subject,
+            "body": body,
+            "sample_lead": {"company_name": ld.get("legal_name"), "officer": ld.get("company_officer"), "state": ld.get("phy_state")},
+            "unresolved_spintax": leftover,
+        }
+    finally:
+        conn.close()
+
