@@ -1164,6 +1164,11 @@ async function loadSesReplies() {
           <button class="button secondary reply-classify${['positive'].includes(r.classification) ? ' cls-active-positive' : ''}" data-id="${r.id}" data-cls="positive">Positive${['positive'].includes(r.classification) ? ' ✓' : ''}</button>
           <button class="button secondary reply-classify${['negative','negative-auto'].includes(r.classification) ? ' cls-active-negative' : ''}" data-id="${r.id}" data-cls="negative">Negative${['negative','negative-auto'].includes(r.classification) ? ' ✓' : ''}</button>
           <button class="button secondary reply-classify${r.classification === 'not_interested' ? ' cls-active-notinterested' : ''}" data-id="${r.id}" data-cls="not_interested">Not interested${r.classification === 'not_interested' ? ' ✓' : ''}</button>
+          <button class="button secondary reply-compose" data-id="${r.id}">Reply ✎</button>
+        </div>
+        <div class="reply-compose-box hidden" data-id="${r.id}">
+          <textarea rows="4" placeholder="Write your reply — it threads into the same email conversation, sent from the same address they know…"></textarea>
+          <div class="form-actions"><button class="button primary reply-send" data-id="${r.id}">Send reply</button><span class="reply-send-status muted"></span></div>
         </div>
       </div>`).join('');
     els.sesReplies.querySelectorAll('.reply-expand').forEach(btn => {
@@ -1175,6 +1180,28 @@ async function loadSesReplies() {
         }
       });
     });
+    els.sesReplies.querySelectorAll('.reply-compose').forEach(btn => btn.addEventListener('click', () => {
+      const box = els.sesReplies.querySelector(`.reply-compose-box[data-id="${btn.dataset.id}"]`);
+      if (box) box.classList.toggle('hidden');
+    }));
+    els.sesReplies.querySelectorAll('.reply-send').forEach(btn => btn.addEventListener('click', async () => {
+      const box = els.sesReplies.querySelector(`.reply-compose-box[data-id="${btn.dataset.id}"]`);
+      const ta = box?.querySelector('textarea');
+      const status = box?.querySelector('.reply-send-status');
+      const body = (ta?.value || '').trim();
+      if (!body) return showToast('Write the reply first');
+      btn.disabled = true;
+      try {
+        const result = await postJson('/api/ses/reply', {reply_id: Number(btn.dataset.id), body});
+        if (status) status.textContent = ` sent from ${result.from}${result.threaded ? ' · threaded' : ''}`;
+        ta.value = '';
+        showToast('Reply sent');
+        loadOutreachQueue();
+      } catch (e) {
+        showToast(e.message);
+        btn.disabled = false;
+      }
+    }));
     els.sesReplies.querySelectorAll('.reply-classify').forEach(btn => btn.addEventListener('click', async () => {
       btn.disabled = true;
       try {

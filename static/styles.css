@@ -226,3 +226,8 @@ td.row-select { width: 36px; }
 .due-tasks-strip { background: #fff8e6; border: 1px solid #f0dfae; border-radius: 12px; padding: 12px 16px; margin-bottom: 14px; font-size: 13px; }
 .due-tasks-strip strong { color: var(--amber); }
 .due-task-item { display: inline-block; margin: 4px 12px 0 0; cursor: pointer; color: var(--navy); text-decoration: underline; }
+
+/* reply compose */
+.reply-compose-box { margin-top: 10px; }
+.reply-compose-box textarea { width: 100%; border: 1px solid var(--line); border-radius: 9px; padding: 10px; font: inherit; font-size: 13px; }
+.reply-compose-box .form-actions { margin-top: 8px; display: flex; gap: 10px; align-items: center; }

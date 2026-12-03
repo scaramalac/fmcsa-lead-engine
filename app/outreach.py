@@ -180,6 +180,7 @@ def init_outreach_db() -> None:
             "replied_at": "ALTER TABLE sent_messages ADD COLUMN replied_at TEXT",
             "clicked_at": "ALTER TABLE sent_messages ADD COLUMN clicked_at TEXT",
             "click_count": "ALTER TABLE sent_messages ADD COLUMN click_count INTEGER NOT NULL DEFAULT 0",
+            "rfc_message_id": "ALTER TABLE sent_messages ADD COLUMN rfc_message_id TEXT NOT NULL DEFAULT ''",
         }
         for column, statement in sent_migrations.items():
             if column not in sent_columns:
@@ -219,6 +220,8 @@ def init_outreach_db() -> None:
             conn.execute("ALTER TABLE replies ADD COLUMN classification TEXT NOT NULL DEFAULT ''")
         if "body" not in reply_columns:
             conn.execute("ALTER TABLE replies ADD COLUMN body TEXT NOT NULL DEFAULT ''")
+        if "inbound_msg_id" not in reply_columns:
+            conn.execute("ALTER TABLE replies ADD COLUMN inbound_msg_id TEXT NOT NULL DEFAULT ''")
         sequence_columns = {row["name"] for row in conn.execute("PRAGMA table_info(sequences)")}
         if "positive_sequence_id" not in sequence_columns:
             conn.execute("ALTER TABLE sequences ADD COLUMN positive_sequence_id INTEGER")

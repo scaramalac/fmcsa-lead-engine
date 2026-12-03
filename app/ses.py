@@ -201,7 +201,7 @@ def rewrite_links_for_click_tracking(html_body: str, click_base: str, skip_url: 
     return re.sub(r'(<a\s[^>]*?)href="([^"]+)"', rewrite, html_body)
 
 
-def send_email(client, settings: dict[str, str], recipient: str, subject: str, body: str, tracking_pixel_url: str = "", unsubscribe_url: str = "", account: dict[str, Any] | None = None, click_base: str = "", first_send: bool = False) -> str:
+def send_email(client, settings: dict[str, str], recipient: str, subject: str, body: str, tracking_pixel_url: str = "", unsubscribe_url: str = "", account: dict[str, Any] | None = None, click_base: str = "", first_send: bool = False, extra_headers: dict[str, str] | None = None) -> str:
     require_sender(settings)
     sender_name = settings.get("sender_name") or "Stan"
     sender_email = settings["sender_email"]
@@ -245,6 +245,13 @@ def send_email(client, settings: dict[str, str], recipient: str, subject: str, b
     if unsubscribe_url:
         msg["List-Unsubscribe"] = f"<{unsubscribe_url}>"
         msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
+    hdrs = dict(extra_headers or {})
+    if "Message-ID" not in hdrs:
+        dom = sender_email.split("@")[-1] if "@" in sender_email else "localhost"
+        hdrs["Message-ID"] = f"<{secrets.token_urlsafe(16)}@{dom}>"
+    for hk, hv in hdrs.items():
+        if hv:
+            msg[hk] = hv
     msg.set_content(body)
     msg.add_alternative(html_body, subtype="html")
 
@@ -355,13 +362,19 @@ def send_test_email(payload: dict[str, Any]):
         f"Postal address: {settings.get('postal_address')}\n\n"
         "If you did not expect this test, ignore it."
     )
+    conn2 = connect()
     try:
-        message_id = send_email(client, settings, recipient, subject, body)
+        account = pick_sender_account(conn2, settings)
+        account_dict = dict(account) if account else None
+    finally:
+        conn2.close()
+    try:
+        message_id = send_email(client, settings, recipient, subject, body, account=account_dict)
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=clean_aws_error(exc))
-    return {"ok": True, "message_id": message_id, "recipient": recipient}
+    return {"ok": True, "message_id": message_id, "recipient": recipient, "sender": (account_dict or {}).get("sender_email") or settings.get("sender_email")}
 
 
 def sent_today(conn: sqlite3.Connection) -> int:
@@ -623,7 +636,9 @@ def run_due_sending(payload: dict[str, Any], request: Request):
                 account_dict = dict(account) if account else None
                 tracking_token = secrets.token_urlsafe(18)
                 base = request_base_url(request)
-                message_id = send_email(client, settings, email, subject, body, tracking_pixel_url(request, tracking_token), unsubscribe_url(base, tracking_token), account_dict, first_send=int(step["step_order"] or 1) <= 1)
+                acct_email2 = (account_dict or {}).get("sender_email") or settings.get("sender_email") or ""
+                hdrs2, rfc_id2 = thread_headers_for(conn, dot, lead["sequence_id"], int(step["step_order"] or 1), acct_email2)
+                message_id = send_email(client, settings, email, subject, body, tracking_pixel_url(request, tracking_token), unsubscribe_url(base, tracking_token), account_dict, first_send=int(step["step_order"] or 1) <= 1, extra_headers=hdrs2)
                 ts = now_iso()
                 following = next_step(conn, int(lead["sequence_id"]), int(step["step_order"]))
                 if following:
@@ -638,8 +653,8 @@ def run_due_sending(payload: dict[str, Any], request: Request):
                     (new_status, int(step["step_order"]), follow_up, ts, ts, dot),
                 )
                 conn.execute(
-                    "INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,provider_message_id,tracking_token,status,error,created_at,sender_account_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (dot, step["template_id"], lead["sequence_id"], step["step_order"], email, subject, body, message_id, tracking_token, "sent", "", ts, account_dict["id"] if account_dict else None),
+                    "INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,provider_message_id,tracking_token,status,error,created_at,sender_account_id,rfc_message_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (dot, step["template_id"], lead["sequence_id"], step["step_order"], email, subject, body, message_id, tracking_token, "sent", "", ts, account_dict["id"] if account_dict else None, rfc_id2),
                 )
                 record_event(conn, dot, "email_sent", "email", step["template_id"], lead["sequence_id"], f"SES message {message_id}")
                 result["sent"] += 1
@@ -925,8 +940,8 @@ def imap_poll_once() -> dict[str, Any]:
                                 snippet = re.sub(r"\s+", " ", payload_text).strip()[:400]
                                 auto_negative = bool(NEGATIVE_REPLY_RE.search(payload_text or "") or NEGATIVE_REPLY_RE.search(subject or ""))
                                 conn.execute(
-                                    "INSERT INTO replies(dot_number,sender,subject,snippet,account_email,classification,body,created_at) VALUES(?,?,?,?,?,?,?,?)",
-                                    (reply_dot, sender, (msg.get("Subject") or "")[:200], snippet, account["sender_email"], "negative-auto" if auto_negative else "", (payload_text or "")[:20000], now_iso()),
+                                    "INSERT INTO replies(dot_number,sender,subject,snippet,account_email,classification,body,inbound_msg_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                                    (reply_dot, sender, (msg.get("Subject") or "")[:200], snippet, account["sender_email"], "negative-auto" if auto_negative else "", (payload_text or "")[:20000], ((msg.get("Message-ID") or "").strip())[:200], now_iso()),
                                 )
                                 if auto_negative:
                                     ts_neg = now_iso()
@@ -949,6 +964,33 @@ def imap_poll_once() -> dict[str, Any]:
 
 
 _last_imap_poll = 0.0
+
+
+
+def thread_headers_for(conn: sqlite3.Connection, dot_number: str, sequence_id: Any, step_order: int, sender_email: str) -> tuple[dict[str, str], str]:
+    dom = sender_email.split("@")[-1] if "@" in sender_email else "localhost"
+    rfc_id = f"<{secrets.token_urlsafe(18)}@{dom}>"
+    headers: dict[str, str] = {"Message-ID": rfc_id}
+    if sequence_id and int(step_order or 0) > 1:
+        priors = conn.execute(
+            "SELECT rfc_message_id FROM sent_messages WHERE dot_number=? AND sequence_id=? AND step_order<? AND status='sent' AND coalesce(rfc_message_id,'')!='' ORDER BY step_order",
+            (dot_number, sequence_id, int(step_order)),
+        ).fetchall()
+        ids = [r["rfc_message_id"] for r in priors]
+        if ids:
+            headers["In-Reply-To"] = ids[0]
+            headers["References"] = " ".join(ids)
+    return headers, rfc_id
+
+
+def prior_step1_subject(conn: sqlite3.Connection, dot_number: str, sequence_id: Any) -> str:
+    if not sequence_id:
+        return ""
+    row = conn.execute(
+        "SELECT subject FROM sent_messages WHERE dot_number=? AND sequence_id=? AND status='sent' ORDER BY step_order ASC, id ASC LIMIT 1",
+        (dot_number, sequence_id),
+    ).fetchone()
+    return (row["subject"] if row else "") or ""
 
 
 def process_send_queue(max_items: int = 1) -> dict[str, Any]:
@@ -1041,7 +1083,9 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                 if (settings.get("spintax_enabled") or "0") == "1":
                     final_subject = spintax(final_subject)
                     final_body = spintax(final_body)
-                message_id = send_email(client, settings, claim["recipient"], final_subject, final_body, pixel_url, unsub_url, account_dict, click_base, first_send=int(claim["step_order"] or 0) <= 1)
+                acct_email = (account_dict or {}).get("sender_email") or settings.get("sender_email") or ""
+                hdrs, rfc_id = thread_headers_for(conn, claim["dot_number"], claim["sequence_id"], int(claim["step_order"] or 0), acct_email)
+                message_id = send_email(client, settings, claim["recipient"], final_subject, final_body, pixel_url, unsub_url, account_dict, click_base, first_send=int(claim["step_order"] or 0) <= 1, extra_headers=hdrs)
                 ts = now_iso()
                 dot = claim["dot_number"]
                 existing = conn.execute("SELECT dot_number FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
@@ -1053,8 +1097,8 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                         (dot, "contacted", "direct-send", "", ts, ts, ts),
                     )
                 cursor = conn.execute(
-                    "INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,provider_message_id,tracking_token,status,error,created_at,sender_account_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (dot, claim["template_id"], claim["sequence_id"], claim["step_order"], claim["recipient"], final_subject, final_body, message_id, tracking_token, "sent", "", ts, account_dict["id"]),
+                    "INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,provider_message_id,tracking_token,status,error,created_at,sender_account_id,rfc_message_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (dot, claim["template_id"], claim["sequence_id"], claim["step_order"], claim["recipient"], final_subject, final_body, message_id, tracking_token, "sent", "", ts, account_dict["id"], rfc_id),
                 )
                 conn.execute(
                     "UPDATE send_queue SET status='sent',sent_message_id=?,error='',updated_at=? WHERE id=?",
@@ -1165,7 +1209,10 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
             ).fetchone()
             if dupe:
                 continue
+            prev_subj = prior_step1_subject(conn, lead["dot_number"], lead["sequence_id"])
             extra = {"sender_name": settings.get("sender_name"), "sender_postal_address": settings.get("postal_address")}
+            if prev_subj:
+                extra["previous_subject"] = prev_subj
             subject = render_text(template["subject"], lead, extra)
             body = render_text(template["body"], lead, extra)
             ts = now_iso()
@@ -1885,5 +1932,73 @@ def list_sent_messages(limit: int = 50):
     try:
         limit = max(1, min(limit, 200))
         return {"rows": rows(conn, "SELECT sm.*, sa.sender_email sender_email FROM sent_messages sm LEFT JOIN sender_accounts sa ON sa.id=sm.sender_account_id ORDER BY sm.id DESC LIMIT ?", (limit,))}
+    finally:
+        conn.close()
+
+
+@router.post("/api/ses/reply")
+def reply_to_carrier(payload: dict[str, Any], request: Request):
+    reply_id = int(payload.get("reply_id") or 0)
+    body = (payload.get("body") or "").strip()
+    if not reply_id or not body:
+        raise HTTPException(status_code=422, detail="reply_id and body required")
+    conn = connect()
+    try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        rep = conn.execute("SELECT * FROM replies WHERE id=?", (reply_id,)).fetchone()
+        if not rep:
+            raise HTTPException(status_code=404, detail="reply not found")
+        dot = rep["dot_number"]
+        recipient = rep["sender"]
+        settings = ses_settings(conn)
+        require_sender(settings)
+        last_out = conn.execute(
+            "SELECT * FROM sent_messages WHERE dot_number=? AND status='sent' AND coalesce(rfc_message_id,'')!='' ORDER BY id DESC LIMIT 1",
+            (dot,),
+        ).fetchone()
+        account_dict = None
+        if last_out and last_out["sender_account_id"]:
+            acc = conn.execute("SELECT * FROM sender_accounts WHERE id=?", (last_out["sender_account_id"],)).fetchone()
+            if acc:
+                account_dict = dict(acc)
+        if not account_dict:
+            acc = conn.execute("SELECT * FROM sender_accounts WHERE sender_email=?", (rep["account_email"],)).fetchone()
+            if acc:
+                account_dict = dict(acc)
+        if not account_dict:
+            fallback = pick_sender_account(conn, settings)
+            account_dict = dict(fallback) if fallback else None
+        acct_email = (account_dict or {}).get("sender_email") or settings.get("sender_email") or ""
+        dom = acct_email.split("@")[-1] if "@" in acct_email else "localhost"
+        rfc_id = f"<{secrets.token_urlsafe(18)}@{dom}>"
+        headers: dict[str, str] = {"Message-ID": rfc_id}
+        refs: list[str] = []
+        prior_ids = conn.execute(
+            "SELECT rfc_message_id FROM sent_messages WHERE dot_number=? AND status='sent' AND coalesce(rfc_message_id,'')!='' ORDER BY id LIMIT 5",
+            (dot,),
+        ).fetchall()
+        refs.extend(r["rfc_message_id"] for r in prior_ids)
+        inbound_id = (rep["inbound_msg_id"] or "").strip() if "inbound_msg_id" in rep.keys() else ""
+        if inbound_id:
+            headers["In-Reply-To"] = inbound_id
+            refs.append(inbound_id)
+        elif last_out:
+            headers["In-Reply-To"] = last_out["rfc_message_id"]
+        if refs:
+            headers["References"] = " ".join(refs)
+        base_subject = (rep["subject"] or "").strip()
+        if not base_subject.lower().startswith("re:"):
+            base_subject = "Re: " + (base_subject or "Your flatbed/step-deck question")
+        client = mail_client(settings)
+        message_id = send_email(client, settings, recipient, base_subject, body, "", "", account_dict, "", first_send=False, extra_headers=headers)
+        ts = now_iso()
+        conn.execute(
+            "INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,provider_message_id,tracking_token,status,error,created_at,sender_account_id,rfc_message_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (dot, None, None, 99, recipient, base_subject, body, message_id, "", "sent", "", ts, (account_dict or {}).get("id"), rfc_id),
+        )
+        conn.execute("UPDATE outreach_leads SET last_contacted_at=?,updated_at=? WHERE dot_number=?", (ts, ts, dot))
+        record_event(conn, dot, "manual_reply_sent", "email", None, None, f"Replied to {recipient} from portal")
+        conn.commit()
+        return {"ok": True, "message_id": message_id, "from": acct_email, "threaded": bool(headers.get("In-Reply-To"))}
     finally:
         conn.close()
