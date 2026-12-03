@@ -229,7 +229,11 @@
             <option value="queued" selected>Queued</option>
             <option value="contacted">Contacted</option>
             <option value="follow_up">Follow-up due</option>
+            <option value="interested">Interested</option>
+            <option value="negotiating">Negotiating</option>
             <option value="positive">Positive</option>
+            <option value="signed">Signed</option>
+            <option value="active">Active</option>
             <option value="not_interested">Not interested</option>
             <option value="nurture">Nurture</option>
             <option value="do_not_contact">Do not contact</option>
@@ -239,6 +243,7 @@
           <button id="exportQueueBtn" class="button secondary">Export queue CSV</button>
         </div>
       </div>
+      <div id="dueTasksStrip" class="due-tasks-strip" style="display:none"></div>
       <div class="table-wrap queue-table-wrap">
         <table>
           <thead><tr><th>Company</th><th>Stage</th><th>Contact</th><th>Next follow-up</th><th>Campaign</th><th>Notes</th></tr></thead>

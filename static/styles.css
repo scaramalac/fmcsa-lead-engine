@@ -206,3 +206,23 @@ td.row-select { width: 36px; }
 .ana-bad { color: var(--red); font-weight: 700; }
 .ana-note { font-size: 0.75rem; color: var(--muted); margin-top: 6px; }
 .ana-foot { font-size: 0.8rem; color: var(--muted); border-top: 1px solid var(--line); padding-top: 14px; }
+
+/* CRM timeline + tasks */
+.tl-row { display: flex; gap: 10px; margin-bottom: 10px; align-items: flex-start; }
+.tl-icon { flex-shrink: 0; width: 22px; text-align: center; }
+.tl-good { color: var(--green); font-weight: 700; font-size: 12px; }
+.tl-open { color: var(--brand); font-size: 12px; }
+.tl-bad { color: var(--red); font-weight: 700; font-size: 12px; }
+.task-add { display: flex; gap: 8px; margin-bottom: 10px; }
+.task-add input[type="text"], .task-add input:not([type]) { flex: 1; }
+.task-add input { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 13px; }
+.task-row { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px solid #eef3f7; font-size: 13px; }
+.task-done .task-note { text-decoration: line-through; color: var(--muted); }
+.task-check { background: none; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; padding: 2px 7px; font-size: 13px; }
+.task-check:hover { border-color: var(--green); color: var(--green); }
+.task-note { flex: 1; }
+.task-due { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.task-overdue { color: var(--red); font-weight: 700; }
+.due-tasks-strip { background: #fff8e6; border: 1px solid #f0dfae; border-radius: 12px; padding: 12px 16px; margin-bottom: 14px; font-size: 13px; }
+.due-tasks-strip strong { color: var(--amber); }
+.due-task-item { display: inline-block; margin: 4px 12px 0 0; cursor: pointer; color: var(--navy); text-decoration: underline; }

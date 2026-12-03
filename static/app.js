@@ -273,7 +273,7 @@ async function openDetail(dot) {
 
       <div class="detail-section"><h3>Outreach</h3>
         <div class="outreach-form">
-          <div><label class="filter-label">Stage</label><select id="detailStatus">${['queued','contacted','follow_up','positive','not_interested','nurture','do_not_contact','closed'].map(s => `<option value="${s}" ${lead.outreach_status === s ? 'selected' : ''}>${esc(prettyTag(s))}</option>`).join('')}</select></div>
+          <div><label class="filter-label">Stage</label><select id="detailStatus">${['queued','contacted','follow_up','interested','negotiating','positive','signed','active','not_interested','nurture','do_not_contact','closed'].map(s => `<option value="${s}" ${lead.outreach_status === s ? 'selected' : ''}>${esc(prettyTag(s))}</option>`).join('')}</select></div>
           <div><label class="filter-label">Campaign</label><input id="detailCampaign" value="${esc(lead.assigned_campaign || 'default')}" /></div>
           <div><label class="filter-label">Next follow-up</label><input id="detailFollowUp" type="date" value="${esc((lead.next_follow_up || '').slice(0,10))}" /></div>
           <div><label class="filter-label">Funnel</label><select id="detailSequence"><option value="">No funnel</option>${(crmMeta.sequences || []).map(s => `<option value="${s.id}" ${Number(lead.sequence_id) === Number(s.id) ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></div>
@@ -295,7 +295,12 @@ async function openDetail(dot) {
         <div class="form-actions"><button id="sendNowBtn" class="button primary">Send email now</button></div>
       </div>
 
-      <div class="detail-section"><h3>Outreach history</h3><div id="outreachEvents" class="status-note">Loading…</div></div>
+      <div class="detail-section"><h3>Tasks &amp; reminders</h3>
+        <div class="task-add"><input id="taskNote" placeholder="e.g. Call about flatbed availability" /><input id="taskDue" type="date" /><button id="addTaskBtn" class="button secondary">Add</button></div>
+        <div id="leadTasks" class="task-list">Loading…</div>
+      </div>
+
+      <div class="detail-section"><h3>Timeline — every email, open, reply, event</h3><div id="outreachEvents" class="status-note">Loading…</div></div>
     `;
     document.querySelectorAll('[data-copy]').forEach(btn => btn.addEventListener('click', async (ev) => {
       ev.stopPropagation();
@@ -535,14 +540,57 @@ async function loadOutreachEvents(dot) {
   const box = $('outreachEvents');
   if (!box) return;
   try {
-    const data = await fetchJson('/api/outreach/events/' + encodeURIComponent(dot));
+    const data = await fetchJson('/api/outreach/timeline/' + encodeURIComponent(dot));
     if (!data.rows.length) {
-      box.textContent = 'No outreach events yet.';
+      box.textContent = 'No activity yet.';
       return;
     }
-    box.innerHTML = data.rows.map(ev => `<div style="margin-bottom:8px"><strong>${esc(prettyTag(ev.event_type))}</strong> · ${esc((ev.created_at || '').slice(0,16).replace('T',' '))}<br><span class="muted">${esc(ev.channel || '')}${ev.notes ? ' · ' + esc(ev.notes) : ''}</span></div>`).join('');
+    box.innerHTML = data.rows.map(ev => {
+      let icon = '&#128203;', extra = '';
+      if (ev.kind === 'email_sent') {
+        icon = '&#9993;';
+        if (ev.replied) extra = ' <span class="tl-good">replied</span>';
+        else if (ev.opened) extra = ` <span class="tl-open">${esc(ev.detail)}</span>`;
+        else if (ev.bounced) extra = ' <span class="tl-bad">bounced</span>';
+      } else if (ev.kind === 'reply') {
+        icon = '&#128172;';
+        if (ev.classification === 'positive') extra = ' <span class="tl-good">positive</span>';
+        else if (ev.classification) extra = ` <span class="tl-bad">${esc(ev.classification)}</span>`;
+      }
+      return `<div class="tl-row"><span class="tl-icon">${icon}</span><div><strong>${esc(ev.title)}</strong>${extra}<br><span class="muted">${esc((ev.ts || '').slice(0,16).replace('T',' '))}${ev.detail && ev.kind !== 'email_sent' ? ' · ' + esc(ev.detail) : ''}</span></div></div>`;
+    }).join('');
   } catch {
-    box.textContent = 'No outreach events yet.';
+    box.textContent = 'No activity yet.';
+  }
+}
+
+async function loadLeadTasks(dot) {
+  const box = $('leadTasks');
+  if (!box) return;
+  try {
+    const data = await fetchJson('/api/outreach/tasks?dot_number=' + encodeURIComponent(dot) + '&open_only=false');
+    const rows = data.rows || [];
+    if (!rows.length) {
+      box.innerHTML = '<span class="muted">No tasks yet — add one above.</span>';
+      return;
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    box.innerHTML = rows.map(t => {
+      const overdue = !t.done && t.due_date && t.due_date <= today;
+      return `<div class="task-row${t.done ? ' task-done' : ''}">
+        ${t.done ? '<span class="muted">&#10003;</span>' : `<button class="task-check" data-id="${t.id}" title="Mark done">&#9744;</button>`}
+        <span class="task-note">${esc(t.note)}</span>
+        <span class="task-due${overdue ? ' task-overdue' : ''}">${esc(t.due_date || 'no date')}${overdue ? ' — due!' : ''}</span>
+      </div>`;
+    }).join('');
+    box.querySelectorAll('.task-check').forEach(btn => btn.addEventListener('click', async () => {
+      try {
+        await postJson('/api/outreach/tasks/' + btn.dataset.id + '/done', {});
+        loadLeadTasks(dot);
+      } catch (e) { showToast(e.message); }
+    }));
+  } catch {
+    box.textContent = '';
   }
 }
 
@@ -589,7 +637,18 @@ function wireDetailCrm(lead) {
   const templateSelect = $('previewTemplate');
   templateSelect?.addEventListener('change', () => loadTemplatePreview(dot, templateSelect.value));
   if (templateSelect?.value) loadTemplatePreview(dot, templateSelect.value);
+  $('addTaskBtn')?.addEventListener('click', async () => {
+    const note = ($('taskNote')?.value || '').trim();
+    if (!note) return showToast('Write the task first');
+    try {
+      await postJson('/api/outreach/tasks', {dot_number: dot, note, due_date: $('taskDue')?.value || ''});
+      $('taskNote').value = '';
+      showToast('Task added');
+      loadLeadTasks(dot);
+    } catch (e) { showToast(e.message); }
+  });
   loadOutreachEvents(dot);
+  loadLeadTasks(dot);
 }
 
 function outreachRowHtml(row) {
@@ -1139,6 +1198,27 @@ async function pollInboxNow() {
   finally { els.pollInboxBtn.disabled = false; }
 }
 
+async function loadDueTasksStrip() {
+  const strip = $('dueTasksStrip');
+  if (!strip) return;
+  try {
+    const data = await fetchJson('/api/outreach/tasks?open_only=true');
+    const today = new Date().toISOString().slice(0, 10);
+    const due = (data.rows || []).filter(t => t.due_date && t.due_date <= today);
+    if (!due.length) {
+      strip.style.display = 'none';
+      return;
+    }
+    strip.style.display = '';
+    strip.innerHTML = `<strong>${due.length} task${due.length > 1 ? 's' : ''} due:</strong> ` + due.map(t =>
+      `<span class="due-task-item" data-dot="${esc(t.dot_number)}">${esc(t.legal_name || t.dot_number || '?')} — ${esc(t.note)}${t.due_date < today ? ' (overdue)' : ''}</span>`
+    ).join('');
+    strip.querySelectorAll('.due-task-item').forEach(el => el.addEventListener('click', () => {
+      if (el.dataset.dot) openDetail(el.dataset.dot);
+    }));
+  } catch { strip.style.display = 'none'; }
+}
+
 async function loadInboundLeads() {
   if (!els.inboundBody) return;
   const data = await fetchJson('/api/inbound-leads');
@@ -1183,6 +1263,7 @@ function switchView(viewId) {
   }
   if (viewId === 'outreachView') {
     ensureCrmMeta().then(loadOutreachQueue).catch(e => showToast(e.message));
+    loadDueTasksStrip().catch(() => {});
   } else if (viewId === 'templatesView') {
     ensureCrmMeta().then(() => {
       renderTemplateList(els.templateId.value || null);
