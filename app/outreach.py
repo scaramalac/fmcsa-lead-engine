@@ -589,6 +589,17 @@ def delete_template(template_id: int):
         conn.close()
 
 
+@router.delete("/api/sequences/{sequence_id}")
+def delete_sequence(sequence_id: int):
+    conn = connect()
+    try:
+        conn.execute("UPDATE sequences SET active=0,updated_at=? WHERE id=?", (now_iso(), sequence_id))
+        conn.commit()
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
 @router.post("/api/sequences")
 def save_sequence(payload: dict[str, Any]):
     name = payload.get("name")

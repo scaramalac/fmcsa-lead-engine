@@ -25,7 +25,7 @@ const els = {
   exportBtn: $('exportBtn'), exportScope: $('exportScope'), refreshBtn: $('refreshBtn'), resetBtn: $('resetBtn'), toast: $('toast'),
   drawerBackdrop: $('drawerBackdrop'), drawerClose: $('drawerClose'), detailContent: $('detailContent'),
   outreachBody: $('outreachBody'), queueStatus: $('queueStatus'), queueSearch: $('queueSearch'), exportQueueBtn: $('exportQueueBtn'), queueCount: $('queueCount'),
-  templateList: $('templateList'), templateId: $('templateId'), templateChannel: $('templateChannel'), templateName: $('templateName'), templateSubject: $('templateSubject'), templateBody: $('templateBody'), saveTemplateBtn: $('saveTemplateBtn'), newTemplateBtn: $('newTemplateBtn'),
+  templateList: $('templateList'), templateId: $('templateId'), templateChannel: $('templateChannel'), templateName: $('templateName'), templateSubject: $('templateSubject'), templateBody: $('templateBody'), saveTemplateBtn: $('saveTemplateBtn'), newTemplateBtn: $('newTemplateBtn'), deleteTemplateBtn: $('deleteTemplateBtn'), deleteSequenceBtn: $('deleteSequenceBtn'),
   sequenceList: $('sequenceList'), sequenceId: $('sequenceId'), sequenceName: $('sequenceName'), sequenceDescription: $('sequenceDescription'), sequenceSteps: $('sequenceSteps'), saveSequenceBtn: $('saveSequenceBtn'), newSequenceBtn: $('newSequenceBtn'), seqPositiveBranch: $('seqPositiveBranch'), seqNegativeBranch: $('seqNegativeBranch'), stepRows: $('stepRows'), addStepBtn: $('addStepBtn'),
   bulkBar: $('bulkBar'), selectedCount: $('selectedCount'), bulkCampaign: $('bulkCampaign'), bulkSequence: $('bulkSequence'), bulkTemplate: $('bulkTemplate'), queueSelectedBtn: $('queueSelectedBtn'), sendSelectedBtn: $('sendSelectedBtn'), selectPage: $('selectPage'),
   sesStatusCards: $('sesStatusCards'), sesProvider: $('sesProvider'), sesRegion: $('sesRegion'), sesDailyLimit: $('sesDailyLimit'), sesSenderName: $('sesSenderName'), sesSenderEmail: $('sesSenderEmail'), sesSmtpUsername: $('sesSmtpUsername'), sesReplyTo: $('sesReplyTo'), sesTestRecipient: $('sesTestRecipient'), sesPostalAddress: $('sesPostalAddress'),
@@ -422,6 +422,8 @@ async function ensureCrmMeta(force=false) {
   if (force) crmMetaPromise = null;
   if (!crmMetaPromise) {
     crmMetaPromise = fetchJson('/api/outreach/meta').then(meta => {
+      meta.templates = (meta.templates || []).filter(t => t.active);
+      meta.sequences = (meta.sequences || []).filter(s => s.active);
       crmMeta = meta;
       updateQueueCount();
       return meta;
@@ -639,6 +641,24 @@ function newTemplate() {
   els.templateSubject.value = '';
   els.templateBody.value = '';
   renderTemplateList(-1);
+}
+async function deleteTemplate() {
+  const id = els.templateId.value;
+  if (!id) { alert('Select a template first'); return; }
+  if (!confirm('Delete this template? It disappears from all dropdowns; past send history is kept.')) return;
+  await fetchJson('/api/templates/' + id, {method: 'DELETE'});
+  els.templateId.value = '';
+  await ensureCrmMeta(true);
+  renderTemplateList();
+}
+async function deleteSequence() {
+  const id = els.sequenceId.value;
+  if (!id) { alert('Select a funnel first'); return; }
+  if (!confirm('Delete this funnel? Leads already in it stop advancing; past history is kept.')) return;
+  await fetchJson('/api/sequences/' + id, {method: 'DELETE'});
+  els.sequenceId.value = '';
+  await ensureCrmMeta(true);
+  renderSequenceList();
 }
 async function saveTemplate() {
   try {
@@ -1109,6 +1129,8 @@ function wireCrmEvents() {
     window.location.href = '/api/outreach/export.csv?' + p.toString();
   });
   els.saveTemplateBtn.addEventListener('click', saveTemplate);
+  if (els.deleteTemplateBtn) els.deleteTemplateBtn.addEventListener('click', deleteTemplate);
+  if (els.deleteSequenceBtn) els.deleteSequenceBtn.addEventListener('click', deleteSequence);
   els.newTemplateBtn.addEventListener('click', newTemplate);
   els.saveSequenceBtn.addEventListener('click', saveSequence);
   els.newSequenceBtn.addEventListener('click', newSequence);

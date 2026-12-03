@@ -270,7 +270,7 @@
             <input id="templateSubject" placeholder="Email only" />
             <label class="filter-label">Body</label>
             <textarea id="templateBody" rows="9"></textarea>
-            <div class="form-actions"><button id="saveTemplateBtn" class="button primary">Save template</button></div>
+            <div class="form-actions"><button id="saveTemplateBtn" class="button primary">Save template</button><button id="deleteTemplateBtn" class="button secondary">Delete template</button></div>
             <p class="help-text">Variables: {{company_name}}, {{officer_first_name}}, {{state}}, {{power_units}}, {{dot_number}}, {{docket_number}}, {{sender_name}}, {{sender_postal_address}}</p>
           </div>
         </div>
@@ -294,7 +294,7 @@
             <div id="stepRows"></div>
             <div class="form-actions"><button id="addStepBtn" type="button" class="button secondary">+ Add step</button></div>
             <textarea id="sequenceSteps" rows="10" spellcheck="false" style="display:none"></textarea>
-            <div class="form-actions"><button id="saveSequenceBtn" class="button primary">Save funnel</button></div>
+            <div class="form-actions"><button id="saveSequenceBtn" class="button primary">Save funnel</button><button id="deleteSequenceBtn" class="button secondary">Delete funnel</button></div>
             <p class="help-text">How it works: step 1 sends as soon as a lead enters the funnel; each later step waits its number of days after the previous step, then sends automatically. Steps stop forever the moment the lead replies. Optional "B variant" on a step = A/B test: half of leads get the main template, half the variant, and campaign analytics show which one wins. Branch sub-funnels trigger when you classify a reply in the Reply inbox. Negative replies containing "unsubscribe", "not interested", "remove me" etc. are auto-detected and stop all sending.</p>
           </div>
         </div>
