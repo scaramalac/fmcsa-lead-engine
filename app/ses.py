@@ -556,7 +556,7 @@ def send_now(payload: dict[str, Any], request: Request):
                     )
                 record_event(conn, dot, "direct_email_queued", "email", template_id, lead.get("sequence_id"), f"scheduled {iso_z(scheduled_dt)}")
                 result["last_scheduled_at"] = iso_z(scheduled_dt)
-                scheduled_dt += timedelta(seconds=random.randint(60, 300))
+                scheduled_dt += timedelta(seconds=random.randint(12, 35))
         conn.commit()
         return result
     finally:
@@ -1406,7 +1406,7 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
             subject = render_text(template["subject"], lead, extra)
             body = render_text(template["body"], lead, extra)
             ts = now_iso()
-            scheduled = iso_z(datetime.utcnow().replace(microsecond=0) + timedelta(minutes=random.randint(2, 6) + added * random.randint(2, 4)))
+            scheduled = iso_z(datetime.utcnow().replace(microsecond=0) + timedelta(seconds=random.randint(30, 120) + added * random.randint(15, 40)))
             conn.execute(
                 "INSERT INTO send_queue(dot_number,template_id,sequence_id,step_order,recipient,subject,body,status,scheduled_at,attempts,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'pending',?,0,'',?,?)",
                 (lead["dot_number"], variant_id, lead["sequence_id"], int(step["step_order"]), email, subject, body, scheduled, ts, ts),
@@ -1726,11 +1726,11 @@ async def staggered_sender_loop() -> None:
     global _last_imap_poll
     while True:
         try:
-            await asyncio.to_thread(enqueue_due_funnel_steps, 3)
+            await asyncio.to_thread(enqueue_due_funnel_steps, 6)
         except Exception:
             pass
         try:
-            await asyncio.to_thread(process_send_queue, 1)
+            await asyncio.to_thread(process_send_queue, 3)
         except Exception:
             pass
         if time.time() - _last_imap_poll > 300:
