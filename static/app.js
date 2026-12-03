@@ -31,7 +31,7 @@ const els = {
   sesStatusCards: $('sesStatusCards'), sesProvider: $('sesProvider'), sesRegion: $('sesRegion'), sesDailyLimit: $('sesDailyLimit'), sesSenderName: $('sesSenderName'), sesSenderEmail: $('sesSenderEmail'), sesSmtpUsername: $('sesSmtpUsername'), sesReplyTo: $('sesReplyTo'), sesTestRecipient: $('sesTestRecipient'), sesPostalAddress: $('sesPostalAddress'),
   saveSesBtn: $('saveSesBtn'), sendSesTestBtn: $('sendSesTestBtn'), checkSesBtn: $('checkSesBtn'), dryRunSesBtn: $('dryRunSesBtn'), runSesBtn: $('runSesBtn'), pollSesBtn: $('pollSesBtn'), sesRunLimit: $('sesRunLimit'), sesRunOutput: $('sesRunOutput'), sesMessages: $('sesMessages'),
   sesWindowStart: $('sesWindowStart'), sesWindowEnd: $('sesWindowEnd'), sesWeekdaysOnly: $('sesWeekdaysOnly'),
-  senderAccountsList: $('senderAccountsList'), saLabel: $('saLabel'), saEmail: $('saEmail'), saName: $('saName'), saPassword: $('saPassword'), saDailyLimit: $('saDailyLimit'), saWarmup: $('saWarmup'), saSmtpHost: $('saSmtpHost'), saSmtpPort: $('saSmtpPort'), saImapHost: $('saImapHost'), saImapPort: $('saImapPort'), addSenderAccountBtn: $('addSenderAccountBtn'), pollInboxBtn: $('pollInboxBtn'), sesPaused: $('sesPaused'), sesSpintax: $('sesSpintax'), sesAnalytics: $('sesAnalytics'), sesReplies: $('sesReplies'),
+  senderAccountsList: $('senderAccountsList'), saLabel: $('saLabel'), saEmail: $('saEmail'), saName: $('saName'), saPassword: $('saPassword'), saDailyLimit: $('saDailyLimit'), saWarmup: $('saWarmup'), saProvider: $('saProvider'), sesDomainInput: $('sesDomainInput'), addSesDomainBtn: $('addSesDomainBtn'), sesDomainsList: $('sesDomainsList'), saSmtpHost: $('saSmtpHost'), saSmtpPort: $('saSmtpPort'), saImapHost: $('saImapHost'), saImapPort: $('saImapPort'), addSenderAccountBtn: $('addSenderAccountBtn'), pollInboxBtn: $('pollInboxBtn'), sesPaused: $('sesPaused'), sesSpintax: $('sesSpintax'), sesAnalytics: $('sesAnalytics'), sesReplies: $('sesReplies'),
 };
 
 function esc(value) {
@@ -860,7 +860,7 @@ async function loadSenderAccounts() {
       return;
     }
     els.senderAccountsList.innerHTML = data.accounts.map(a =>
-      `<div class="sender-account-row">${esc(a.sender_email)} · ${esc(a.sender_name || '')} · ${a.sent_today}/${a.effective_cap ?? a.daily_limit} today${a.warmup_enabled ? ' · warmup' : ''} · ${a.enabled ? 'active' : 'disabled'}${a.id > 1 ? ` <a href="#" class="sa-delete" data-id="${a.id}">remove</a>` : ''}</div>`
+      `<div class="sender-account-row">${esc(a.sender_email)} · ${esc(a.sender_name || '')} · ${(a.provider || 'smtp') === 'ses' ? 'SES' : 'SMTP'} · ${a.sent_today}/${a.effective_cap ?? a.daily_limit} today${a.warmup_enabled ? ' · warmup' : ''} · ${a.enabled ? 'active' : 'disabled'}${a.id > 1 ? ` <a href="#" class="sa-delete" data-id="${a.id}">remove</a>` : ''}</div>`
     ).join('\n');
     els.senderAccountsList.querySelectorAll('.sa-delete').forEach(link => link.addEventListener('click', async (ev) => {
       ev.preventDefault();
@@ -874,8 +874,9 @@ async function loadSenderAccounts() {
 }
 
 async function addSenderAccount() {
-  if (!els.saEmail.value.trim() || !els.saPassword.value.trim()) {
-    showToast('Sender email and app password are required');
+  const isSes = els.saProvider && els.saProvider.value === 'ses';
+  if (!els.saEmail.value.trim() || (!isSes && !els.saPassword.value.trim())) {
+    showToast(isSes ? 'Sender email is required' : 'Sender email and app password are required');
     return;
   }
   els.addSenderAccountBtn.disabled = true;
@@ -887,6 +888,7 @@ async function addSenderAccount() {
       app_password: els.saPassword.value.trim(),
       daily_limit: Number(els.saDailyLimit.value || 40),
       warmup_enabled: els.saWarmup ? els.saWarmup.value === '1' : true,
+      provider: els.saProvider ? els.saProvider.value : 'smtp',
       smtp_host: els.saSmtpHost ? els.saSmtpHost.value.trim() : '',
       smtp_port: els.saSmtpPort ? Number(els.saSmtpPort.value || 0) : 0,
       imap_host: els.saImapHost ? els.saImapHost.value.trim() : '',
@@ -925,6 +927,39 @@ async function loadSesAnalytics() {
   } catch (e) {
     els.sesAnalytics.textContent = e.message;
   }
+}
+
+async function loadSesDomains() {
+  if (!els.sesDomainsList) return;
+  try {
+    const data = await fetchJson('/api/ses/domains');
+    if (!data.identities.length) {
+      els.sesDomainsList.textContent = 'No domains verified yet — add one above.';
+      return;
+    }
+    els.sesDomainsList.textContent = data.identities.map(d => {
+      const lines = [`${d.domain} · ${d.status}${d.verified_for_sending ? ' · READY TO SEND' : ' · waiting for DNS records'}`];
+      if (!d.verified_for_sending && d.records?.length) {
+        lines.push('  DNS records to create:');
+        d.records.forEach(r => lines.push(`  ${r.type} · ${r.name} -> ${r.value}`));
+      }
+      return lines.join('\n');
+    }).join('\n\n');
+  } catch (e) {
+    els.sesDomainsList.textContent = e.message;
+  }
+}
+
+async function addSesDomain() {
+  if (!els.sesDomainInput.value.trim()) { showToast('Enter a domain first'); return; }
+  els.addSesDomainBtn.disabled = true;
+  try {
+    await postJson('/api/ses/domains', {domain: els.sesDomainInput.value.trim()});
+    els.sesDomainInput.value = '';
+    showToast('Domain submitted — create the DNS records shown');
+    await loadSesDomains();
+  } catch (e) { showToast(e.message); }
+  finally { els.addSesDomainBtn.disabled = false; }
 }
 
 async function loadSesReplies() {
@@ -984,6 +1019,7 @@ function switchView(viewId) {
     loadSenderAccounts();
     loadSesAnalytics();
     loadSesReplies();
+    loadSesDomains();
   }
 }
 
@@ -1010,6 +1046,7 @@ function wireCrmEvents() {
   els.runSesBtn.addEventListener('click', () => runSesBatch(false));
   els.pollSesBtn.addEventListener('click', pollSesEvents);
   els.addSenderAccountBtn.addEventListener('click', addSenderAccount);
+  if (els.addSesDomainBtn) els.addSesDomainBtn.addEventListener('click', addSesDomain);
   els.pollInboxBtn.addEventListener('click', pollInboxNow);
 }
 

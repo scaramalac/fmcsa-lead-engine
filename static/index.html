@@ -355,9 +355,10 @@
           <div id="senderAccountsList" class="template-preview">Loading…</div>
           <div class="editor-form outreach-form">
             <div><label class="filter-label">Label</label><input id="saLabel" placeholder="Inbox 2" /></div>
+            <div><label class="filter-label">Type</label><select id="saProvider"><option value="ses">SES identity — no mailbox needed</option><option value="smtp">SMTP mailbox (Gmail/IONOS…)</option></select></div>
             <div><label class="filter-label">Sender email</label><input id="saEmail" placeholder="name@domain.com" /></div>
             <div><label class="filter-label">Sender name</label><input id="saName" placeholder="Stan" /></div>
-            <div><label class="filter-label">Password / app password</label><input id="saPassword" type="password" placeholder="Google app password or mailbox password" /></div>
+            <div><label class="filter-label">Password / app password</label><input id="saPassword" type="password" placeholder="not needed for SES identities" /></div>
             <div><label class="filter-label">Daily limit</label><input id="saDailyLimit" type="number" min="1" max="500" value="40" /></div>
             <div><label class="filter-label">SMTP host</label><input id="saSmtpHost" placeholder="blank = Gmail · IONOS: smtp.ionos.com" /></div>
             <div><label class="filter-label">SMTP port</label><input id="saSmtpPort" type="number" placeholder="465 SSL · 587 STARTTLS" /></div>
@@ -374,6 +375,15 @@
         <div class="crm-card">
           <div class="card-heading"><h3>Campaign analytics</h3></div>
           <div id="sesAnalytics" class="template-preview">Loading…</div>
+        </div>
+        <div class="crm-card">
+          <div class="card-heading"><h3>SES sending domains</h3></div>
+          <div class="editor-form outreach-form">
+            <div><label class="filter-label">Domain to verify</label><input id="sesDomainInput" placeholder="truckprovider.net" /></div>
+          </div>
+          <div class="form-actions ses-actions"><button id="addSesDomainBtn" class="button primary">Verify domain with SES</button></div>
+          <div id="sesDomainsList" class="template-preview">Loading…</div>
+          <p class="help-text">After adding, create the shown DNS records at your registrar. Verification usually completes within minutes of the records going live. Once verified, add sender identities above as type "SES identity" — any name works (stan@, dispatch@), no mailbox or password needed.</p>
         </div>
         <div class="crm-card">
           <div class="card-heading"><h3>Reply inbox</h3></div>

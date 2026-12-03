@@ -63,7 +63,7 @@ SETTING_KEYS = {
 }
 
 DEFAULT_SETTINGS = {
-    "region": "us-east-1",
+    "region": "us-east-2",
     "sender_name": "Stan",
     "sender_email": "",
     "reply_to": "",
@@ -229,54 +229,48 @@ def send_email(client, settings: dict[str, str], recipient: str, subject: str, b
     if click_base:
         html_body = rewrite_links_for_click_tracking(html_body, click_base, unsubscribe_url)
     provider = email_provider(settings)
-    if provider in {"gmail", "google", "google_workspace", "workspace"}:
-        if not password:
-            raise HTTPException(status_code=400, detail="No Google app password configured for this sender account")
-        msg = EmailMessage()
-        msg["From"] = formataddr((sender_name, sender_email))
-        msg["To"] = recipient
-        msg["Subject"] = subject
-        if reply_to:
-            msg["Reply-To"] = reply_to
-        if unsubscribe_url:
-            msg["List-Unsubscribe"] = f"<{unsubscribe_url}>"
-            msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
-        msg.set_content(body)
-        msg.add_alternative(html_body, subtype="html")
-        smtp_host = ((account or {}).get("smtp_host") or "").strip() or "smtp.gmail.com"
-        smtp_port = int((account or {}).get("smtp_port") or 0) or 465
-        if smtp_port == 587:
-            smtp_ctx = smtplib.SMTP(smtp_host, smtp_port, timeout=20)
-            smtp_ctx.starttls()
-        else:
-            smtp_ctx = smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=20)
-        with smtp_ctx as smtp:
-            smtp.login(username, password)
-            refused = smtp.send_message(msg)
-        if refused:
-            raise RuntimeError(f"SMTP recipients refused: {', '.join(refused)}")
-        return f"google-smtp-{int(time.time() * 1000)}"
+    acct_provider = ((account or {}).get("provider") or "").strip().lower()
+    use_ses = acct_provider == "ses" or (not account and provider not in {"gmail", "google", "google_workspace", "workspace"})
 
-    sender = f"{sender_name} <{settings['sender_email']}>"
-    args = {
-        "FromEmailAddress": sender,
-        "Destination": {"ToAddresses": [recipient]},
-        "Content": {
-            "Simple": {
-                "Subject": {"Data": subject, "Charset": "UTF-8"},
-                "Body": {
-                    "Text": {"Data": body, "Charset": "UTF-8"},
-                    "Html": {"Data": html_body, "Charset": "UTF-8"},
-                },
-            }
-        },
-    }
-    if settings.get("reply_to"):
-        args["ReplyToAddresses"] = [settings["reply_to"]]
-    if settings.get("configuration_set"):
-        args["ConfigurationSetName"] = settings["configuration_set"]
-    response = client.send_email(**args)
-    return response.get("MessageId", "")
+    msg = EmailMessage()
+    msg["From"] = formataddr((sender_name, sender_email))
+    msg["To"] = recipient
+    msg["Subject"] = subject
+    if reply_to:
+        msg["Reply-To"] = reply_to
+    if unsubscribe_url:
+        msg["List-Unsubscribe"] = f"<{unsubscribe_url}>"
+        msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
+    msg.set_content(body)
+    msg.add_alternative(html_body, subtype="html")
+
+    if use_ses:
+        ses = client if client is not None else ses_client(settings)
+        args = {
+            "FromEmailAddress": formataddr((sender_name, sender_email)),
+            "Destination": {"ToAddresses": [recipient]},
+            "Content": {"Raw": {"Data": msg.as_bytes()}},
+        }
+        if settings.get("configuration_set"):
+            args["ConfigurationSetName"] = settings["configuration_set"]
+        response = ses.send_email(**args)
+        return response.get("MessageId", "")
+
+    if not password:
+        raise HTTPException(status_code=400, detail="No app password configured for this sender account")
+    smtp_host = ((account or {}).get("smtp_host") or "").strip() or "smtp.gmail.com"
+    smtp_port = int((account or {}).get("smtp_port") or 0) or 465
+    if smtp_port == 587:
+        smtp_ctx = smtplib.SMTP(smtp_host, smtp_port, timeout=20)
+        smtp_ctx.starttls()
+    else:
+        smtp_ctx = smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=20)
+    with smtp_ctx as smtp:
+        smtp.login(username, password)
+        refused = smtp.send_message(msg)
+    if refused:
+        raise RuntimeError(f"SMTP recipients refused: {', '.join(refused)}")
+    return f"smtp-{int(time.time() * 1000)}"
 
 
 @router.get("/api/ses/settings")
@@ -705,7 +699,8 @@ def pick_sender_account(conn: sqlite3.Connection, settings: dict[str, str]) -> s
     best = None
     best_sent = None
     for account in accounts:
-        if not (account["app_password"] or "").strip():
+        acct_provider = (account["provider"] or "smtp").strip().lower()
+        if acct_provider != "ses" and not (account["app_password"] or "").strip():
             continue
         sent = account_sent_today(conn, int(account["id"]))
         if sent >= effective_daily_cap(account):
@@ -808,6 +803,8 @@ def imap_poll_once() -> dict[str, Any]:
             return result
         conn.commit()
         for account in rows(conn, "SELECT * FROM sender_accounts WHERE enabled=1 ORDER BY id"):
+            if (account["provider"] or "smtp").strip().lower() == "ses":
+                continue
             password = (account["app_password"] or "").replace(" ", "")
             username = (account["smtp_username"] or account["sender_email"]).strip()
             if not password:
@@ -1102,6 +1099,23 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
         conn.close()
 
 
+def poll_sqs_background() -> None:
+    conn = connect()
+    try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        settings = ses_settings(conn)
+        if not settings.get("sqs_queue_url"):
+            return
+        result = poll_sqs_messages(settings, conn, 2)
+        # additionally cancel queue items for bounced recipients detected via SES events
+        if result.get("suppressed"):
+            conn.commit()
+    except Exception:
+        pass
+    finally:
+        conn.close()
+
+
 async def staggered_sender_loop() -> None:
     global _last_imap_poll
     while True:
@@ -1117,6 +1131,10 @@ async def staggered_sender_loop() -> None:
             _last_imap_poll = time.time()
             try:
                 await asyncio.to_thread(imap_poll_once)
+            except Exception:
+                pass
+            try:
+                await asyncio.to_thread(poll_sqs_background)
             except Exception:
                 pass
         await asyncio.sleep(15)
@@ -1204,8 +1222,8 @@ def upsert_sender_account(payload: dict[str, Any]):
         warmup = 1 if payload.get("warmup_enabled", True) else 0
         if account_id:
             conn.execute(
-                "UPDATE sender_accounts SET label=?,sender_email=?,sender_name=?,smtp_username=?,reply_to=?,daily_limit=?,enabled=?,warmup_enabled=?,smtp_host=?,smtp_port=?,imap_host=?,imap_port=? WHERE id=?",
-                (payload.get("label") or "", email, payload.get("sender_name") or "", payload.get("smtp_username") or email, payload.get("reply_to") or "", int(payload.get("daily_limit") or 40), 1 if payload.get("enabled", True) else 0, warmup, (payload.get("smtp_host") or "").strip(), int(payload.get("smtp_port") or 0), (payload.get("imap_host") or "").strip(), int(payload.get("imap_port") or 0), int(account_id)),
+                "UPDATE sender_accounts SET label=?,sender_email=?,sender_name=?,smtp_username=?,reply_to=?,daily_limit=?,enabled=?,warmup_enabled=?,smtp_host=?,smtp_port=?,imap_host=?,imap_port=?,provider=coalesce(?,provider) WHERE id=?",
+                (payload.get("label") or "", email, payload.get("sender_name") or "", payload.get("smtp_username") or email, payload.get("reply_to") or "", int(payload.get("daily_limit") or 40), 1 if payload.get("enabled", True) else 0, warmup, (payload.get("smtp_host") or "").strip(), int(payload.get("smtp_port") or 0), (payload.get("imap_host") or "").strip(), int(payload.get("imap_port") or 0), (payload.get("provider") or "").strip().lower() or None, int(account_id)),
             )
             if warmup:
                 conn.execute("UPDATE sender_accounts SET ramp_start=? WHERE id=? AND (ramp_start IS NULL OR ramp_start='')", (ts[:10], int(account_id)))
@@ -1213,8 +1231,8 @@ def upsert_sender_account(payload: dict[str, Any]):
                 conn.execute("UPDATE sender_accounts SET app_password=? WHERE id=?", ((payload["app_password"]).replace(" ", ""), int(account_id)))
         else:
             conn.execute(
-                "INSERT INTO sender_accounts(label,sender_email,sender_name,smtp_username,app_password,reply_to,daily_limit,enabled,warmup_enabled,ramp_start,smtp_host,smtp_port,imap_host,imap_port,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (payload.get("label") or "", email, payload.get("sender_name") or "", payload.get("smtp_username") or email, (payload.get("app_password") or "").replace(" ", ""), payload.get("reply_to") or "", int(payload.get("daily_limit") or 40), 1, warmup, ts[:10], (payload.get("smtp_host") or "").strip(), int(payload.get("smtp_port") or 0), (payload.get("imap_host") or "").strip(), int(payload.get("imap_port") or 0), ts),
+                "INSERT INTO sender_accounts(label,sender_email,sender_name,smtp_username,app_password,reply_to,daily_limit,enabled,warmup_enabled,ramp_start,smtp_host,smtp_port,imap_host,imap_port,provider,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (payload.get("label") or "", email, payload.get("sender_name") or "", payload.get("smtp_username") or email, (payload.get("app_password") or "").replace(" ", ""), payload.get("reply_to") or "", int(payload.get("daily_limit") or 40), 1, warmup, ts[:10], (payload.get("smtp_host") or "").strip(), int(payload.get("smtp_port") or 0), (payload.get("imap_host") or "").strip(), int(payload.get("imap_port") or 0), (payload.get("provider") or "smtp").strip().lower(), ts),
             )
         conn.commit()
         return {"ok": True}
@@ -1259,6 +1277,9 @@ def process_ses_payload(conn: sqlite3.Connection, payload: dict[str, Any]) -> di
         for email in recipients:
             if email:
                 suppressed += suppress_email(conn, email, f"SES {notification_type} suppression")
+                ts_evt = now_iso()
+                conn.execute("UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE lower(recipient)=lower(?) AND status='pending'", (f"SES {notification_type}", ts_evt, email))
+                conn.execute("UPDATE sent_messages SET bounced_at=? WHERE lower(recipient)=lower(?) AND status='sent' AND bounced_at IS NULL", (ts_evt, email))
     return {
         "event_type": event_type,
         "notification_type": notification_type,
@@ -1384,6 +1405,9 @@ async def receive_ses_events(request: Request):
                 for email in recipients:
                     if email:
                         suppressed += suppress_email(conn, email, f"SES {notification_type} suppression")
+                        ts_evt = now_iso()
+                        conn.execute("UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE lower(recipient)=lower(?) AND status='pending'", (f"SES {notification_type}", ts_evt, email))
+                        conn.execute("UPDATE sent_messages SET bounced_at=? WHERE lower(recipient)=lower(?) AND status='sent' AND bounced_at IS NULL", (ts_evt, email))
         conn.commit()
         return {"ok": True, "event_type": event_type, "suppressed": suppressed, **detail}
     finally:
@@ -1560,6 +1584,68 @@ def ses_analytics():
         return {"per_template": per_template, "totals": dict(totals) if totals else {}, "per_day": per_day, "queue": queue_stat}
     finally:
         conn.close()
+
+
+@router.get("/api/ses/domains")
+def list_domain_identities():
+    conn = connect()
+    try:
+        settings = ses_settings(conn)
+    finally:
+        conn.close()
+    try:
+        client = ses_client(settings)
+        identities = client.list_email_identities(PageSize=100).get("EmailIdentities", [])
+        result = []
+        for identity in identities:
+            name = identity.get("IdentityName")
+            entry = {"domain": name, "type": identity.get("IdentityType"), "status": identity.get("VerificationStatus") or identity.get("Status") or "unknown", "verified_for_sending": bool(identity.get("VerifiedForSendingStatus")), "records": []}
+            try:
+                info = client.get_email_identity(EmailIdentity=name)
+                tokens = (info.get("DkimAttributes") or {}).get("Tokens") or []
+                entry["dkim_status"] = (info.get("DkimAttributes") or {}).get("Status") or ""
+                entry["records"] = [
+                    {"type": "CNAME", "name": f"{token}._domainkey.{name}", "value": f"{token}.dkim.amazonses.com"} for token in tokens
+                ]
+                entry["records"].append({"type": "TXT", "name": f"_dmarc.{name}", "value": "v=DMARC1; p=quarantine; pct=100; adkim=s; aspf=s"})
+                entry["records"].append({"type": "TXT", "name": name, "value": "v=spf1 include:amazonses.com ~all"})
+            except Exception:
+                pass
+            result.append(entry)
+        return {"identities": result, "region": settings.get("region") or "us-east-2"}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=clean_aws_error(exc))
+
+
+@router.post("/api/ses/domains")
+def create_domain_identity(payload: dict[str, Any]):
+    domain = (payload.get("domain") or "").strip().lower().rstrip(".")
+    if not domain or "." not in domain or "@" in domain:
+        raise HTTPException(status_code=400, detail="A bare domain like truckprovider.net is required")
+    conn = connect()
+    try:
+        settings = ses_settings(conn)
+    finally:
+        conn.close()
+    try:
+        client = ses_client(settings)
+        try:
+            client.create_email_identity(EmailIdentity=domain)
+        except Exception as exc:
+            if "AlreadyExists" not in str(exc):
+                raise
+        if settings.get("configuration_set"):
+            try:
+                client.put_email_identity_configuration_set_attributes(EmailIdentity=domain, ConfigurationSetName=settings["configuration_set"])
+            except Exception:
+                pass
+        return list_domain_identities()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=clean_aws_error(exc))
 
 
 @router.get("/api/ses/messages")

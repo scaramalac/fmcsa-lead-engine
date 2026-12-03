@@ -197,6 +197,7 @@ def init_outreach_db() -> None:
             "smtp_port": "ALTER TABLE sender_accounts ADD COLUMN smtp_port INTEGER NOT NULL DEFAULT 0",
             "imap_host": "ALTER TABLE sender_accounts ADD COLUMN imap_host TEXT NOT NULL DEFAULT ''",
             "imap_port": "ALTER TABLE sender_accounts ADD COLUMN imap_port INTEGER NOT NULL DEFAULT 0",
+            "provider": "ALTER TABLE sender_accounts ADD COLUMN provider TEXT NOT NULL DEFAULT 'smtp'",
         }.items():
             if col not in account_columns:
                 conn.execute(ddl)
