@@ -759,6 +759,66 @@ def enroll_in_sequence(conn: sqlite3.Connection, dot: str, sequence_id: int, kee
 
 
 OPTOUT_REPLY_RE = re.compile(r"\b(unsubscribe|remove me|stop emailing|do not contact|don't contact|opt.?out)\b", re.IGNORECASE)
+CLASSIFY_PROMPT = """You classify replies to cold recruiting emails sent to trucking company owners.
+The email offered: owner-operators run under the sender's 15-year MC authority, keep 88% of gross, dispatch and back-office included.
+
+Classify the reply below into exactly one label:
+- positive — interested, wants details/rates/application, asks questions about the offer, wants a call, says yes/maybe/tell me more
+- not_interested — declines, says no thanks, already has a setup, not looking
+- negative — hostile, angry, demands removal, threatens, says stop/unsubscribe/remove
+- out_of_office — automatic reply, vacation, away
+- question — asks something neutral that is neither interest nor rejection (e.g. who are you, how did you get my email)
+- other — none of the above
+
+Reply with ONLY the label, nothing else.
+
+Subject: {subject}
+Reply text:
+{text}"""
+
+
+def llm_classify_reply(conn, subject: str, text: str) -> str:
+    """Classify reply text with a local Ollama model (zero-cost) or Gemini free tier if key configured.
+    Returns one of positive/negative/not_interested/out_of_office/question/other or '' on failure."""
+    body_text = re.sub(r"\s+", " ", (text or "")[:2500]).strip()
+    if len(body_text) < 5:
+        return ""
+    prompt = CLASSIFY_PROMPT.format(subject=(subject or "")[:200], text=body_text)
+    gemini_key = get_setting(conn, "llm_gemini_key", "")
+    valid = {"positive", "negative", "not_interested", "out_of_office", "question", "other"}
+    if gemini_key:
+        try:
+            import urllib.request as ulr
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={gemini_key}"
+            payload = json.dumps({"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0, "maxOutputTokens": 12}}).encode()
+            req = ulr.Request(url, data=payload, headers={"Content-Type": "application/json"})
+            with ulr.urlopen(req, timeout=25) as resp:
+                data = json.loads(resp.read().decode())
+            out = data["candidates"][0]["content"]["parts"][0]["text"].strip().lower().strip(". ")
+            if out in valid:
+                return out
+        except Exception:
+            pass
+    try:
+        import urllib.request as ulr
+        payload = json.dumps({
+            "model": get_setting(conn, "llm_ollama_model", "qwen2.5:0.5b"),
+            "prompt": prompt,
+            "stream": False,
+            "options": {"temperature": 0, "num_predict": 12},
+        }).encode()
+        req = ulr.Request("http://localhost:11434/api/generate", data=payload, headers={"Content-Type": "application/json"})
+        with ulr.urlopen(req, timeout=60) as resp:
+            data = json.loads(resp.read().decode())
+        out = (data.get("response") or "").strip().lower().strip(". ")
+        for label in valid:
+            if out == label or out.startswith(label):
+                return label
+    except Exception:
+        pass
+    return ""
+
+
 NEGATIVE_REPLY_RE = re.compile(r"\b(unsubscribe|remove me|not interested|stop emailing|do not contact|don't contact|no thanks|opt.?out|wrong person|leave me alone|stop contacting|take me off)\b", re.IGNORECASE)
 OOO_REPLY_RE = re.compile(r"out of office|automatic reply|auto-?reply|on vacation|away from (the )?office|will return|maternity leave|paternity leave|limited access to (my )?email|currently out of the office|en vacances|fuera de la oficina", re.I)
 POSITIVE_REPLY_RE = re.compile(r"\b(interested|send (me |us )?(over |the )?(details|info|information|terms)|tell me more|sounds good|let'?s talk|call me|sign me up|how do (i|we) (start|sign up|get started)|when can (i|we) start|yes[,!.\s]|i'?m in|count me in|more details|what are the terms|how does it work|how much|what('s| is| are) the (rate|rates|cost|price|pricing|fee|percentage|split)|what do (i|you) need|send (me )?(the )?(application|paperwork|contract)|where do i sign|pricing\??|still have (spots|trucks|openings))\b", re.IGNORECASE)
@@ -948,6 +1008,18 @@ def imap_poll_once() -> dict[str, Any]:
                                 auto_negative = bool(NEGATIVE_REPLY_RE.search(payload_text or "") or NEGATIVE_REPLY_RE.search(subject or ""))
                                 auto_positive = (not auto_negative) and bool(POSITIVE_REPLY_RE.search(payload_text or ""))
                                 cls = "out_of_office" if ooo else ("negative-auto" if auto_negative else ("positive-auto" if auto_positive else ""))
+                                llm_cls = ""
+                                if not cls:
+                                    try:
+                                        llm_cls = llm_classify_reply(conn, msg.get("Subject") or "", payload_text or "")
+                                        if llm_cls and llm_cls != "other":
+                                            cls = llm_cls + "-llm"
+                                    except Exception:
+                                        pass
+                                if cls in ("positive-llm", "positive"):
+                                    auto_positive = True
+                                if cls in ("negative-llm",) :
+                                    auto_negative = True
                                 conn.execute(
                                     "INSERT INTO replies(dot_number,sender,subject,snippet,account_email,classification,body,inbound_msg_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
                                     (reply_dot, sender, (msg.get("Subject") or "")[:200], snippet, account["sender_email"], cls, (payload_text or "")[:20000], ((msg.get("Message-ID") or "").strip())[:200], now_iso()),
