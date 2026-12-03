@@ -26,7 +26,7 @@ const els = {
   drawerBackdrop: $('drawerBackdrop'), drawerClose: $('drawerClose'), detailContent: $('detailContent'),
   outreachBody: $('outreachBody'), queueStatus: $('queueStatus'), queueSearch: $('queueSearch'), exportQueueBtn: $('exportQueueBtn'), queueCount: $('queueCount'),
   templateList: $('templateList'), templateId: $('templateId'), templateChannel: $('templateChannel'), templateName: $('templateName'), templateSubject: $('templateSubject'), templateBody: $('templateBody'), saveTemplateBtn: $('saveTemplateBtn'), newTemplateBtn: $('newTemplateBtn'),
-  sequenceList: $('sequenceList'), sequenceId: $('sequenceId'), sequenceName: $('sequenceName'), sequenceDescription: $('sequenceDescription'), sequenceSteps: $('sequenceSteps'), saveSequenceBtn: $('saveSequenceBtn'), newSequenceBtn: $('newSequenceBtn'), seqPositiveBranch: $('seqPositiveBranch'), seqNegativeBranch: $('seqNegativeBranch'),
+  sequenceList: $('sequenceList'), sequenceId: $('sequenceId'), sequenceName: $('sequenceName'), sequenceDescription: $('sequenceDescription'), sequenceSteps: $('sequenceSteps'), saveSequenceBtn: $('saveSequenceBtn'), newSequenceBtn: $('newSequenceBtn'), seqPositiveBranch: $('seqPositiveBranch'), seqNegativeBranch: $('seqNegativeBranch'), stepRows: $('stepRows'), addStepBtn: $('addStepBtn'),
   bulkBar: $('bulkBar'), selectedCount: $('selectedCount'), bulkCampaign: $('bulkCampaign'), bulkSequence: $('bulkSequence'), bulkTemplate: $('bulkTemplate'), queueSelectedBtn: $('queueSelectedBtn'), sendSelectedBtn: $('sendSelectedBtn'), selectPage: $('selectPage'),
   sesStatusCards: $('sesStatusCards'), sesProvider: $('sesProvider'), sesRegion: $('sesRegion'), sesDailyLimit: $('sesDailyLimit'), sesSenderName: $('sesSenderName'), sesSenderEmail: $('sesSenderEmail'), sesSmtpUsername: $('sesSmtpUsername'), sesReplyTo: $('sesReplyTo'), sesTestRecipient: $('sesTestRecipient'), sesPostalAddress: $('sesPostalAddress'),
   saveSesBtn: $('saveSesBtn'), sendSesTestBtn: $('sendSesTestBtn'), checkSesBtn: $('checkSesBtn'), dryRunSesBtn: $('dryRunSesBtn'), runSesBtn: $('runSesBtn'), pollSesBtn: $('pollSesBtn'), sesRunLimit: $('sesRunLimit'), sesRunOutput: $('sesRunOutput'), sesMessages: $('sesMessages'),
@@ -675,11 +675,70 @@ function fillBranchSelects(currentId, positiveId, negativeId) {
   if (els.seqNegativeBranch) els.seqNegativeBranch.innerHTML = options(negativeId);
 }
 
+function emailTemplateOptions(selectedId, blankLabel) {
+  const templates = (crmMeta.templates || []).filter(t => t.active);
+  const blank = blankLabel ? `<option value="">${esc(blankLabel)}</option>` : '';
+  return blank + templates.map(t => `<option value="${t.id}" ${Number(selectedId) === Number(t.id) ? 'selected' : ''}>${esc(t.name)}${t.channel !== 'email' ? ' (' + esc(t.channel) + ')' : ''}</option>`).join('');
+}
+function readStepsJson() {
+  try { const parsed = JSON.parse(els.sequenceSteps.value || '[]'); return Array.isArray(parsed) ? parsed : []; }
+  catch { return []; }
+}
+function renderStepRows() {
+  if (!els.stepRows) return;
+  const steps = readStepsJson();
+  els.stepRows.innerHTML = steps.map((step, i) => `
+    <div class="step-row" data-step-index="${i}">
+      <span class="step-num">${i + 1}</span>
+      <span class="step-wait">wait</span>
+      <input type="number" class="step-delay" min="0" max="60" value="${Number(step.delay_days) || 0}" />
+      <span class="step-wait">day${Number(step.delay_days) === 1 ? '' : 's'}, then send</span>
+      <select class="step-template">${emailTemplateOptions(step.template_id)}</select>
+      <select class="step-template-b" title="Optional B variant for A/B testing">${emailTemplateOptions(step.template_b_id, '— no B variant —')}</select>
+      <button type="button" class="step-remove" title="Remove step">×</button>
+    </div>`).join('') || '<div class="empty">No steps yet — click "+ Add step".</div>';
+  els.stepRows.querySelectorAll('.step-row').forEach(row => {
+    row.querySelectorAll('input,select').forEach(input => input.addEventListener('change', syncStepsFromRows));
+    row.querySelector('.step-remove').addEventListener('click', () => {
+      const steps = readStepsJson();
+      steps.splice(Number(row.dataset.stepIndex), 1);
+      els.sequenceSteps.value = JSON.stringify(steps, null, 2);
+      renderStepRows();
+    });
+  });
+}
+function syncStepsFromRows() {
+  const existing = readStepsJson();
+  const steps = [];
+  els.stepRows.querySelectorAll('.step-row').forEach((row, i) => {
+    const templateId = Number(row.querySelector('.step-template').value) || null;
+    if (!templateId) return;
+    const bVal = row.querySelector('.step-template-b').value;
+    const template = (crmMeta.templates || []).find(t => Number(t.id) === templateId);
+    const step = {
+      delay_days: Number(row.querySelector('.step-delay').value) || 0,
+      channel: (template && template.channel) || 'email',
+      template_id: templateId,
+      instructions: (existing[i] && existing[i].instructions) || '',
+    };
+    if (bVal) step.template_b_id = Number(bVal);
+    steps.push(step);
+  });
+  els.sequenceSteps.value = JSON.stringify(steps, null, 2);
+}
+function addStepRow() {
+  const steps = readStepsJson();
+  const firstTemplate = ((crmMeta.templates || []).filter(t => t.active && t.channel === 'email')[0] || {}).id || null;
+  steps.push({delay_days: steps.length ? 3 : 0, channel: 'email', template_id: firstTemplate, instructions: ''});
+  els.sequenceSteps.value = JSON.stringify(steps, null, 2);
+  renderStepRows();
+}
 function selectSequence(s) {
   els.sequenceId.value = s.id;
   els.sequenceName.value = s.name;
   els.sequenceDescription.value = s.description || '';
-  els.sequenceSteps.value = JSON.stringify((s.steps || []).map(step => ({delay_days: step.delay_days, channel: step.channel, template_id: step.template_id, instructions: step.instructions || ''})), null, 2);
+  els.sequenceSteps.value = JSON.stringify((s.steps || []).map(step => ({delay_days: step.delay_days, channel: step.channel, template_id: step.template_id, template_b_id: step.template_b_id || undefined, instructions: step.instructions || ''})), null, 2);
+  renderStepRows();
   fillBranchSelects(s.id, s.positive_sequence_id, s.negative_sequence_id);
   renderSequenceList(s.id);
 }
@@ -689,6 +748,7 @@ function newSequence() {
   els.sequenceName.value = '';
   els.sequenceDescription.value = '';
   els.sequenceSteps.value = JSON.stringify([{delay_days: 0, channel: 'email', template_id: firstTemplate, instructions: ''}], null, 2);
+  renderStepRows();
   fillBranchSelects(null, null, null);
   renderSequenceList(-1);
 }
@@ -1035,6 +1095,7 @@ function wireCrmEvents() {
   els.newTemplateBtn.addEventListener('click', newTemplate);
   els.saveSequenceBtn.addEventListener('click', saveSequence);
   els.newSequenceBtn.addEventListener('click', newSequence);
+  if (els.addStepBtn) els.addStepBtn.addEventListener('click', addStepRow);
   els.saveSesBtn.addEventListener('click', () => saveSesSettings().catch(e => showToast(e.message)));
   els.sendSesTestBtn.addEventListener('click', sendSesTest);
   els.checkSesBtn.addEventListener('click', async () => {

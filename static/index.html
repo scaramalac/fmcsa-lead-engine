@@ -290,10 +290,12 @@
             <select id="seqPositiveBranch"></select>
             <label class="filter-label">On negative reply → enroll in</label>
             <select id="seqNegativeBranch"></select>
-            <label class="filter-label">Steps JSON</label>
-            <textarea id="sequenceSteps" rows="10" spellcheck="false"></textarea>
+            <label class="filter-label">Funnel steps — each step waits, then sends automatically</label>
+            <div id="stepRows"></div>
+            <div class="form-actions"><button id="addStepBtn" type="button" class="button secondary">+ Add step</button></div>
+            <textarea id="sequenceSteps" rows="10" spellcheck="false" style="display:none"></textarea>
             <div class="form-actions"><button id="saveSequenceBtn" class="button primary">Save funnel</button></div>
-            <p class="help-text">Each step: {"delay_days":0,"channel":"email","template_id":1,"instructions":"optional"}. Delay is days since the previous step. A/B testing: add "template_b_id":2 to a step — half of leads randomly get template A, half get template B, and campaign analytics compare them automatically since each variant is its own template. Branch sub-funnels trigger when you classify a reply in the Reply inbox — create separate funnels (e.g. "Positive reply — booking", "Objection handling") with their own templates, then select them here. Negative replies containing "unsubscribe", "not interested", "remove me" etc. are auto-detected and stop all sending.</p>
+            <p class="help-text">How it works: step 1 sends as soon as a lead enters the funnel; each later step waits its number of days after the previous step, then sends automatically. Steps stop forever the moment the lead replies. Optional "B variant" on a step = A/B test: half of leads get the main template, half the variant, and campaign analytics show which one wins. Branch sub-funnels trigger when you classify a reply in the Reply inbox. Negative replies containing "unsubscribe", "not interested", "remove me" etc. are auto-detected and stop all sending.</p>
           </div>
         </div>
       </div>
