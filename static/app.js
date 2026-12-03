@@ -32,7 +32,7 @@ const els = {
   sesStatusCards: $('sesStatusCards'), sesProvider: $('sesProvider'), sesRegion: $('sesRegion'), sesDailyLimit: $('sesDailyLimit'), sesSenderName: $('sesSenderName'), sesSenderEmail: $('sesSenderEmail'), sesSmtpUsername: $('sesSmtpUsername'), sesReplyTo: $('sesReplyTo'), sesTestRecipient: $('sesTestRecipient'), sesPostalAddress: $('sesPostalAddress'),
   saveSesBtn: $('saveSesBtn'), sendSesTestBtn: $('sendSesTestBtn'), checkSesBtn: $('checkSesBtn'), dryRunSesBtn: $('dryRunSesBtn'), runSesBtn: $('runSesBtn'), pollSesBtn: $('pollSesBtn'), sesRunLimit: $('sesRunLimit'), sesRunOutput: $('sesRunOutput'), sesMessages: $('sesMessages'),
   sesWindowStart: $('sesWindowStart'), sesWindowEnd: $('sesWindowEnd'), sesWeekdaysOnly: $('sesWeekdaysOnly'),
-  senderAccountsList: $('senderAccountsList'), saLabel: $('saLabel'), saEmail: $('saEmail'), saName: $('saName'), saPassword: $('saPassword'), saDailyLimit: $('saDailyLimit'), saWarmup: $('saWarmup'), saProvider: $('saProvider'), sesDomainInput: $('sesDomainInput'), addSesDomainBtn: $('addSesDomainBtn'), sesDomainsList: $('sesDomainsList'), saSmtpHost: $('saSmtpHost'), saSmtpPort: $('saSmtpPort'), saImapHost: $('saImapHost'), saImapPort: $('saImapPort'), addSenderAccountBtn: $('addSenderAccountBtn'), pollInboxBtn: $('pollInboxBtn'), sesPaused: $('sesPaused'), sesSpintax: $('sesSpintax'), sesAutoQueue: $('sesAutoQueue'), sesAutoQueueDaily: $('sesAutoQueueDaily'), sesAnalytics: $('sesAnalytics'), sesReplies: $('sesReplies'), blocklistInput: $('blocklistInput'), addBlocklistBtn: $('addBlocklistBtn'), blocklistStatus: $('blocklistStatus'),
+  senderAccountsList: $('senderAccountsList'), saLabel: $('saLabel'), saEmail: $('saEmail'), saName: $('saName'), saPassword: $('saPassword'), saDailyLimit: $('saDailyLimit'), saWarmup: $('saWarmup'), saProvider: $('saProvider'), sesDomainInput: $('sesDomainInput'), addSesDomainBtn: $('addSesDomainBtn'), sesDomainsList: $('sesDomainsList'), saSmtpHost: $('saSmtpHost'), saSmtpPort: $('saSmtpPort'), saImapHost: $('saImapHost'), saImapPort: $('saImapPort'), addSenderAccountBtn: $('addSenderAccountBtn'), pollInboxBtn: $('pollInboxBtn'), sesPaused: $('sesPaused'), sesSpintax: $('sesSpintax'), sesAutoQueue: $('sesAutoQueue'), sesAutoQueueDaily: $('sesAutoQueueDaily'), sesWebhookUrl: $('sesWebhookUrl'), sesAnalytics: $('sesAnalytics'), sesReplies: $('sesReplies'), blocklistInput: $('blocklistInput'), addBlocklistBtn: $('addBlocklistBtn'), blocklistStatus: $('blocklistStatus'),
 };
 
 function esc(value) {
@@ -878,6 +878,7 @@ function fillSesSettings(settings) {
   if (els.sesSpintax) els.sesSpintax.value = settings.spintax_enabled || '1';
   if (els.sesAutoQueue) els.sesAutoQueue.value = settings.auto_queue_enabled || '0';
   if (els.sesAutoQueueDaily) els.sesAutoQueueDaily.value = settings.auto_queue_daily || '50';
+  if (els.sesWebhookUrl) els.sesWebhookUrl.value = settings.webhook_url || '';
   sesSettingsLoaded = true;
 }
 
@@ -926,6 +927,7 @@ function sesPayload() {
     spintax_enabled: els.sesSpintax ? els.sesSpintax.value : '1',
     auto_queue_enabled: els.sesAutoQueue ? els.sesAutoQueue.value : '0',
     auto_queue_daily: els.sesAutoQueueDaily ? els.sesAutoQueueDaily.value : '50',
+    webhook_url: els.sesWebhookUrl ? els.sesWebhookUrl.value.trim() : '',
   };
 }
 

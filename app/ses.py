@@ -63,6 +63,7 @@ SETTING_KEYS = {
     "auto_queue_enabled",
     "auto_queue_daily",
     "notify_email",
+    "webhook_url",
 }
 
 DEFAULT_SETTINGS = {
@@ -759,6 +760,7 @@ def enroll_in_sequence(conn: sqlite3.Connection, dot: str, sequence_id: int, kee
 
 OPTOUT_REPLY_RE = re.compile(r"\b(unsubscribe|remove me|stop emailing|do not contact|don't contact|opt.?out)\b", re.IGNORECASE)
 NEGATIVE_REPLY_RE = re.compile(r"\b(unsubscribe|remove me|not interested|stop emailing|do not contact|don't contact|no thanks|opt.?out|wrong person|leave me alone|stop contacting|take me off)\b", re.IGNORECASE)
+OOO_REPLY_RE = re.compile(r"out of office|automatic reply|auto-?reply|on vacation|away from (the )?office|will return|maternity leave|paternity leave|limited access to (my )?email|currently out of the office|en vacances|fuera de la oficina", re.I)
 POSITIVE_REPLY_RE = re.compile(r"\b(interested|send (me |us )?(over |the )?(details|info|information|terms)|tell me more|sounds good|let'?s talk|call me|sign me up|how do (i|we) (start|sign up|get started)|when can (i|we) start|yes[,!.\s]|i'?m in|count me in|more details|what are the terms|how does it work)\b", re.IGNORECASE)
 
 
@@ -942,13 +944,15 @@ def imap_poll_once() -> dict[str, Any]:
                             if reply_dot:
                                 result["replies"] += 1
                                 snippet = re.sub(r"\s+", " ", payload_text).strip()[:400]
+                                ooo = bool(OOO_REPLY_RE.search(payload_text or "") or OOO_REPLY_RE.search(subject or ""))
                                 auto_negative = bool(NEGATIVE_REPLY_RE.search(payload_text or "") or NEGATIVE_REPLY_RE.search(subject or ""))
                                 auto_positive = (not auto_negative) and bool(POSITIVE_REPLY_RE.search(payload_text or ""))
-                                cls = "negative-auto" if auto_negative else ("positive-auto" if auto_positive else "")
+                                cls = "out_of_office" if ooo else ("negative-auto" if auto_negative else ("positive-auto" if auto_positive else ""))
                                 conn.execute(
                                     "INSERT INTO replies(dot_number,sender,subject,snippet,account_email,classification,body,inbound_msg_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
                                     (reply_dot, sender, (msg.get("Subject") or "")[:200], snippet, account["sender_email"], cls, (payload_text or "")[:20000], ((msg.get("Message-ID") or "").strip())[:200], now_iso()),
                                 )
+                                fire_webhook(settings, "reply_received", {"dot_number": reply_dot, "sender": sender, "classification": cls, "snippet": snippet[:200]})
                                 if auto_positive:
                                     try:
                                         lead_row = conn.execute("SELECT sequence_id FROM outreach_leads WHERE dot_number=?", (reply_dot,)).fetchone()
@@ -970,7 +974,8 @@ def imap_poll_once() -> dict[str, Any]:
                                     if crow:
                                         company = crow["legal_name"] or ""
                                     nbody = f"New reply in your outreach inbox.\n\nFrom: {sender}\nCompany: {company} (DOT {reply_dot})\nSubject: {(msg.get('Subject') or '')[:120]}\n\n{snippet[:600]}\n\nClassify it in the portal: https://portal.truck-provider.com"
-                                    send_notification(conn, settings, f"Reply from {company or sender}", nbody)
+                                    if not ooo:
+                                        send_notification(conn, settings, f"Reply from {company or sender}", nbody)
                                 except Exception:
                                     pass
                                 if auto_negative:
@@ -1080,6 +1085,20 @@ def prior_step1_subject(conn: sqlite3.Connection, dot_number: str, sequence_id: 
     ).fetchone()
     return (row["subject"] if row else "") or ""
 
+
+
+
+def fire_webhook(settings: dict[str, str], event: str, data: dict[str, Any]) -> None:
+    url = (settings.get("webhook_url") or "").strip()
+    if not url:
+        return
+    try:
+        import urllib.request
+        payload = json.dumps({"event": event, "timestamp": now_iso(), **data}).encode()
+        req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
+        urllib.request.urlopen(req, timeout=4).read()
+    except Exception:
+        pass
 
 
 def validate_domain_for_sending(conn, domain: str) -> tuple[bool, str]:
@@ -1542,6 +1561,38 @@ def auto_queue_leads() -> int:
     return added
 
 
+
+def nurture_sweep() -> int:
+    conn = connect()
+    moved = 0
+    try:
+        cutoff = (datetime.utcnow() - timedelta(days=7)).isoformat() + "Z"
+        leads = rows(
+            conn,
+            """
+            SELECT DISTINCT ol.dot_number FROM outreach_leads ol
+            WHERE ol.status IN ('contacted','follow_up')
+              AND NOT EXISTS (SELECT 1 FROM send_queue sq WHERE sq.dot_number=ol.dot_number AND sq.status='pending')
+              AND EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=ol.dot_number AND sm.step_order>=3)
+              AND NOT EXISTS (SELECT 1 FROM sent_messages sm2 WHERE sm2.dot_number=ol.dot_number AND sm2.replied_at IS NOT NULL)
+              AND NOT EXISTS (SELECT 1 FROM send_queue sq2 WHERE sq2.dot_number=ol.dot_number AND sq2.status='sent' AND sq2.updated_at>?)
+            LIMIT 200
+            """,
+            (cutoff,),
+        )
+        ts = now_iso()
+        for lead in leads:
+            conn.execute("UPDATE outreach_leads SET status='nurture',updated_at=? WHERE dot_number=? AND status IN ('contacted','follow_up')", (ts, lead["dot_number"]))
+            conn.execute("INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)", (lead["dot_number"], "auto_nurture", "email", "funnel completed with no reply — moved to nurture", ts))
+            moved += 1
+        conn.commit()
+    except Exception:
+        pass
+    finally:
+        conn.close()
+    return moved
+
+
 def maybe_auto_queue() -> None:
     now = datetime.utcnow()
     if now.hour != 12 or now.minute < 30:
@@ -1557,6 +1608,7 @@ def maybe_auto_queue() -> None:
     finally:
         conn.close()
     auto_queue_leads()
+    nurture_sweep()
 
 
 @router.post("/api/ses/auto-queue")
