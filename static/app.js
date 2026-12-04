@@ -1965,14 +1965,25 @@ async function loadDashboard() {
     if (dv) {
       const old1 = $('unworkedStrip'); if (old1) old1.remove();
       if (ps && ps.positive_unworked > 0) {
-        const strip = document.createElement('div');
-        strip.id = 'unworkedStrip';
-        strip.className = 'unworked-strip';
-        const names = (ps.unworked_positive_rows || []).slice(0, 4).map(r => esc(r.company_name || r.sender)).join(', ');
-        strip.innerHTML = `<strong>⚠ ${ps.positive_unworked} positive reply${ps.positive_unworked > 1 ? 's' : ''} waiting for YOUR response</strong> — ${names}${ps.positive_unworked > 4 ? '…' : ''} — speed-to-lead closes deals. <u>Go to Reply inbox</u>`;
-        strip.style.cursor = 'pointer';
-        strip.addEventListener('click', () => switchView('sendingView'));
-        dv.insertBefore(strip, dv.firstChild);
+        const rowIds = (ps.unworked_positive_rows || []).map(r => r.id).join(',');
+        const dismissed = localStorage.getItem('unworkedStripDismissed') || '';
+        if (rowIds && rowIds !== dismissed) {
+          const strip = document.createElement('div');
+          strip.id = 'unworkedStrip';
+          strip.className = 'unworked-strip';
+          const names = (ps.unworked_positive_rows || []).slice(0, 4).map(r => esc(r.company_name || r.sender)).join(', ');
+          strip.innerHTML = `<span class="unworked-body" style="cursor:pointer;flex:1"><strong>⚠ ${ps.positive_unworked} positive reply${ps.positive_unworked > 1 ? 's' : ''} waiting for YOUR response</strong> — ${names}${ps.positive_unworked > 4 ? '…' : ''} — speed-to-lead closes deals. <u>Go to Reply inbox</u></span><button class="unworked-close" title="Dismiss" style="background:none;border:none;color:inherit;font-size:18px;cursor:pointer;padding:0 4px;line-height:1">×</button>`;
+          strip.style.display = 'flex';
+          strip.style.alignItems = 'center';
+          strip.style.gap = '8px';
+          strip.querySelector('.unworked-body').addEventListener('click', () => switchView('sendingView'));
+          strip.querySelector('.unworked-close').addEventListener('click', (e) => {
+            e.stopPropagation();
+            localStorage.setItem('unworkedStripDismissed', rowIds);
+            strip.remove();
+          });
+          dv.insertBefore(strip, dv.firstChild);
+        }
       }
     }
     const labels = {today: 'sent today', week: 'sent this week', month: 'sent this month', all: 'sent all time'};
