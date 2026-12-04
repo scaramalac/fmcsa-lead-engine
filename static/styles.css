@@ -606,3 +606,11 @@ th, td { padding: 8px 10px; }
 }
 /* pipeline desktop: slightly narrower columns so more fit without scroll */
 .kan-col { flex: 0 0 224px; }
+
+/* queue summary strip */
+.queue-summary { display: flex; flex-wrap: wrap; gap: 7px; padding: 12px 18px 2px; align-items: center; }
+.queue-summary:empty { display: none; padding: 0; }
+.qs-pill { background: #f1f5f9; border: 1px solid var(--line-soft, #e5e7eb); border-radius: 20px; padding: 4px 11px; font-size: 12px; color: #475569; font-weight: 500; }
+.qs-pill strong { color: #0f172a; font-weight: 800; }
+.qs-total { background: #eef2ff; border-color: #c7d2fe; }
+.qs-hot { background: #dcfce7; border-color: #86efac; }

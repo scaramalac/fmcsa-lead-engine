@@ -470,6 +470,18 @@ def upsert_outreach(dot: str, payload: dict[str, Any], event_type: str | None = 
         conn.close()
 
 
+@router.get("/api/outreach/queue-summary")
+def queue_summary():
+    conn = db()
+    try:
+        by_status = {r["status"]: r["n"] for r in conn.execute("SELECT status,count(*) n FROM outreach_leads GROUP BY status")}
+        by_step = [(r["current_step"], r["n"]) for r in conn.execute("SELECT current_step,count(*) n FROM outreach_leads WHERE status NOT IN ('do_not_contact','not_interested','closed','unsubscribed','bounced') GROUP BY current_step ORDER BY current_step")]
+        total = sum(by_status.values())
+        active = sum(n for s, n in by_status.items() if s not in ('do_not_contact', 'not_interested', 'closed', 'unsubscribed', 'bounced'))
+        return {"total": total, "active": active, "by_status": by_status, "by_step": [{"step": s, "count": n} for s, n in by_step]}
+    finally:
+        conn.close()
+
 @router.get("/api/outreach/meta")
 def outreach_meta():
     conn = connect()

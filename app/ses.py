@@ -3105,7 +3105,7 @@ Context: the original outreach offered dispatch services to their company {compa
 Write a short, warm, plain-text reply (3-6 sentences max) in Stan's voice. If they asked a question, answer it using the facts above. If they showed interest, give the deduction breakdown briefly and push toward a phone call. If they said they're not interested or asked to be removed, write exactly: "Thanks for letting me know — I've removed you from the list. Safe miles." Never use emojis, bullet-point overload, or sales hype. Sign off as Stan with the phone number. Output ONLY the reply body, no subject line, no commentary."""
 
 
-def llm_draft_reply(conn, their_reply: str, company_name: str = "", state: str = "", extra_context: str = "") -> str:
+def llm_draft_reply(conn, their_reply: str, company_name: str = "", state: str = "", extra_context: str = "", temperature: float = 0.3) -> str:
     """Draft a reply with the local Ollama model. Returns '' on failure."""
     body_text = re.sub(r"\s+", " ", (their_reply or "")[:2000]).strip()
     if len(body_text) < 3:
@@ -3116,14 +3116,14 @@ def llm_draft_reply(conn, their_reply: str, company_name: str = "", state: str =
         state=state or "their state",
         extra_context=extra_context or "",
     )
-    out = llm_generate(conn, prompt, temperature=0.3, num_predict=300).strip()
+    out = llm_generate(conn, prompt, temperature=temperature, num_predict=300).strip()
     if len(out) > 40:
         return out[:4000]
     return ""
 
 
 @router.post("/api/ses/replies/{reply_id}/draft")
-def draft_reply_ai(reply_id: int):
+def draft_reply_ai(reply_id: int, payload: dict | None = None):
     conn = connect()
     try:
         conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
@@ -3137,12 +3137,15 @@ def draft_reply_ai(reply_id: int):
         lead = conn.execute("SELECT legal_name company_name, phy_state state FROM fmcsa.leads WHERE dot_number=?", (rep["dot_number"],)).fetchone()
         opens = conn.execute("SELECT count(*) FROM sent_messages WHERE dot_number=? AND opened_at IS NOT NULL", (rep["dot_number"],)).fetchone()[0]
         extra = f"They opened our emails {opens} time(s)." if opens else ""
+        if payload and payload.get("regenerate"):
+            extra += " Write a noticeably different variation from a standard reply — different opening line and structure, same facts and offer."
         draft = llm_draft_reply(
             conn,
             rep["body"] or rep["snippet"] or "",
             (lead["company_name"] if lead else "") or "",
             (lead["state"] if lead else "") or "",
             extra,
+            temperature=0.85 if (payload and payload.get("regenerate")) else 0.3,
         )
         if not draft:
             raise HTTPException(status_code=503, detail="AI drafting unavailable (local model not responding)")

@@ -1353,7 +1353,7 @@ async function loadSesReplies() {
         </div>
         <div class="reply-compose-box hidden" data-id="${r.id}">
           <textarea rows="4" placeholder="Write your reply — it threads into the same email conversation, sent from the same address they know…"></textarea>
-          <div class="form-actions"><button class="button primary reply-send" data-id="${r.id}">Send reply</button><span class="reply-send-status muted"></span></div>
+          <div class="form-actions"><button class="button primary reply-send" data-id="${r.id}">Send reply</button><button class="button secondary reply-redraft" data-id="${r.id}" type="button">Regenerate ⟳</button><span class="reply-send-status muted"></span></div>
         </div>
       </div>`).join('');
     els.sesReplies.querySelectorAll('.reply-expand').forEach(btn => {
@@ -1389,6 +1389,22 @@ async function loadSesReplies() {
         showToast('AI draft ready — review and edit before sending');
       } catch (e) { showToast(e.message); }
       finally { btn.disabled = false; btn.textContent = 'AI draft'; }
+    }));
+    els.sesReplies.querySelectorAll('.reply-redraft').forEach(btn => btn.addEventListener('click', async () => {
+      const row = lastReplyRows.find(x => String(x.id) === String(btn.dataset.id));
+      const box = els.sesReplies.querySelector(`.reply-compose-box[data-id="${btn.dataset.id}"]`);
+      const ta = box?.querySelector('textarea');
+      if (!box || !ta) return;
+      btn.disabled = true;
+      btn.textContent = 'Regenerating…';
+      try {
+        const result = await postJson(`/api/ses/replies/${btn.dataset.id}/draft`, { regenerate: true });
+        if (row) row.drafted_reply = result.draft;
+        ta.value = result.draft;
+        box.classList.remove('hidden');
+        showToast('New variation ready');
+      } catch (e) { showToast(e.message); }
+      finally { btn.disabled = false; btn.textContent = 'Regenerate ⟳'; }
     }));
     els.sesReplies.querySelectorAll('.reply-send').forEach(btn => btn.addEventListener('click', async () => {
       const box = els.sesReplies.querySelector(`.reply-compose-box[data-id="${btn.dataset.id}"]`);
@@ -1685,6 +1701,14 @@ function switchView(viewId) {
     loadDueTasksStrip().catch(() => {});
     loadWarmLeads().catch(() => {});
     loadTodayPreview().catch(() => {});
+    fetch('/api/outreach/queue-summary').then(r => r.json()).then(s => {
+      const el = $('queueSummary');
+      if (!el) return;
+      const stepBits = s.by_step.map(x => `<span class="qs-pill">step ${x.step}: <strong>${x.count}</strong></span>`).join('');
+      el.innerHTML = `<span class="qs-pill qs-total"><strong>${s.total.toLocaleString()}</strong> total leads</span><span class="qs-pill"><strong>${s.active.toLocaleString()}</strong> active in funnel</span>` + stepBits +
+        (s.by_status.positive ? `<span class="qs-pill qs-hot"><strong>${s.by_status.positive}</strong> positive</span>` : '') +
+        (s.by_status.replied ? `<span class="qs-pill"><strong>${s.by_status.replied}</strong> replied</span>` : '');
+    }).catch(() => {});
     loadBroadcastPanel().catch(() => {});
   } else if (viewId === 'templatesView') {
     ensureCrmMeta().then(() => {
