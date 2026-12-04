@@ -483,7 +483,14 @@ def send_now(payload: dict[str, Any], request: Request):
                 else:
                     _comp = (lead.get("legal_name") or "your company") if isinstance(lead, dict) else (lead["legal_name"] or "your company")
                     _st = (lead.get("phy_state") or "") if isinstance(lead, dict) else (lead["phy_state"] or "")
-                    extra["ai_first_line"] = "{I came across|I noticed|Saw} " + _comp + (" in the FMCSA registry" + (" in " + _st if _st else "") + ".|just went active" + (" in " + _st if _st else "") + " — still early days.") + chr(10) + chr(10)
+                    def _sc(s):
+                        s = (s or "").strip()
+                        if s.isupper() or s.islower():
+                            return " ".join(w.upper() if w.lower() in ("llc", "inc", "usa") else w.capitalize() for w in s.split())
+                        return s
+                    _comp = _sc(_comp)
+                    _where = (" in " + _st) if _st else ""
+                    extra["ai_first_line"] = "{I came across " + _comp + " in the FMCSA registry" + _where + ".|Saw " + _comp + " just went active" + _where + " — still early days.|Noticed " + _comp + " is brand new" + _where + ".}" + chr(10) + chr(10)
             except Exception:
                 pass
             subject = render_text(template["subject"], lead, extra)
@@ -636,7 +643,14 @@ def run_due_sending(payload: dict[str, Any], request: Request):
                 else:
                     _comp = (lead.get("legal_name") or "your company") if isinstance(lead, dict) else (lead["legal_name"] or "your company")
                     _st = (lead.get("phy_state") or "") if isinstance(lead, dict) else (lead["phy_state"] or "")
-                    extra["ai_first_line"] = "{I came across|I noticed|Saw} " + _comp + (" in the FMCSA registry" + (" in " + _st if _st else "") + ".|just went active" + (" in " + _st if _st else "") + " — still early days.") + chr(10) + chr(10)
+                    def _sc(s):
+                        s = (s or "").strip()
+                        if s.isupper() or s.islower():
+                            return " ".join(w.upper() if w.lower() in ("llc", "inc", "usa") else w.capitalize() for w in s.split())
+                        return s
+                    _comp = _sc(_comp)
+                    _where = (" in " + _st) if _st else ""
+                    extra["ai_first_line"] = "{I came across " + _comp + " in the FMCSA registry" + _where + ".|Saw " + _comp + " just went active" + _where + " — still early days.|Noticed " + _comp + " is brand new" + _where + ".}" + chr(10) + chr(10)
             except Exception:
                 pass
             subject = render_text(template["subject"], lead, extra)
@@ -1530,13 +1544,20 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
             prev_subj = prior_step1_subject(conn, lead["dot_number"], lead["sequence_id"])
             extra = {"sender_name": settings.get("sender_name"), "sender_postal_address": settings.get("postal_address")}
             try:
-                _fl = conn.execute("SELECT ai_first_line FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
+                _fl = conn.execute("SELECT ai_first_line FROM outreach_leads WHERE dot_number=?", (lead["dot_number"],)).fetchone()
                 if _fl and _fl["ai_first_line"]:
                     extra["ai_first_line"] = _fl["ai_first_line"] + chr(10) + chr(10)
                 else:
                     _comp = (lead.get("legal_name") or "your company") if isinstance(lead, dict) else (lead["legal_name"] or "your company")
                     _st = (lead.get("phy_state") or "") if isinstance(lead, dict) else (lead["phy_state"] or "")
-                    extra["ai_first_line"] = "{I came across|I noticed|Saw} " + _comp + (" in the FMCSA registry" + (" in " + _st if _st else "") + ".|just went active" + (" in " + _st if _st else "") + " — still early days.") + chr(10) + chr(10)
+                    def _sc(s):
+                        s = (s or "").strip()
+                        if s.isupper() or s.islower():
+                            return " ".join(w.upper() if w.lower() in ("llc", "inc", "usa") else w.capitalize() for w in s.split())
+                        return s
+                    _comp = _sc(_comp)
+                    _where = (" in " + _st) if _st else ""
+                    extra["ai_first_line"] = "{I came across " + _comp + " in the FMCSA registry" + _where + ".|Saw " + _comp + " just went active" + _where + " — still early days.|Noticed " + _comp + " is brand new" + _where + ".}" + chr(10) + chr(10)
             except Exception:
                 pass
             if prev_subj:
