@@ -1330,3 +1330,60 @@ def list_broadcasts():
         return {"rows": rows(conn, "SELECT b.*, t.name template_name FROM broadcasts b LEFT JOIN templates t ON t.id=b.template_id ORDER BY b.id DESC LIMIT 50")}
     finally:
         conn.close()
+
+
+@router.post("/api/outreach/import-leads")
+def import_leads(payload: dict):
+    """Manual import: rows of {email, company, officer, phone, state}. Synthetic X-series DOT numbers;
+    dedupes by email across registry+queue+sent history; blocklist-enforced; enrolls into main sequence."""
+    rows_in = payload.get("rows") or []
+    if not rows_in or len(rows_in) > 2000:
+        raise HTTPException(status_code=422, detail="1-2000 rows required")
+    conn = connect()
+    try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        seq = conn.execute("SELECT id FROM sequences WHERE active=1 ORDER BY id LIMIT 1").fetchone()
+        if not seq:
+            raise HTTPException(status_code=409, detail="no active sequence")
+        seq_id = seq["id"]
+        ts = now_iso()
+        added = 0
+        dupes = 0
+        invalid = 0
+        blocked = 0
+        for item in rows_in:
+            em = (item.get("email") or "").strip().lower()
+            if not em or "@" not in em or "." not in em.split("@")[-1]:
+                invalid += 1
+                continue
+            if _is_blocked(conn, em):
+                blocked += 1
+                continue
+            prior = conn.execute("SELECT 1 FROM fmcsa.leads WHERE lower(email_address)=? LIMIT 1", (em,)).fetchone()
+            if prior:
+                dupes += 1
+                continue
+            prior2 = conn.execute("SELECT 1 FROM sent_messages WHERE lower(recipient)=? LIMIT 1", (em,)).fetchone()
+            if prior2:
+                dupes += 1
+                continue
+            seq_row = conn.execute("SELECT coalesce(max(cast(substr(dot_number,2) as integer)),0) m FROM fmcsa.leads WHERE dot_number LIKE 'X%'").fetchone()
+            next_n = int(seq_row["m"] or 0) + 1
+            dot = f"X{next_n:07d}"
+            conn.execute(
+                "INSERT INTO fmcsa.leads(dot_number,legal_name,company_officer,email_address,phone,phy_state,power_units,has_email,authority_status,qualifying_date,add_date) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (dot, (item.get("company") or "").strip(), (item.get("officer") or "").strip(), em, (item.get("phone") or "").strip(), (item.get("state") or "").strip().upper()[:2], 1, 1, "Manual", ts[:10], ts[:10]),
+            )
+            conn.execute(
+                "INSERT INTO outreach_leads(dot_number,status,assigned_campaign,sequence_id,current_step,notes,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                (dot, "queued", "manual-import", seq_id, 0, "manual import", ts, ts),
+            )
+            conn.execute(
+                "INSERT INTO outreach_events(dot_number,event_type,channel,sequence_id,notes,created_at) VALUES(?,?,?,?,?,?)",
+                (dot, "manual_imported", "email", seq_id, em, ts),
+            )
+            added += 1
+        conn.commit()
+        return {"ok": True, "added": added, "duplicates": dupes, "invalid": invalid, "blocked": blocked}
+    finally:
+        conn.close()

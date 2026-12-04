@@ -288,6 +288,7 @@
           <select id="tagFilter"><option value="">All tags</option></select>
           <select id="queueSort"><option value="">Sort: follow-up date</option><option value="score">Sort: engagement</option></select>
           <input id="queueSearch" type="search" placeholder="Search queue…" />
+          <button id="importLeadsBtn" class="button secondary" type="button">Import leads</button>
           <button id="exportQueueBtn" class="button secondary">Export queue CSV</button>
         </div>
       </div>
@@ -553,5 +554,17 @@
   <div class="toast" id="toast"></div>
   <script src="/static/app.js"></script>
 
+    <div class="modal hidden" id="importModal">
+      <div class="modal-card" style="max-width:620px">
+        <div class="modal-head"><h3>Import leads</h3><button type="button" class="modal-close" data-close="importModal">×</button></div>
+        <p class="help-text">Paste CSV or upload a file. Columns: <strong>email, company, officer/first name, phone, state</strong> — only email is required. A header row is auto-detected. Duplicates, invalid addresses, and blocklisted entries are skipped. Imported leads enter the main funnel as queued.</p>
+        <input type="file" id="importFile" accept=".csv,.txt" style="margin-bottom:10px" />
+        <textarea id="importText" rows="9" placeholder="email,company,officer,phone,state&#10;john@abchauling.com,ABC Hauling,John Smith,5551234567,IL" style="width:100%"></textarea>
+        <div id="importResult" class="help-text" style="margin-top:8px"></div>
+        <div style="display:flex;gap:10px;margin-top:12px">
+          <button id="importSubmitBtn" class="button primary" type="button">Import into funnel</button>
+        </div>
+      </div>
+    </div>
 </body>
 </html>

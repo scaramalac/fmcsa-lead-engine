@@ -1546,6 +1546,33 @@ async function loadInboundLeads() {
 let callListRows = [];
 let callListActiveDot = null;
 
+
+function parseImportCsv(text) {
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  if (!lines.length) return [];
+  let start = 0;
+  let cols = ['email','company','officer','phone','state'];
+  const first = lines[0].toLowerCase();
+  if (first.includes('email') && first.includes(',')) {
+    cols = lines[0].split(',').map(c => c.trim().toLowerCase().replace(/[^a-z]/g, ''));
+    start = 1;
+  }
+  const pick = (parts, names) => { for (const n of names) { const i = cols.indexOf(n); if (i >= 0 && parts[i]) return parts[i].trim(); } return ''; };
+  const rows = [];
+  for (let i = start; i < lines.length; i++) {
+    const parts = lines[i].split(',').map(p => p.trim().replace(/^"|"$/g, ''));
+    const email = pick(parts, ['email','emailaddress','mail']) || parts[0] || '';
+    rows.push({
+      email,
+      company: pick(parts, ['company','companyname','name','legalname']),
+      officer: pick(parts, ['officer','firstname','contact','owner']),
+      phone: pick(parts, ['phone','phonenumber','tel','cell']),
+      state: pick(parts, ['state','st']),
+    });
+  }
+  return rows.filter(r => r.email && r.email.includes('@'));
+}
+
 async function loadBroadcastPanel() {
   const tplSel = $('bcTemplate');
   if (!tplSel) return;
@@ -2005,6 +2032,27 @@ async function populateTagFilter() {
 function wireCrmEvents() {
   document.querySelectorAll('.nav-tab').forEach(btn => btn.addEventListener('click', () => switchView(btn.dataset.view)));
   $('reloadCallListBtn')?.addEventListener('click', () => loadCallList().catch(e => showToast(e.message)));
+  $('importLeadsBtn')?.addEventListener('click', () => { $('importModal')?.classList.remove('hidden'); });
+  document.querySelectorAll('[data-close="importModal"]').forEach(b => b.addEventListener('click', () => $('importModal').classList.add('hidden')));
+  $('importFile')?.addEventListener('change', (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const rdr = new FileReader();
+    rdr.onload = () => { $('importText').value = rdr.result; };
+    rdr.readAsText(f);
+  });
+  $('importSubmitBtn')?.addEventListener('click', async () => {
+    const rows = parseImportCsv($('importText').value || '');
+    if (!rows.length) { $('importResult').textContent = 'No valid rows — need at least an email per line.'; return; }
+    if (!confirm(`Import ${rows.length} leads into the funnel? They will start receiving the email sequence.`)) return;
+    $('importSubmitBtn').disabled = true;
+    try {
+      const r = await postJson('/api/outreach/import-leads', {rows});
+      $('importResult').textContent = `Done: ${r.added} imported · ${r.duplicates} duplicates skipped · ${r.invalid} invalid · ${r.blocked} blocklisted`;
+      if (r.added) { loadOutreachQueue().catch(() => {}); }
+    } catch (e) { $('importResult').textContent = 'Error: ' + e.message; }
+    finally { $('importSubmitBtn').disabled = false; }
+  });
   $('bcAudience')?.addEventListener('change', (e) => { const t = $('bcTag'); if (t) t.style.display = e.target.value === 'tag' ? '' : 'none'; });
   $('bcSendBtn')?.addEventListener('click', async () => {
     const audience = $('bcAudience')?.value;
