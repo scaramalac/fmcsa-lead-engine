@@ -1950,6 +1950,42 @@ def send_morning_digest(conn: sqlite3.Connection, settings: dict[str, str]) -> b
     return send_notification(conn, settings, f"FMCSA daily digest — {yesterday}", "\n".join(lines))
 
 
+
+def apply_behavior_tags(conn) -> int:
+    """GHL-style smart lists: auto-tag leads by engagement so segments/broadcasts can target behavior."""
+    changed = 0
+    try:
+        def merge_tag(dot: str, tag: str) -> bool:
+            row = conn.execute("SELECT tags FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
+            if not row:
+                return False
+            existing = (row["tags"] or "").strip()
+            parts = [t.strip() for t in existing.split(",") if t.strip()]
+            if tag in parts:
+                return False
+            parts.append(tag)
+            conn.execute("UPDATE outreach_leads SET tags=?,updated_at=? WHERE dot_number=?", (",".join(parts), now_iso(), dot))
+            return True
+
+        for r in conn.execute(
+            "SELECT dot_number, count(*) c FROM sent_messages WHERE opened_at IS NOT NULL AND coalesce(bot_open,0)=0 GROUP BY dot_number"
+        ).fetchall():
+            tag = "engaged" if int(r["c"]) >= 2 else "warm"
+            if merge_tag(r["dot_number"], tag):
+                changed += 1
+        for r in conn.execute("SELECT DISTINCT dot_number FROM sent_messages WHERE clicked_at IS NOT NULL").fetchall():
+            if merge_tag(r["dot_number"], "clicked"):
+                changed += 1
+        for r in conn.execute("SELECT DISTINCT dot_number FROM replies").fetchall():
+            if merge_tag(r["dot_number"], "replied"):
+                changed += 1
+        if changed:
+            conn.commit()
+    except Exception:
+        pass
+    return changed
+
+
 def check_send_stall(conn, settings: dict[str, str]) -> None:
     """Alert once per day if sends have stalled during the sending window while work is pending."""
     try:
@@ -2031,6 +2067,16 @@ async def staggered_sender_loop() -> None:
                     finally:
                         c.close()
                 await asyncio.to_thread(_stall)
+            except Exception:
+                pass
+            try:
+                def _tags():
+                    c = connect()
+                    try:
+                        apply_behavior_tags(c)
+                    finally:
+                        c.close()
+                await asyncio.to_thread(_tags)
             except Exception:
                 pass
         await asyncio.sleep(15)
