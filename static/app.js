@@ -1328,6 +1328,7 @@ async function loadSesReplies() {
     els.sesReplies.innerHTML = rows.map(r => `
       <div class="reply-row" data-reply-id="${r.id}">
         <div class="reply-meta">${esc(r.created_at?.slice(0,16).replace('T',' ') || '')} · ${esc(r.sender)}${r.company_name ? ' · ' + esc(r.company_name) : ''}${r.classification ? ' · <strong>' + esc(r.classification) + '</strong>' : ''}</div>
+        <div class="reply-context">${[r.lead_phone ? esc(fmtPhone(r.lead_phone)) : '', r.lead_cell ? 'cell ' + esc(fmtPhone(r.lead_cell)) : '', r.lead_trucks ? r.lead_trucks + ' truck' + (r.lead_trucks > 1 ? 's' : '') : '', r.lead_state || '', r.opens ? r.opens + ' open' + (r.opens > 1 ? 's' : '') + ' of ' + r.sends + ' sent' : r.sends ? r.sends + ' sent, no opens' : ''].filter(Boolean).join(' · ')}</div>
         <div class="reply-body">${esc(r.subject || '(no subject)')} — ${esc(r.snippet || '')}</div>
         ${r.body ? `<button class="reply-expand" type="button">Read full reply ▾</button><pre class="reply-full hidden">${esc(r.body)}</pre>` : ''}
         <div class="reply-actions">
@@ -1645,6 +1646,7 @@ function switchView(viewId) {
     loadActivity().catch(() => {});
   } else if (viewId === 'dashboardView') {
     loadDashboard().catch(() => {});
+    loadWarmupStrip().catch(() => {});
   } else if (viewId === 'pipelineView') {
     loadPipeline().catch(() => {});
   } else if (viewId === 'calllistView') {
@@ -1759,6 +1761,28 @@ function renderHotPipeline() {
   }));
 }
 
+
+
+async function loadWarmupStrip() {
+  const grid = $('statsGrid');
+  if (!grid || $('warmupCard')) return;
+  try {
+    const data = await fetchJson('/api/ses/sender-accounts');
+    const accs = (data.accounts || []).filter(a => a.enabled && a.provider === 'ses');
+    if (!accs.length) return;
+    const totalCap = accs.reduce((s, a) => s + (a.effective_cap || 0), 0);
+    const dates = accs.map(a => a.created_at).filter(Boolean).sort();
+    const earliest = dates[0] ? new Date(dates[0]) : new Date();
+    const days = Math.max(0, (Date.now() - earliest.getTime()) / 86400000);
+    const fullAt = new Date(earliest.getTime() + 48 * 86400000);
+    const done = days >= 48;
+    const card = document.createElement('div');
+    card.className = 'stat-card';
+    card.id = 'warmupCard';
+    card.innerHTML = `<div class="stat-value">${fmtNum(totalCap)}/day</div><div class="stat-label">warmup capacity${done ? ' — FULL SPEED' : ` — full ~2,000/day around ${fullAt.toLocaleDateString('en-US', {month: 'short', day: 'numeric'})}`}</div>`;
+    grid.appendChild(card);
+  } catch (e) { /* non-fatal */ }
+}
 
 async function loadDashboard() {
   const greet = $('dashGreeting');

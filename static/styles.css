@@ -395,3 +395,4 @@ td.row-select { width: 36px; }
 .cl-nav-row { margin-top: 12px; display: flex; align-items: center; gap: 12px; }
 .button.danger { background: #dc2626; color: #fff; }
 @media (max-width: 900px) { .calllist-layout { grid-template-columns: 1fr; } }
+.reply-context { font-size: 0.8rem; color: #6366f1; margin: 2px 0 4px; font-weight: 500; }
