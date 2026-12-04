@@ -1997,6 +1997,7 @@ wireEvents();
 wireCrmEvents();
 renderSavedFilters();
 loadDashboard().catch(() => {});
+loadWarmupStrip().catch(() => {});
 ensureCrmMeta().then(() => {
   renderTemplateList();
   renderSequenceList();
