@@ -38,6 +38,18 @@ const els = {
 function esc(value) {
   return String(value ?? '').replace(/[&<>'"]/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[ch]));
 }
+
+function fmtCT(iso, withDate) {
+  if (!iso) return '—';
+  try {
+    const d = new Date(iso.includes('T') ? iso : iso.replace(' ', 'T') + (iso.endsWith('Z') ? '' : 'Z'));
+    if (isNaN(d)) return iso;
+    const opts = withDate
+      ? {timeZone: 'America/Chicago', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true}
+      : {timeZone: 'America/Chicago', hour: 'numeric', minute: '2-digit', hour12: true};
+    return d.toLocaleString('en-US', opts).replace(',', '');
+  } catch (e) { return iso; }
+}
 function fmtNum(n) { return Number(n || 0).toLocaleString(); }
 function fmtPhone(p) {
   const d = String(p || '').replace(/\D/g, '');
@@ -563,7 +575,7 @@ async function loadOutreachEvents(dot) {
         else if (ev.classification) extra = ` <span class="tl-bad">${esc(ev.classification)}</span>`;
       }
       const expandable = ev.kind === 'email_sent' && ev.message_id;
-      return `<div class="tl-row${expandable ? ' tl-expandable' : ''}"${expandable ? ` data-mid="${ev.message_id}"` : ''}><span class="tl-icon">${icon}</span><div><strong>${esc(ev.title)}</strong>${extra}${expandable ? ' <span class="tl-view">view email</span>' : ''}<br><span class="muted">${esc((ev.ts || '').slice(0,16).replace('T',' '))}${ev.detail && ev.kind !== 'email_sent' ? ' · ' + esc(ev.detail) : ''}</span><div class="tl-body hidden"></div></div></div>`;
+      return `<div class="tl-row${expandable ? ' tl-expandable' : ''}"${expandable ? ` data-mid="${ev.message_id}"` : ''}><span class="tl-icon">${icon}</span><div><strong>${esc(ev.title)}</strong>${extra}${expandable ? ' <span class="tl-view">view email</span>' : ''}<br><span class="muted">${esc(fmtCT(ev.ts, true) + ' CT')}${ev.detail && ev.kind !== 'email_sent' ? ' · ' + esc(ev.detail) : ''}</span><div class="tl-body hidden"></div></div></div>`;
     }).join('');
     box.querySelectorAll('.tl-expandable').forEach(row => row.addEventListener('click', async () => {
       const body = row.querySelector('.tl-body');
@@ -1095,7 +1107,7 @@ async function loadSesMessages() {
   try {
     const data = await fetchJson('/api/ses/messages?limit=25');
     els.sesMessages.textContent = data.rows.length
-      ? data.rows.map(m => `${m.created_at?.slice(0,16).replace('T',' ') || ''} · ${messageStatus(m)} · DOT ${m.dot_number} · ${m.recipient}${m.sender_email ? ' · via ' + m.sender_email : ''} · ${m.open_count ? `opened ${m.open_count}x` : 'not opened'}${m.replied_at ? ' · REPLIED' : ''}${m.error ? ' · ' + m.error : ''}`).join('\n')
+      ? data.rows.map(m => `${fmtCT(m.created_at, true)} CT · ${messageStatus(m)} · DOT ${m.dot_number} · ${m.recipient}${m.sender_email ? ' · via ' + m.sender_email : ''} · ${m.open_count ? `opened ${m.open_count}x` : 'not opened'}${m.replied_at ? ' · REPLIED' : ''}${m.error ? ' · ' + m.error : ''}`).join('\n')
       : 'No sent messages yet.';
   } catch (e) {
     els.sesMessages.textContent = e.message;
@@ -1347,7 +1359,7 @@ async function loadSesReplies() {
     }
     els.sesReplies.innerHTML = rows.map(r => `
       <div class="reply-row" data-reply-id="${r.id}" data-classification="${esc(r.classification || "")}">
-        <div class="reply-meta">${esc(r.created_at?.slice(0,16).replace('T',' ') || '')} · ${esc(r.sender)}${r.company_name ? ' · ' + esc(r.company_name) : ''}${r.classification ? ' · <strong>' + esc(r.classification) + '</strong>' : ''}</div>
+        <div class="reply-meta">${esc(fmtCT(r.created_at, true) + ' CT')} · ${esc(r.sender)}${r.company_name ? ' · ' + esc(r.company_name) : ''}${r.classification ? ' · <strong>' + esc(r.classification) + '</strong>' : ''}</div>
         <div class="reply-context">${[r.lead_phone ? esc(fmtPhone(r.lead_phone)) : '', r.lead_cell ? 'cell ' + esc(fmtPhone(r.lead_cell)) : '', r.lead_trucks ? r.lead_trucks + ' truck' + (r.lead_trucks > 1 ? 's' : '') : '', r.lead_state || '', r.opens ? r.opens + ' open' + (r.opens > 1 ? 's' : '') + ' of ' + r.sends + ' sent' : r.sends ? r.sends + ' sent, no opens' : ''].filter(Boolean).join(' · ')}</div>
         <div class="reply-body">${esc(r.subject || '(no subject)')} — ${esc(r.snippet || '')}</div>
         ${r.body ? `<button class="reply-expand" type="button">Read full reply ▾</button><pre class="reply-full hidden">${esc(r.body)}</pre>` : ''}
@@ -1791,7 +1803,7 @@ async function loadActivity() {
     const iconMap = {sent:'✉', reply_received:'↩', auto_queued:'＋', bulk_status_change:'⇄', email_validation_failed:'⚠'};
     box.innerHTML = (data.rows || []).map(r => {
       const icon = iconMap[r.event_type] || '·';
-      return `<div class="activity-row"><span class="activity-time">${esc((r.created_at || '').replace('T',' ').slice(0,19))}</span><span class="activity-dot">${icon}</span><span class="activity-notes"><strong>${esc(r.event_type)}</strong> — ${esc(r.company || r.dot_number || '')}${r.notes ? ' · ' + esc((r.notes || '').slice(0,150)) : ''}</span></div>`;
+      return `<div class="activity-row"><span class="activity-time">${esc(fmtCT(r.created_at, true) + ' CT')}</span><span class="activity-dot">${icon}</span><span class="activity-notes"><strong>${esc(r.event_type)}</strong> — ${esc(r.company || r.dot_number || '')}${r.notes ? ' · ' + esc((r.notes || '').slice(0,150)) : ''}</span></div>`;
     }).join('') || '<div class="empty">No activity yet.</div>';
   } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
 }
