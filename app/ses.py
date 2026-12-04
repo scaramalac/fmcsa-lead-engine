@@ -860,6 +860,20 @@ def llm_classify_reply(conn, subject: str, text: str) -> str:
 
 
 
+def strip_quoted_reply(text: str) -> str:
+    """Remove quoted original (lines starting with >) and 'On ... wrote:' headers
+    so classification reads only what the human actually typed."""
+    out = []
+    for line in (text or "").splitlines():
+        s = line.strip()
+        if s.startswith(">"):
+            continue
+        if re.match(r"^On .{0,80}wrote:?$", s):
+            continue
+        out.append(line)
+    return "\n".join(out).strip()
+
+
 NEGATIVE_REPLY_RE = re.compile(r"\b(unsubscribe|remove me|not interested|stop emailing|do not contact|don't contact|no thanks|opt.?out|wrong person|leave me alone|stop contacting|take me off)\b", re.IGNORECASE)
 OOO_REPLY_RE = re.compile(r"out of office|automatic reply|auto-?reply|on vacation|away from (the )?office|will return|maternity leave|paternity leave|limited access to (my )?email|currently out of the office|en vacances|fuera de la oficina", re.I)
 POSITIVE_REPLY_RE = re.compile(r"\b(interested|send (me |us )?(over |the )?(details|info|information|terms)|tell me more|sounds good|let'?s talk|call me|sign me up|how do (i|we) (start|sign up|get started)|when can (i|we) start|yes[,!.\s]|i'?m in|count me in|more details|what are the terms|how does it work|how much|what('s| is| are) the (rate|rates|cost|price|pricing|fee|percentage|split)|what do (i|you) need|send (me )?(the )?(application|paperwork|contract)|where do i sign|pricing\??|still have (spots|trucks|openings))\b", re.IGNORECASE)
@@ -1045,14 +1059,15 @@ def imap_poll_once() -> dict[str, Any]:
                             if reply_dot:
                                 result["replies"] += 1
                                 snippet = re.sub(r"\s+", " ", payload_text).strip()[:400]
-                                ooo = bool(OOO_REPLY_RE.search(payload_text or "") or OOO_REPLY_RE.search(subject or ""))
-                                auto_negative = bool(NEGATIVE_REPLY_RE.search(payload_text or "") or NEGATIVE_REPLY_RE.search(subject or ""))
-                                auto_positive = (not auto_negative) and bool(POSITIVE_REPLY_RE.search(payload_text or ""))
+                                fresh_text = strip_quoted_reply(payload_text)
+                                ooo = bool(OOO_REPLY_RE.search(fresh_text or "") or OOO_REPLY_RE.search(subject or ""))
+                                auto_negative = bool(NEGATIVE_REPLY_RE.search(fresh_text or "") or NEGATIVE_REPLY_RE.search(subject or ""))
+                                auto_positive = (not auto_negative) and bool(POSITIVE_REPLY_RE.search(fresh_text or ""))
                                 cls = "out_of_office" if ooo else ("negative-auto" if auto_negative else ("positive-auto" if auto_positive else ""))
                                 llm_cls = ""
                                 if not cls:
                                     try:
-                                        llm_cls = llm_classify_reply(conn, msg.get("Subject") or "", payload_text or "")
+                                        llm_cls = llm_classify_reply(conn, msg.get("Subject") or "", fresh_text or "")
                                         if llm_cls and llm_cls != "other":
                                             cls = llm_cls + "-llm"
                                     except Exception:

@@ -188,3 +188,21 @@ def test_send_time_recheck_allows_clean_lead(env, monkeypatch):
     assert q["status"] == "sent", f"clean row did not send: {q['status']}"
     assert len(calls) == 1, "SES not called for a clean send"
     conn.close()
+
+
+def test_classifier_ignores_quoted_unsubscribe_footer():
+    """BUG: every threaded reply quoted the original's unsubscribe footer, so
+    NEGATIVE_REPLY_RE matched 'unsubscribe' and hot replies were misclassified
+    negative-auto. Classification must read only fresh human text."""
+    from app.ses import strip_quoted_reply, NEGATIVE_REPLY_RE, POSITIVE_REPLY_RE
+    reply = "I am interested, send me details\n\nOn Wed, Dec 2 Stan wrote:\n> Hi there\n> or unsubscribe here: https://x\n> physical addr"
+    fresh = strip_quoted_reply(reply)
+    assert not NEGATIVE_REPLY_RE.search(fresh), "quoted footer still triggers negative"
+    assert POSITIVE_REPLY_RE.search(fresh), "positive signal lost"
+
+
+def test_classifier_true_negative_still_detected():
+    from app.ses import strip_quoted_reply, NEGATIVE_REPLY_RE
+    reply = "No thanks, not interested\n\n> original message\n> unsubscribe here: x"
+    fresh = strip_quoted_reply(reply)
+    assert NEGATIVE_REPLY_RE.search(fresh), "real negative missed"
