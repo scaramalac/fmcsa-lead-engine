@@ -95,8 +95,8 @@ def auth_callback(code: str = "", error: str = ""):
         return HTMLResponse("Could not decode identity token.", status_code=502)
     email = (claims.get("email") or "").lower()
     hd = claims.get("hd") or ""
-    if not email.endswith("@" + ALLOWED_DOMAIN) or (hd and hd != ALLOWED_DOMAIN):
-        return HTMLResponse(f"Access denied: {email or 'unknown'} is not a @{ALLOWED_DOMAIN} workspace account.", status_code=403)
+    if hd != ALLOWED_DOMAIN or not email.endswith("@" + ALLOWED_DOMAIN) or claims.get("email_verified") is not True:
+        return HTMLResponse(f"Access denied: {email or 'unknown'} is not a verified @{ALLOWED_DOMAIN} workspace account.", status_code=403)
     expiry = int(time.time()) + 30 * 24 * 3600
     response = RedirectResponse("/", status_code=302)
     response.set_cookie("fmcsa_google", sign_session(email, expiry), max_age=30 * 24 * 3600, httponly=True, samesite="lax", secure=True)

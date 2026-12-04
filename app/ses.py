@@ -1305,6 +1305,18 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
         ).fetchone()
         if today_stat and int(today_stat["total"] or 0) >= 10 and (int(today_stat["bnc"] or 0) / int(today_stat["total"])) > 0.08:
             return {"processed": 0, "items": [], "deferred": "auto-paused: bounce rate above 8% today"}
+        rolling = conn.execute(
+            "SELECT count(*) total, sum(case when bounced_at is not null then 1 else 0 end) bnc, sum(case when complained_at is not null then 1 else 0 end) cmp FROM sent_messages WHERE status='sent' AND created_at >= datetime('now','-7 days')",
+        ).fetchone()
+        if rolling and int(rolling["total"] or 0) >= 50:
+            brate = int(rolling["bnc"] or 0) / int(rolling["total"])
+            crate = int(rolling["cmp"] or 0) / int(rolling["total"])
+            if brate > 0.03:
+                print(f"REPUTATION GUARD: rolling 7d bounce rate {brate:.2%} > 3% — pausing all sends", flush=True)
+                return {"processed": 0, "items": [], "deferred": f"auto-paused: rolling bounce rate {brate:.1%} exceeds 3%"}
+            if crate > 0.0008:
+                print(f"REPUTATION GUARD: rolling 7d complaint rate {crate:.3%} > 0.08% — pausing all sends", flush=True)
+                return {"processed": 0, "items": [], "deferred": f"auto-paused: rolling complaint rate {crate:.2%} exceeds 0.08%"}
         for _ in range(max(1, min(max_items, 20))):
             ts_now = now_iso()
             claim = conn.execute(
