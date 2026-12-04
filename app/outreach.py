@@ -988,6 +988,9 @@ def lead_events(dot_number: str):
         conn.close()
 
 
+_inbound_rate: dict[str, list[float]] = {}
+
+
 @router.post("/api/inbound-leads")
 async def create_inbound_lead(request: Request):
     try:
@@ -996,6 +999,14 @@ async def create_inbound_lead(request: Request):
         raise HTTPException(status_code=400, detail="invalid json")
     if (data.get("website") or "").strip():
         return {"ok": True}
+    import time as _time
+    ip = (request.client.host if request.client else "") or "unknown"
+    now_ts = _time.time()
+    hits = [t for t in _inbound_rate.get(ip, []) if now_ts - t < 3600]
+    if len(hits) >= 5:
+        raise HTTPException(status_code=429, detail="too many submissions — please call us instead")
+    hits.append(now_ts)
+    _inbound_rate[ip] = hits[-20:]
     name = (data.get("name") or "").strip()[:200]
     phone = (data.get("phone") or "").strip()[:60]
     email = (data.get("email") or "").strip()[:200]
