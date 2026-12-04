@@ -2757,13 +2757,13 @@ def track_open(token: str, request: Request):
             if not is_bot and row["created_at"]:
                 try:
                     sent_ts = datetime.fromisoformat(str(row["created_at"]).replace("Z", ""))
-                    if (datetime.utcnow() - sent_ts).total_seconds() < 300:
+                    if (datetime.utcnow() - sent_ts).total_seconds() < 30:
                         is_bot = True
                 except Exception:
                     pass
             conn.execute(
-                "UPDATE sent_messages SET opened_at=coalesce(opened_at,?),open_count=coalesce(open_count,0)+1,last_opened_at=?,bot_open=case when coalesce(bot_open,0)=1 or ? then 1 else 0 end,user_agent=coalesce(user_agent,?) WHERE id=?",
-                (ts, ts, 1 if is_bot else 0, ua[:500], row["id"]),
+                "UPDATE sent_messages SET opened_at=coalesce(opened_at,?),open_count=coalesce(open_count,0)+1,last_opened_at=?,bot_open=case when ?=0 then 0 else coalesce(bot_open,0) end,user_agent=case when ?=0 then ? else coalesce(user_agent,?) end WHERE id=?",
+                (ts, ts, 1 if is_bot else 0, 1 if is_bot else 0, ua[:500], ua[:500], row["id"]),
             )
             if first_open and not is_bot:
                 record_event(conn, row["dot_number"], "email_opened", "email", row["template_id"], row["sequence_id"], row["recipient"])

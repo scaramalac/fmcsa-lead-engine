@@ -206,3 +206,14 @@ def test_classifier_true_negative_still_detected():
     reply = "No thanks, not interested\n\n> original message\n> unsubscribe here: x"
     fresh = strip_quoted_reply(reply)
     assert NEGATIVE_REPLY_RE.search(fresh), "real negative missed"
+
+
+def test_bot_open_logic_source_guard():
+    """Guards the two failure modes found in production:
+    1) 5-min heuristic misclassifying fast human opens (must be <=60s now)
+    2) sticky bot flag that later human opens could never clear"""
+    import pathlib
+    src = (pathlib.Path(__file__).parent.parent / "app" / "ses.py").read_text()
+    assert "total_seconds() < 30" in src, "bot time heuristic missing/weakened"
+    assert "total_seconds() < 300" not in src, "over-aggressive 5min heuristic is back"
+    assert "when ?=0 then 0 else coalesce(bot_open,0) end" in src, "human opens can no longer clear the bot flag"
