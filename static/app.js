@@ -2053,6 +2053,12 @@ function wireCrmEvents() {
   }
   $('reloadCallListBtn')?.addEventListener('click', () => loadCallList().catch(e => showToast(e.message)));
   $('importLeadsBtn')?.addEventListener('click', () => { $('importModal')?.classList.remove('hidden'); });
+  document.querySelectorAll('.modal').forEach(m => {
+    m.addEventListener('click', (e) => { if (e.target === m) m.classList.add('hidden'); });
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') document.querySelectorAll('.modal:not(.hidden)').forEach(m => m.classList.add('hidden'));
+  });
   document.querySelectorAll('[data-close="importModal"]').forEach(b => b.addEventListener('click', () => $('importModal').classList.add('hidden')));
   $('importFile')?.addEventListener('change', (e) => {
     const f = e.target.files[0];
