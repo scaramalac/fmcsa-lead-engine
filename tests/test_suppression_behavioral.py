@@ -217,3 +217,14 @@ def test_bot_open_logic_source_guard():
     assert "total_seconds() < 30" in src, "bot time heuristic missing/weakened"
     assert "total_seconds() < 300" not in src, "over-aggressive 5min heuristic is back"
     assert "when ?=0 then 0 else coalesce(bot_open,0) end" in src, "human opens can no longer clear the bot flag"
+
+
+def test_mime_encoded_subjects_decoded():
+    """BUG: reply subjects stored raw RFC2047 (=?UTF-8?Q?...?=) — bell + inbox
+    showed gibberish. Must decode to readable text."""
+    from app.ses import decode_mime_header
+    enc = "=?UTF-8?Q?Re=3A_Flatbed/step-deck_O/Os_=E2=80=94_you_keep_88=25?="
+    out = decode_mime_header(enc)
+    assert "=?" not in out, "still encoded"
+    assert "Re: Flatbed/step-deck" in out
+    assert "88%" in out

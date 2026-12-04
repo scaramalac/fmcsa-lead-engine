@@ -860,6 +860,15 @@ def llm_classify_reply(conn, subject: str, text: str) -> str:
 
 
 
+def decode_mime_header(raw: str) -> str:
+    """Decode RFC2047 encoded-word headers (=?UTF-8?Q?...?=) into readable text."""
+    try:
+        from email.header import decode_header, make_header
+        return str(make_header(decode_header(raw or "")))
+    except Exception:
+        return raw or ""
+
+
 def strip_quoted_reply(text: str) -> str:
     """Remove quoted original (lines starting with >) and 'On ... wrote:' headers
     so classification reads only what the human actually typed."""
@@ -1031,7 +1040,7 @@ def imap_poll_once() -> dict[str, Any]:
                             continue
                         conn.execute("INSERT OR IGNORE INTO imap_processed(message_id,processed_at) VALUES(?,?)", (message_id, now_iso()))
                         sender = parseaddr(msg.get("From") or "")[1].lower()
-                        subject = (msg.get("Subject") or "").lower()
+                        subject = decode_mime_header(msg.get("Subject") or "").lower()
                         payload_text = ""
                         try:
                             if msg.is_multipart():
@@ -1067,7 +1076,7 @@ def imap_poll_once() -> dict[str, Any]:
                                 llm_cls = ""
                                 if not cls:
                                     try:
-                                        llm_cls = llm_classify_reply(conn, msg.get("Subject") or "", fresh_text or "")
+                                        llm_cls = llm_classify_reply(conn, decode_mime_header(msg.get("Subject") or ""), fresh_text or "")
                                         if llm_cls and llm_cls != "other":
                                             cls = llm_cls + "-llm"
                                     except Exception:
@@ -1078,7 +1087,7 @@ def imap_poll_once() -> dict[str, Any]:
                                     auto_negative = True
                                 conn.execute(
                                     "INSERT INTO replies(dot_number,sender,subject,snippet,account_email,classification,body,inbound_msg_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                                    (reply_dot, sender, (msg.get("Subject") or "")[:200], snippet, account["sender_email"], cls, (payload_text or "")[:20000], ((msg.get("Message-ID") or "").strip())[:200], now_iso()),
+                                    (reply_dot, sender, decode_mime_header(msg.get("Subject") or "")[:200], snippet, account["sender_email"], cls, (payload_text or "")[:20000], ((msg.get("Message-ID") or "").strip())[:200], now_iso()),
                                 )
                                 fire_webhook(settings, "reply_received", {"dot_number": reply_dot, "sender": sender, "classification": cls, "snippet": snippet[:200]})
                                 if ooo:
@@ -1126,7 +1135,7 @@ def imap_poll_once() -> dict[str, Any]:
                                         auto_note = "\n\n[AUTO-DETECTED POSITIVE — breakdown email queued automatically]"
                                     elif auto_negative:
                                         auto_note = "\n\n[auto-detected negative — all sends stopped]"
-                                    nbody = f"New reply in your outreach inbox.\n\nFrom: {sender}\nCompany: {company} (DOT {reply_dot}){phone_line}\nSubject: {(msg.get('Subject') or '')[:120]}\n\n{snippet[:600]}{auto_note}\n\nClassify it in the portal: https://portal.truck-provider.com"
+                                    nbody = f"New reply in your outreach inbox.\n\nFrom: {sender}\nCompany: {company} (DOT {reply_dot}){phone_line}\nSubject: {decode_mime_header(msg.get('Subject') or '')[:120]}\n\n{snippet[:600]}{auto_note}\n\nClassify it in the portal: https://portal.truck-provider.com"
                                     if not ooo:
                                         send_notification(conn, settings, f"Reply from {company or sender}", nbody)
                                 except Exception:
