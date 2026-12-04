@@ -210,10 +210,9 @@ def send_email(client, settings: dict[str, str], recipient: str, subject: str, b
         username = (account["smtp_username"] or account["sender_email"]).strip()
         password = (account["app_password"] or "").replace(" ", "")
         reply_to = account["reply_to"] or reply_to
-    if first_send:
-        addr = (settings.get("postal_address") or "").strip()
-        if addr and "[Add your postal address]" not in addr and addr not in body:
-            body = body.rstrip() + "\n\n" + addr
+    addr = (settings.get("postal_address") or "").strip()
+    if addr and "[Add your postal address]" not in addr and addr not in body:
+        body = body.rstrip() + "\n\n" + addr
     if unsubscribe_url:
         if "{{unsubscribe_url}}" in body:
             body = body.replace("{{unsubscribe_url}}", unsubscribe_url)
@@ -1317,6 +1316,30 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
             if not claim:
                 break
             item: dict[str, Any] = {"id": claim["id"], "dot_number": claim["dot_number"], "recipient": claim["recipient"]}
+            rcpt = (claim["recipient"] or "").strip().lower()
+            dom = rcpt.split("@")[-1] if "@" in rcpt else ""
+            lead_state = conn.execute(
+                "SELECT status FROM outreach_leads WHERE dot_number=?",
+                (claim["dot_number"],),
+            ).fetchone()
+            dom_unsub = conn.execute(
+                """
+                SELECT count(*) c FROM outreach_leads ol
+                JOIN fmcsa.leads fl ON fl.dot_number = ol.dot_number
+                WHERE ol.status='do_not_contact' AND lower(fl.email_address) LIKE ? AND coalesce(ol.notes,'') LIKE '%unsubscrib%'
+                """,
+                ("%@" + dom,),
+            ).fetchone() if dom and dom not in FREE_MAILERS else {"c": 0}
+            suppressed_now = (lead_state and lead_state["status"] in ("do_not_contact", "not_interested", "unsubscribed")) or (dom_unsub and int(dom_unsub["c"] or 0) > 0)
+            if suppressed_now:
+                conn.execute(
+                    "UPDATE send_queue SET status='cancelled',error='suppressed at send time',updated_at=? WHERE id=?",
+                    (now_iso(), claim["id"]),
+                )
+                conn.commit()
+                item.update({"status": "suppressed", "note": "recipient suppressed after enqueue — send aborted"})
+                processed.append(item)
+                continue
             if sent_today(conn) >= daily_limit:
                 tomorrow = date.today() + timedelta(days=1)
                 retry_dt = datetime.combine(tomorrow, datetime.min.time()) + timedelta(seconds=random.randint(300, 3600))
