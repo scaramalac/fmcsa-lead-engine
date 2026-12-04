@@ -2031,18 +2031,29 @@ async function loadPipeline() {
       const data = await fetchJson('/api/outreach/leads?status=' + stage + '&page_size=100&sort=score').catch(() => ({rows: []}));
       return [stage, data.rows || []];
     }));
+    const CAP = 15;
     board.innerHTML = KANBAN_STAGES.map(([stage, label, color], i) => {
       const rows = cols[i][1];
+      const shown = rows.slice(0, CAP);
+      const overflow = rows.length - shown.length;
       return `<div class="kan-col" data-stage="${stage}">
         <div class="kan-head" style="border-top-color:${color}">${label} <span class="kan-count">${rows.length}</span></div>
-        <div class="kan-cards">${rows.map(r => `
+        <div class="kan-cards">${shown.map(r => `
           <div class="kan-card" draggable="true" data-dot="${esc(r.dot_number)}">
             <div class="kan-name">${esc(r.legal_name || r.dot_number)}</div>
             <div class="kan-sub">${esc(r.phy_state || '')}${r.engagement_score ? ' · ●' + r.engagement_score : ''}${r.phone ? ' · ' + esc(r.phone) : ''}</div>
             <button class="kan-move" type="button" data-dot="${esc(r.dot_number)}" data-stage="${stage}" title="Move to another stage">⇄</button>
-          </div>`).join('') || '<div class="kan-empty">empty</div>'}</div>
+          </div>`).join('') || '<div class="kan-empty">empty</div>'}
+          ${overflow > 0 ? `<button class="kan-more" type="button" data-stage="${stage}">+ ${overflow.toLocaleString()} more — view all in Outreach</button>` : ''}</div>
       </div>`;
     }).join('');
+    board.querySelectorAll('.kan-more').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const statusSel = $('qStatus');
+        if (statusSel) statusSel.value = btn.dataset.stage;
+        switchView('outreachView');
+      });
+    });
     board.querySelectorAll('.kan-move').forEach(btn => {
       btn.addEventListener('click', async (e) => {
         e.stopPropagation();

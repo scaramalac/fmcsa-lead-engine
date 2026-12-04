@@ -686,3 +686,48 @@ html.dark .app-nav { background: #0d1526; }
 html.dark ::-webkit-scrollbar-thumb { background: #2c3a55; }
 #themeToggle { background: transparent; border: 1px solid var(--line); border-radius: 10px; width: 38px; height: 38px; cursor: pointer; font-size: 16px; display: flex; align-items: center; justify-content: center; color: var(--ink); transition: all .15s ease; }
 #themeToggle:hover { transform: translateY(-1px); border-color: var(--brand); }
+
+html.dark .ana-stat { background: #131c2e; border-color: #26334a; color: #e2e8f0; }
+html.dark .ana-stat .ana-num, html.dark .ana-stat strong, html.dark .ana-stat b { color: #f1f5f9; }
+html.dark .ana-stat .ana-label, html.dark .ana-stat span, html.dark .ana-stat small { color: #8b98ad; }
+html.dark .attention-card, html.dark .brief-card, html.dark .warm-card, html.dark .tasks-card, html.dark .inbound-card { background: #131c2e; border-color: #26334a; }
+html.dark .sp-track { background: #1a2538; }
+html.dark .warm-row, html.dark .att-row { border-color: #1c2740; }
+
+.kan-more { width: 100%; margin-top: 6px; padding: 8px; background: transparent; border: 1px dashed var(--line); border-radius: 8px; color: var(--muted); font-size: 12px; cursor: pointer; }
+.kan-more:hover { border-color: var(--brand); color: var(--brand); }
+.kan-card { padding: 8px 10px; }
+.kan-name { font-size: 12.5px; }
+.kan-sub { font-size: 11px; }
+html.dark .kan-more { border-color: #2c3a55; }
+
+/* ── Dark mode comprehensive coverage ── */
+html.dark .item-row, html.dark .reply-row, html.dark .step-row, html.dark .kan-card, html.dark .cl-card, html.dark .calllist-queue, html.dark .ses-status-card, html.dark .ana-table, html.dark .editor-form textarea, html.dark input:focus, html.dark select:focus { background: #16203200; }
+html.dark .item-row, html.dark .reply-row, html.dark .step-row, html.dark .kan-card, html.dark .cl-card, html.dark .ses-status-card { background: #162032; border-color: #2c3a55; color: #e2e8f0; }
+html.dark .calllist-queue, html.dark .ana-table { background: #101828; border-color: #26334a; }
+html.dark .detail-drawer { background: #0f1826; color: #e2e8f0; }
+html.dark .editor-form textarea, html.dark .editor-form input { background: #101828 !important; color: #e2e8f0 !important; border-color: #2c3a55 !important; }
+html.dark input:focus, html.dark select:focus { background: #1a2538; }
+html.dark .segmented button.active { background: #2c3a55; color: #f1f5f9; }
+html.dark .badge.amber, html.dark .score-warm, html.dark .hot-warm { background: #3d2e10; color: #fbbf24; border-color: #57421a; }
+html.dark .spam-warn, html.dark .due-tasks-strip { background: #3d2e10; border-color: #57421a; color: #fbbf24; }
+html.dark .ana-warn { background: #3d2e10; border-color: #57421a; }
+html.dark .spam-clean { background: #0d2e1f; color: #34d399; border-color: #14532d; }
+html.dark .view-section, html.dark section, html.dark .panel-head { color: #e2e8f0; }
+html.dark .tpl-item, html.dark .funnel-item, html.dark .tpl-row { background: #162032; border-color: #2c3a55; color: #e2e8f0; }
+html.dark .form-card, html.dark .editor-card, html.dark .tpl-editor, html.dark .funnel-editor { background: #131c2e; border-color: #26334a; }
+html.dark label, html.dark .field-label { color: #8b98ad; }
+html.dark .empty { color: #64748b; }
+html.dark .cl-queue-item, html.dark .cl-item { background: #162032; border-color: #2c3a55; color: #cbd5e1; }
+html.dark .cl-queue-item.active, html.dark .cl-item.active { border-color: var(--brand); background: #1e2a45; }
+html.dark .cl-phone, html.dark .cl-big-phone { color: #818cf8; }
+html.dark .activity-row { border-color: #1c2740; color: #cbd5e1; }
+html.dark .warm-row .wa-btn, html.dark button.ghost { color: #cbd5e1; }
+html.dark .notif-panel { background: #131c2e; border-color: #26334a; color: #e2e8f0; }
+html.dark .notif-item { border-color: #1c2740; color: #cbd5e1; }
+html.dark .notif-item:hover { background: #1a2538; }
+html.dark .modal, html.dark .modal-card > *, html.dark .modal-inner > * { color: #e2e8f0; }
+html.dark .kan-move-menu { background: #1a2538; border-color: #2c3a55; }
+html.dark .kan-move-opt { color: #cbd5e1; }
+html.dark .kan-move-opt:hover { background: #223050; }
+html.dark .pill, html.dark .tag-pill { background: #1a2538; color: #cbd5e1; border-color: #2c3a55; }
