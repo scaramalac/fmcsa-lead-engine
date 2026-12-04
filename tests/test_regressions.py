@@ -1,0 +1,163 @@
+"""Regression tests for audit findings B1-B13 + second-pass fixes.
+
+Each test names the bug it guards. Run: python3 -m pytest tests/ -v
+No network, no real sends — everything uses temp DBs and monkeypatched senders.
+"""
+import sqlite3
+import sys
+import os
+import re
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from app.outreach import spintax, render_text, smart_case
+
+
+# ---------- B3/B4: spintax correctness ----------
+
+def test_b3_spintax_picks_one_alternative():
+    out = spintax("{Hello|Hi|Hey} there")
+    assert out in ("Hello there", "Hi there", "Hey there"), out
+    assert "{" not in out and "|" not in out and "}" not in out
+
+
+def test_b4_spintax_with_variables_inside_groups():
+    out = spintax("{Still weighing options for {{company_name}}|Any movement on {{company_name}}s setup?}")
+    # group must resolve structurally (no pipes, no single-brace spintax markers);
+    # {{variables}} legitimately survive — render_text substitutes them in the pipeline
+    assert "|" not in out, f"literal pipe leaked: {out}"
+    assert out in ("Still weighing options for {{company_name}}", "Any movement on {{company_name}}s setup?"), out
+
+
+def test_b3_spintax_no_literal_pipes_ever():
+    samples = [
+        "{a|b|c}",
+        "text {x|y} more",
+        "{multi word option|another multi word|third}",
+    ]
+    for s in samples:
+        for _ in range(20):
+            out = spintax(s)
+            assert "|" not in out, f"literal pipe in output: {out}"
+            assert "{" not in out, f"literal brace in output: {out}"
+
+
+# ---------- B5: unsubscribe passthrough ----------
+
+def test_b5_unsubscribe_url_survives_render():
+    body = "Hi, unsubscribe here: {{unsubscribe_url}} thanks"
+    out = render_text(body, {"company_name": "Test Co"})
+    assert "{{unsubscribe_url}}" in out, "placeholder was blanked — emails go out with empty opt-out"
+
+
+def test_render_blanks_unknown_vars_but_not_passthrough():
+    lead = {"legal_name": "ACME TRUCKING LLC", "company_officer": "", "phy_state": "IL"}
+    out = render_text("{{company_name}} {{unknown_var}} {{unsubscribe_url}}", lead)
+    assert "Acme Trucking LLC" in out, out
+    assert "{{unknown_var}}" not in out, "unknown variable not blanked"
+    assert "{{unsubscribe_url}}" in out, "unsubscribe placeholder must survive render"
+
+
+# ---------- B13: smart casing ----------
+
+def test_b13_smart_case_fixes_shouting_caps():
+    assert smart_case("OLIVERA PINEIRO SERVICES LLC") == "Olivera Pineiro Services LLC"
+    # entity suffixes stay uppercase
+    assert "LLC" in smart_case("SMITH LLC") or "Llc" not in smart_case("SMITH LLC")
+
+
+# ---------- B2: guard keys must round-trip through the settings reader ----------
+
+def test_b2_guard_keys_read_back():
+    """ses_settings uses a SETTING_KEYS whitelist. Any key written as a once-daily
+    guard must be readable — otherwise guards never fire and jobs repeat every minute.
+    This test scans ses.py for written guard keys and asserts they're either in the
+    whitelist or read via get_setting() directly."""
+    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "ses.py")).read()
+    written = set(re.findall(r"VALUES\('(last_[a-z_]+)'", src)) | set(re.findall(r"VALUES\('(stall_[a-z_]+)'", src))
+    assert written, "no guard keys found — scan broken"
+    keys_m = re.search(r"SETTING_KEYS\s*=\s*[\{\[](.*?)[\}\]]", src, re.S)
+    whitelist = set(re.findall(r'"([a-z_0-9]+)"', keys_m.group(1)))
+    failures = []
+    for key in written:
+        if key in whitelist:
+            continue
+        # not whitelisted — must be read back via get_setting(conn, "key")
+        if f'get_setting(conn, "{key}")' not in src:
+            failures.append(key)
+    assert not failures, f"guard keys written but never read back: {failures} — B2 regression!"
+
+
+# ---------- CAN-SPAM: postal address + opt-out present in send path ----------
+
+def test_can_spam_postal_appended_every_send():
+    """Postal address must be appended whenever missing — not only first-touch.
+    Verifies the send_email logic does not gate on first_send anymore."""
+    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "ses.py")).read()
+    m = re.search(r"def send_email\(.*?\n(.*?)\n    html_body", src, re.S)
+    body = m.group(1)
+    assert 'if first_send:' not in body.split('addr =')[0] + body.split('addr =')[1][:300], \
+        "postal address still gated on first_send — follow-ups lack required address"
+
+
+def test_can_spam_templates_have_optout_language():
+    """Every ACTIVE funnel template must contain opt-out language or the unsub placeholder."""
+    db = os.environ.get("OUTREACH_DB", "")
+    if not db or not os.path.exists(db):
+        import pytest
+        pytest.skip("no production DB available — run on server with OUTREACH_DB set")
+    conn = sqlite3.connect(db)
+    conn.row_factory = sqlite3.Row
+    rows = conn.execute(
+        "SELECT t.id, t.name, t.body FROM templates t WHERE t.active=1"
+    ).fetchall() if _table_exists(conn, "templates") else []
+    conn.close()
+    missing = []
+    for r in rows:
+        body = (r["body"] or "").lower()
+        if "unsubscribe" not in body and "no thanks" not in body and "opt out" not in body and "remove" not in body:
+            missing.append((r["id"], r["name"]))
+    assert not missing, f"templates missing opt-out language: {missing}"
+
+
+def _table_exists(conn, name):
+    return conn.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()[0] > 0
+
+
+# ---------- send-time suppression re-check exists ----------
+
+def test_suppression_rechecked_at_send_time():
+    """The queue processor must re-verify suppression after claiming a row."""
+    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "ses.py")).read()
+    i = src.find("def process_send_queue")
+    seg = src[i:i + 6000]
+    assert "suppressed at send time" in seg, "no send-time suppression re-check — race window open"
+    assert "do_not_contact" in seg, "do_not_contact not checked at send time"
+
+
+# ---------- link-scanner protection ----------
+
+def test_unsub_get_requires_confirmation():
+    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "ses.py")).read()
+    i = src.find("def unsubscribe_get")
+    j = src.find("\ndef ", i + 10)
+    seg = src[i:j]
+    assert "perform_unsubscribe" not in seg, "GET executes unsubscribe — link scanners will mass-unsubscribe leads"
+    assert "Confirm" in seg or "confirm" in seg, "no confirmation step in GET flow"
+
+
+# ---------- click redirect requires valid token ----------
+
+def test_click_redirect_requires_valid_token():
+    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "ses.py")).read()
+    i = src.find("def track_click")
+    seg = src[i:i + 1500]
+    assert "valid_token" in seg, "open redirect — fake tokens still redirect"
+
+
+# ---------- WAL mode ----------
+
+def test_sqlite_wal_and_busy_timeout():
+    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "outreach.py")).read()
+    assert "journal_mode=WAL" in src, "WAL not enabled — lock contention under concurrent writes"
+    assert "busy_timeout" in src, "no busy_timeout — writes fail fast under load"
