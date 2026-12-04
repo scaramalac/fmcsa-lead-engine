@@ -957,7 +957,10 @@ def render_text(text: str, lead: dict[str, Any], extra: dict[str, Any] | None = 
     values.update(extra or {})
 
     def repl(match):
-        return str(values.get(match.group(1).strip()) or "")
+        name = match.group(1).strip()
+        if name in ("unsubscribe_url",):
+            return match.group(0)  # resolved at send time, not render time
+        return str(values.get(name) or "")
 
     return re.sub(r"\{\{\s*([A-Za-z0-9_]+)\s*\}\}", repl, text or "")
 

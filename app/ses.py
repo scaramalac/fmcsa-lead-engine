@@ -1398,6 +1398,8 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                 body_hash = _hl.md5((final_body or '').encode()).hexdigest()[:8]
                 acct_email = (account_dict or {}).get("sender_email") or settings.get("sender_email") or ""
                 hdrs, rfc_id = thread_headers_for(conn, claim["dot_number"], claim["sequence_id"], int(claim["step_order"] or 0), acct_email)
+                if unsub_url and "{{unsubscribe_url}}" in final_body:
+                    final_body = final_body.replace("{{unsubscribe_url}}", unsub_url)
                 message_id = send_email(client, settings, claim["recipient"], final_subject, final_body, pixel_url, unsub_url, account_dict, click_base, first_send=int(claim["step_order"] or 0) <= 1, extra_headers=hdrs)
                 ts = now_iso()
                 dot = claim["dot_number"]
