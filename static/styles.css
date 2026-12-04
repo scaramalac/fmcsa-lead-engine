@@ -805,3 +805,25 @@ html.dark .activity-row:hover .activity-notes, html.dark .activity-row:hover str
 html.dark .activity-row { border-bottom-color: #1c2740; }
 html.dark .activity-time { color: #64748b; }
 html.dark tr:hover td, html.dark .item-row:hover, html.dark .reply-row:hover { background: #1e2a45 !important; }
+
+.nav-toggle {
+  background: #3b82f6 !important;
+  color: #ffffff !important;
+  border: 1px solid #60a5fa !important;
+  border-radius: 10px !important;
+  font-size: 1.25rem !important;
+  width: 44px !important;
+  height: 44px !important;
+  display: none;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer;
+}
+@media (max-width: 1024px) {
+  .nav-toggle { display: flex !important; }
+}
+html.dark .nav-toggle {
+  background: #2563eb !important;
+  color: #ffffff !important;
+  box-shadow: 0 2px 10px rgba(59,130,246,0.45) !important;
+}
