@@ -797,3 +797,5 @@ html.dark .toast { background: #1a2538 !important; color: #f1f5f9 !important; bo
 html.dark .drawer-close, html.dark .modal-close { background: #1a2538 !important; color: #cbd5e1 !important; border-color: #2c3a55; }
 html.dark .log-box, html.dark .ses-log, html.dark pre.log, html.dark .messages-box { background: #101828 !important; color: #cbd5e1 !important; border-color: #2c3a55 !important; }
 html.dark .verify-box, html.dark .test-box { background: #131c2e !important; color: #e2e8f0 !important; }
+
+html.dark .kbd-hint b { background: #2c3a55 !important; color: #e2e8f0 !important; border-color: #3a4c6e; }
