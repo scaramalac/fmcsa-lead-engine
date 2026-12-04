@@ -470,6 +470,55 @@ def upsert_outreach(dot: str, payload: dict[str, Any], event_type: str | None = 
         conn.close()
 
 
+@router.get("/api/outreach/notifications")
+def notifications(hours: int = 72):
+    conn = connect()
+    try:
+        cutoff = f"-{max(1, min(int(hours), 720))} hours"
+        items = []
+        try:
+            for r in conn.execute(
+                "SELECT id, dot_number, sender, coalesce(subject,'') subject, coalesce(classification,'') cls, created_at FROM replies WHERE created_at >= datetime('now', ?) ORDER BY created_at DESC LIMIT 30",
+                (cutoff,),
+            ):
+                items.append({
+                    "type": "reply_pos" if r[4] in ("positive", "positive-auto") else "reply_neg" if r[4] in ("negative", "negative-auto", "not_interested") else "reply",
+                    "text": f"Reply from {r[2]} — {r[3][:60] or '(no subject)'}",
+                    "dot": r[1], "ts": r[5], "view": "sendingView",
+                })
+        except Exception:
+            pass
+        try:
+            for r in conn.execute(
+                "SELECT id, coalesce(name,''), coalesce(email,''), created_at FROM inbound_leads WHERE created_at >= datetime('now', ?) ORDER BY created_at DESC LIMIT 20",
+                (cutoff,),
+            ):
+                items.append({"type": "inbound", "text": f"New application: {r[1] or r[2]}", "dot": None, "ts": r[3], "view": "inboundView"})
+        except Exception:
+            pass
+        try:
+            for r in conn.execute(
+                "SELECT dot_number, count(*) c, max(opened_at) lasto FROM sent_messages WHERE opened_at >= datetime('now', ?) AND coalesce(bot_open,0)=0 GROUP BY dot_number HAVING c >= 2 ORDER BY lasto DESC LIMIT 15",
+                (cutoff,),
+            ):
+                items.append({"type": "hot", "text": f"Hot lead: DOT {r[0]} opened {r[1]}× — call them", "dot": r[0], "ts": r[2], "view": "calllistView"})
+        except Exception:
+            pass
+        try:
+            for r in conn.execute(
+                "SELECT dot_number, recipient, bounced_at FROM sent_messages WHERE bounced_at >= datetime('now', ?) ORDER BY bounced_at DESC LIMIT 10",
+                (cutoff,),
+            ):
+                items.append({"type": "bounce", "text": f"Bounce: {r[1]}", "dot": r[0], "ts": r[2], "view": "sendingView"})
+        except Exception:
+            pass
+        prio = {"reply_pos": 0, "inbound": 1, "hot": 2, "reply": 3, "reply_neg": 4, "bounce": 5}
+        items.sort(key=lambda x: (prio.get(x["type"], 9), x["ts"] or ""), reverse=False)
+        items.sort(key=lambda x: x["ts"] or "", reverse=True)
+        return {"items": items[:50], "generated_at": __import__("datetime").datetime.utcnow().isoformat(timespec="seconds") + "Z"}
+    finally:
+        conn.close()
+
 @router.get("/api/outreach/queue-summary")
 def queue_summary():
     conn = connect()

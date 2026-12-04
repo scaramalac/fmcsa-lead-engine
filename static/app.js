@@ -2086,6 +2086,67 @@ function wireCrmEvents() {
   }
   $('reloadCallListBtn')?.addEventListener('click', () => loadCallList().catch(e => showToast(e.message)));
   $('importLeadsBtn')?.addEventListener('click', () => { $('importModal')?.classList.remove('hidden'); });
+  // ── Notifications center ──
+  const NOTIF_ICONS = { reply_pos: '🟢', reply: '✉️', reply_neg: '🔴', inbound: '📥', hot: '🔥', bounce: '⚠️' };
+  let notifItems = [];
+  function notifLastSeen() { return localStorage.getItem('notifLastSeen') || ''; }
+  function fmtNotifTs(ts) {
+    if (!ts) return '';
+    const d = new Date(ts.endsWith('Z') ? ts : ts + 'Z');
+    const diff = (Date.now() - d.getTime()) / 60000;
+    if (diff < 60) return Math.max(1, Math.round(diff)) + 'm ago';
+    if (diff < 1440) return Math.round(diff / 60) + 'h ago';
+    return Math.round(diff / 1440) + 'd ago';
+  }
+  function renderNotifs() {
+    const panel = $('notifPanel');
+    const badge = $('notifBadge');
+    if (!panel) return;
+    const seen = notifLastSeen();
+    const unread = notifItems.filter(n => (n.ts || '') > seen).length;
+    if (badge) {
+      badge.textContent = unread > 99 ? '99+' : unread;
+      badge.classList.toggle('hidden', unread === 0);
+    }
+    if (!notifItems.length) {
+      panel.innerHTML = '<div class="notif-head">Notifications</div><div class="notif-empty">All quiet — nothing new.</div>';
+      return;
+    }
+    panel.innerHTML = '<div class="notif-head">Notifications <button class="notif-markread" id="notifMarkRead">mark all read</button></div>' +
+      notifItems.map((n, i) => `<div class="notif-item${(n.ts || '') > seen ? ' unread' : ''}" data-idx="${i}"><span class="notif-ico">${NOTIF_ICONS[n.type] || '•'}</span><span class="notif-text">${esc(n.text)}</span><span class="notif-ts">${fmtNotifTs(n.ts)}</span></div>`).join('');
+    panel.querySelectorAll('.notif-item').forEach(el => el.addEventListener('click', () => {
+      const n = notifItems[Number(el.dataset.idx)];
+      panel.classList.add('hidden');
+      if (n && n.view) switchView(n.view);
+      if (n && n.dot) openDetail(n.dot);
+    }));
+    $('notifMarkRead')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      localStorage.setItem('notifLastSeen', new Date().toISOString());
+      renderNotifs();
+    });
+  }
+  async function pollNotifs() {
+    try {
+      const data = await fetchJson('/api/outreach/notifications?hours=72');
+      notifItems = data.items || [];
+      renderNotifs();
+    } catch (e) { /* silent */ }
+  }
+  $('notifBell')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const panel = $('notifPanel');
+    if (panel) panel.classList.toggle('hidden');
+  });
+  document.addEventListener('click', (e) => {
+    const panel = $('notifPanel');
+    if (panel && !panel.classList.contains('hidden') && !panel.contains(e.target) && e.target !== $('notifBell') && !e.target.closest('.notif-bell')) {
+      panel.classList.add('hidden');
+    }
+  });
+  pollNotifs();
+  setInterval(pollNotifs, 60000);
+
   document.querySelectorAll('.modal').forEach(m => {
     m.addEventListener('click', (e) => { if (e.target === m) m.classList.add('hidden'); });
   });
