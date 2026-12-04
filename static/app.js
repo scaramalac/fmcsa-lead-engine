@@ -2366,3 +2366,16 @@ ensureCrmMeta().then(() => {
 loadStats();
 loadFilterOptions();
 loadLeads();
+
+// ── Dark mode toggle ──
+(function(){
+  var btn = document.getElementById("themeToggle");
+  if (!btn) return;
+  function sync(){ btn.textContent = document.documentElement.classList.contains("dark") ? "☀️" : "🌙"; }
+  btn.addEventListener("click", function(){
+    var dark = document.documentElement.classList.toggle("dark");
+    try { localStorage.setItem("fmcsa-theme", dark ? "dark" : "light"); } catch(e){}
+    sync();
+  });
+  sync();
+})();

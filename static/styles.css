@@ -661,3 +661,28 @@ th, td { padding: 8px 10px; }
 .wa-yes { color: #16a34a; } .wa-yes:hover { background: #dcfce7; }
 .wa-mid { color: #64748b; } .wa-mid:hover { background: #f1f5f9; }
 .wa-no { color: #dc2626; } .wa-no:hover { background: #fee2e2; }
+
+
+/* ── Dark mode ──────────────────────── */
+html.dark { --bg: #0b1120; --bg-accent: radial-gradient(1200px 500px at 20% -10%, rgba(99,102,241,.14), transparent 60%), radial-gradient(900px 420px at 90% -20%, rgba(14,165,233,.09), transparent 55%); --panel: #131c2e; --ink: #e2e8f0; --muted: #8b98ad; --line: #26334a; --line-soft: #1c2740; --navy: #e8edf5; --shadow: 0 1px 2px rgba(0,0,0,.3), 0 8px 24px rgba(0,0,0,.35); --shadow-lg: 0 4px 12px rgba(0,0,0,.3), 0 20px 48px rgba(0,0,0,.45); }
+html.dark body { background-color: #0b1120; }
+html.dark .button.secondary, html.dark select, html.dark input[type="text"], html.dark input[type="email"], html.dark input[type="number"], html.dark input[type="date"], html.dark textarea { background: #1a2538; color: #e2e8f0; border-color: #2c3a55; }
+html.dark .button.secondary:hover { background: #223050; border-color: #3a4c6e; }
+html.dark table th { background: #1a2538; color: #8b98ad; }
+html.dark table td { border-color: #1c2740; }
+html.dark table tr:hover td { background: #18223a; }
+html.dark .card, html.dark .panel, html.dark .stat-card { background: #131c2e; border-color: #26334a; }
+html.dark .modal-card, html.dark .modal-inner, html.dark .modal > div { background: #131c2e; color: #e2e8f0; }
+html.dark .topbar, html.dark header.topbar { background: transparent; }
+html.dark .kan-col, html.dark .kanban-col { background: #101828; border-color: #26334a; }
+html.dark .kan-card { background: #1a2538; border-color: #2c3a55; color: #e2e8f0; }
+html.dark a { color: #818cf8; }
+html.dark .muted, html.dark .sub { color: #8b98ad; }
+html.dark .qs-pill { background: #1a2538; border-color: #2c3a55; color: #cbd5e1; }
+html.dark pre, html.dark code { background: #1a2538; color: #cbd5e1; }
+html.dark .kbd-hint { background: #1a2538; color: #8b98ad; border-color: #2c3a55; }
+html.dark .nav-ico { filter: none; }
+html.dark .app-nav { background: #0d1526; }
+html.dark ::-webkit-scrollbar-thumb { background: #2c3a55; }
+#themeToggle { background: transparent; border: 1px solid var(--line); border-radius: 10px; width: 38px; height: 38px; cursor: pointer; font-size: 16px; display: flex; align-items: center; justify-content: center; color: var(--ink); transition: all .15s ease; }
+#themeToggle:hover { transform: translateY(-1px); border-color: var(--brand); }
