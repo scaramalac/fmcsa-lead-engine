@@ -3245,6 +3245,28 @@ def sent_message_body(message_id: int):
         conn.close()
 
 
+@router.get("/api/ses/send-progress")
+def send_progress():
+    conn = connect()
+    try:
+        sent = conn.execute("SELECT count(*) FROM sent_messages WHERE status='sent' AND created_at>=?", (ct_midnight_utc(),)).fetchone()[0]
+        pending_today = conn.execute("SELECT count(*) FROM send_queue WHERE status='pending'").fetchone()[0]
+        cap = 0
+        try:
+            for r in conn.execute("SELECT * FROM sender_accounts WHERE enabled=1").fetchall():
+                cap += effective_daily_cap(dict(r))
+        except Exception:
+            pass
+        window_open = send_window_open(ses_settings(conn))
+        return {"sent_today": sent, "pending_in_queue": pending_today, "combined_cap": cap, "window_open": bool(window_open)}
+    finally:
+        conn.close()
+
+def ct_midnight_utc() -> str:
+    offset_hours = round((datetime.now() - datetime.utcnow()).total_seconds() / 3600)
+    d = date.today()
+    return (datetime(d.year, d.month, d.day) - timedelta(hours=offset_hours)).isoformat(timespec="seconds") + "Z"
+
 @router.get("/api/ses/open-heatmap")
 def open_heatmap():
     """Mailchimp STO foundation: human opens by hour-of-day (CT) and weekday, bot-filtered."""

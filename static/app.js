@@ -2144,6 +2144,34 @@ function wireCrmEvents() {
       panel.classList.add('hidden');
     }
   });
+  // ── Live send progress + auto-refresh ──
+  async function renderSendProgress() {
+    try {
+      const p = await fetchJson('/api/ses/send-progress');
+      let bar = $('sendProgressBar');
+      if (!bar) {
+        const host = $('dashStats');
+        if (!host) return;
+        bar = document.createElement('div');
+        bar.id = 'sendProgressBar';
+        bar.className = 'send-progress';
+        host.parentElement.insertBefore(bar, host);
+      }
+      const pct = p.combined_cap ? Math.min(100, Math.round((p.sent_today / p.combined_cap) * 100)) : 0;
+      const state = p.window_open ? 'sending now' : 'window closed (7am–7pm CT)';
+      bar.innerHTML = `<div class="sp-head"><strong>Today: ${p.sent_today}/${p.combined_cap} sent</strong><span class="muted">${p.pending_in_queue.toLocaleString()} in queue · ${state}</span></div><div class="sp-track"><div class="sp-fill" style="width:${pct}%"></div></div>`;
+    } catch (e) { /* silent */ }
+  }
+  renderSendProgress();
+  setInterval(renderSendProgress, 60000);
+  // auto-refresh briefing numbers every 2 min when on dashboard
+  setInterval(() => {
+    const dash = $('dashboardView');
+    if (dash && !dash.classList.contains('hidden')) {
+      loadDashboard().catch(() => {});
+    }
+  }, 120000);
+
   // ── Reply inbox keyboard triage ──
   let triageIdx = -1;
   function replyRows() { return [...document.querySelectorAll('#sesReplies .reply-row')]; }
