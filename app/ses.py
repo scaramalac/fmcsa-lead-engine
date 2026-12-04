@@ -1459,8 +1459,8 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
                 continue
             if int(step["step_order"]) == 1:
                 already = conn.execute(
-                    "SELECT id FROM sent_messages WHERE lower(recipient)=lower(?) AND step_order IN (0,1) AND status='sent' LIMIT 1",
-                    (email,),
+                    "SELECT id FROM sent_messages WHERE lower(recipient)=lower(?) AND step_order IN (0,1) AND status='sent' AND coalesce(sequence_id,2)=? LIMIT 1",
+                    (email, int(lead["sequence_id"])),
                 ).fetchone()
                 if already:
                     continue
