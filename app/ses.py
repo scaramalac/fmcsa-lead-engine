@@ -480,6 +480,10 @@ def send_now(payload: dict[str, Any], request: Request):
                 _fl = conn.execute("SELECT ai_first_line FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
                 if _fl and _fl["ai_first_line"]:
                     extra["ai_first_line"] = _fl["ai_first_line"] + chr(10) + chr(10)
+                else:
+                    _comp = (lead.get("legal_name") or "your company") if isinstance(lead, dict) else (lead["legal_name"] or "your company")
+                    _st = (lead.get("phy_state") or "") if isinstance(lead, dict) else (lead["phy_state"] or "")
+                    extra["ai_first_line"] = "{I came across|I noticed|Saw} " + _comp + (" in the FMCSA registry" + (" in " + _st if _st else "") + ".|just went active" + (" in " + _st if _st else "") + " — still early days.") + chr(10) + chr(10)
             except Exception:
                 pass
             subject = render_text(template["subject"], lead, extra)
@@ -629,6 +633,10 @@ def run_due_sending(payload: dict[str, Any], request: Request):
                 _fl = conn.execute("SELECT ai_first_line FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
                 if _fl and _fl["ai_first_line"]:
                     extra["ai_first_line"] = _fl["ai_first_line"] + chr(10) + chr(10)
+                else:
+                    _comp = (lead.get("legal_name") or "your company") if isinstance(lead, dict) else (lead["legal_name"] or "your company")
+                    _st = (lead.get("phy_state") or "") if isinstance(lead, dict) else (lead["phy_state"] or "")
+                    extra["ai_first_line"] = "{I came across|I noticed|Saw} " + _comp + (" in the FMCSA registry" + (" in " + _st if _st else "") + ".|just went active" + (" in " + _st if _st else "") + " — still early days.") + chr(10) + chr(10)
             except Exception:
                 pass
             subject = render_text(template["subject"], lead, extra)
@@ -1525,6 +1533,10 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
                 _fl = conn.execute("SELECT ai_first_line FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
                 if _fl and _fl["ai_first_line"]:
                     extra["ai_first_line"] = _fl["ai_first_line"] + chr(10) + chr(10)
+                else:
+                    _comp = (lead.get("legal_name") or "your company") if isinstance(lead, dict) else (lead["legal_name"] or "your company")
+                    _st = (lead.get("phy_state") or "") if isinstance(lead, dict) else (lead["phy_state"] or "")
+                    extra["ai_first_line"] = "{I came across|I noticed|Saw} " + _comp + (" in the FMCSA registry" + (" in " + _st if _st else "") + ".|just went active" + (" in " + _st if _st else "") + " — still early days.") + chr(10) + chr(10)
             except Exception:
                 pass
             if prev_subj:
