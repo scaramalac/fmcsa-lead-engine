@@ -292,8 +292,14 @@ def api_lead_detail(dot_number: str):
         conn.close()
 
 
+_stats_cache: dict = {"ts": 0.0, "data": None}
+
+
 @app.get("/api/stats")
 def api_stats():
+    import time as _t
+    if _stats_cache["data"] is not None and _t.time() - _stats_cache["ts"] < 300:
+        return _stats_cache["data"]
     conn = db()
     try:
         def one(sql, params=()):
@@ -314,6 +320,8 @@ def api_stats():
         run = conn.execute("SELECT * FROM ingestion_runs ORDER BY id DESC LIMIT 1").fetchone()
         stats["last_ingest"] = dict(run) if run else None
         stats["refresh"] = refresh_state
+        _stats_cache["ts"] = _t.time()
+        _stats_cache["data"] = stats
         return stats
     finally:
         conn.close()
