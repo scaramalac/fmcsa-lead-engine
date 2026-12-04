@@ -122,7 +122,7 @@ async function loadStats() {
   try {
     const s = await fetchJson('/api/stats');
     const cards = [
-      ['Carriers indexed', fmtNum(s.total_leads), `${fmtNum(s.fleet_1_5)} with 1–5 power units`],
+      ['Carriers indexed', fmtNum(s.fleet_1_5), `single-truck carriers · ${fmtNum(s.total_leads)} total in registry`],
       ['Newest 3 months', fmtNum(s.new_3m), 'Cumulative qualifying-date cohort'],
       ['Last 6 months', fmtNum(s.new_6m), 'Cumulative qualifying-date cohort'],
       ['Last 9 months', fmtNum(s.new_9m), 'Cumulative qualifying-date cohort'],

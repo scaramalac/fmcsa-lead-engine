@@ -314,7 +314,7 @@ def api_stats():
             return conn.execute(sql, params).fetchone()[0]
         stats = {
             "total_leads": one("SELECT count(*) FROM leads"),
-            "fleet_1_5": one("SELECT count(*) FROM leads WHERE power_units BETWEEN 1 AND 5"),
+            "fleet_1_5": one("SELECT count(*) FROM leads WHERE power_units = 1"),
             "active_authority": one("SELECT count(*) FROM leads WHERE authority_status='Active'"),
             "email_phone": one("SELECT count(*) FROM leads WHERE has_email=1 AND has_phone=1"),
             "email_cell": one("SELECT count(*) FROM leads WHERE has_email=1 AND has_cell=1"),
@@ -322,7 +322,7 @@ def api_stats():
         }
         for months in (3, 6, 9):
             cutoff = cutoff_for_months(months)
-            stats[f"new_{months}m"] = one("SELECT count(*) FROM leads WHERE qualifying_date >= ? AND power_units BETWEEN 1 AND 5", (cutoff,))
+            stats[f"new_{months}m"] = one("SELECT count(*) FROM leads WHERE qualifying_date >= ? AND power_units = 1", (cutoff,))
         stats["fit"] = {r["fit_category"] or "unknown": r["n"] for r in conn.execute("SELECT fit_category,count(*) n FROM leads GROUP BY fit_category")}
         stats["top_states"] = [dict(r) for r in conn.execute("SELECT phy_state state,count(*) n FROM leads GROUP BY phy_state ORDER BY n DESC LIMIT 10")]
         run = conn.execute("SELECT * FROM ingestion_runs ORDER BY id DESC LIMIT 1").fetchone()
