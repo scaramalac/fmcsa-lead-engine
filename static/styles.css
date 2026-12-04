@@ -500,3 +500,87 @@ input, select { background: #fff; }
 .hm-day { width: 34px; font-size: 10.5px; color: var(--muted); font-weight: 700; flex: 0 0 34px; }
 .hm-cell { flex: 1; height: 22px; background: var(--brand); border-radius: 4px; font-size: 9.5px; color: #fff; display: flex; align-items: center; justify-content: center; min-width: 0; }
 .hm-head .hm-hr { flex: 1; font-size: 9px; color: var(--muted); text-align: center; }
+
+/* ══ MODERN CRM REDESIGN — sidebar layout ══ */
+:root {
+  --bg: #f4f5f7;
+  --sidebar-bg: #111827;
+  --sidebar-ink: #9ca3af;
+  --sidebar-active: #ffffff;
+  --panel: #ffffff;
+  --radius: 10px;
+}
+.app-shell { max-width: none; padding: 0; display: flex; flex-direction: column; min-height: 100vh; }
+
+/* header becomes slim topbar across full width */
+.topbar { padding: 14px 28px 12px; margin-bottom: 0; background: #fff; border-bottom: 1px solid var(--line); align-items: center; }
+.topbar h1 { font-size: 19px; letter-spacing: -.02em; }
+.topbar .subtitle { display: none; }
+.eyebrow { font-size: 9.5px; margin-bottom: 1px; }
+.top-actions { padding-top: 0; }
+.top-actions .button, .top-actions select { padding: 7px 12px; font-size: 12.5px; }
+
+/* main layout: sidebar + content */
+.main-layout { display: flex; flex: 1; min-height: 0; align-items: stretch; }
+
+/* dark sidebar */
+.app-nav { display: flex; flex-direction: column; gap: 2px; width: 218px; flex: 0 0 218px; background: var(--sidebar-bg); padding: 16px 10px; overflow-y: auto; position: sticky; top: 0; height: calc(100vh - 53px); }
+.nav-tab { display: flex; align-items: center; gap: 9px; width: 100%; text-align: left; padding: 9px 12px; border-radius: 8px; color: var(--sidebar-ink); font-weight: 600; font-size: 13px; white-space: nowrap; }
+.nav-tab:hover:not(.active) { background: rgba(255,255,255,.07); color: #e5e7eb; }
+.nav-tab.active { background: rgba(255,255,255,.12); color: var(--sidebar-active); box-shadow: none; }
+.nav-tab .nav-count { margin-left: auto; background: rgba(255,255,255,.14); color: #e5e7eb; border-radius: 10px; padding: 1px 7px; font-size: 10.5px; font-weight: 700; }
+
+/* nav icons via pseudo-elements */
+.nav-tab::before { content: ""; width: 15px; height: 15px; border-radius: 4px; background: currentColor; opacity: .5; flex: 0 0 15px; }
+.nav-tab.active::before { opacity: 1; }
+
+/* content area */
+.view-section, .stats-grid { margin: 0; }
+.main-layout > section, .main-layout > .view-section { flex: 1; }
+.stats-grid { padding: 18px 24px 0; max-width: 100%; }
+.view-section { padding: 18px 24px 28px; }
+.crm-panel { border-radius: var(--radius); }
+
+/* stats refinement */
+.stats-grid { grid-template-columns: repeat(6, 1fr); gap: 12px; }
+.stat-card { border-radius: var(--radius); }
+.stat-card::before { display: none; }
+.stat-value { font-size: 24px; }
+
+/* panel polish */
+.crm-panel, .filters-panel, .results-panel { border: 1px solid #e5e7eb; box-shadow: 0 1px 2px rgba(16,24,40,.04); }
+.section-header h2 { font-size: 16px; letter-spacing: -.01em; }
+.section-header p { font-size: 12.5px; }
+
+/* tables: denser, modern */
+table { font-size: 13px; }
+th { font-size: 10.5px; letter-spacing: .06em; color: #6b7280; font-weight: 700; }
+th, td { padding: 8px 10px; }
+
+/* mobile: sidebar becomes top horizontal scroll again */
+@media (max-width: 900px) {
+  .main-layout { flex-direction: column; }
+  .app-nav { flex-direction: row; width: 100%; flex: none; height: auto; position: static; overflow-x: auto; padding: 8px 10px; gap: 4px; }
+  .nav-tab { width: auto; }
+  .nav-tab::before { display: none; }
+  .view-section { padding: 12px 12px 20px; }
+  .stats-grid { padding: 12px 12px 0; }
+}
+
+/* content column fixes */
+.content-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.content-col .stats-grid { width: 100%; }
+.content-col .view-section { width: 100%; }
+
+/* redesign refinement pass */
+#warmupCard { grid-column: span 2; min-height: 0; padding: 14px 17px; }
+#warmupCard .stat-value { font-size: 22px; }
+#warmupCard .stat-sub { font-size: 11px; line-height: 1.4; text-transform: none; letter-spacing: 0; font-weight: 500; }
+
+/* distinct nav icons */
+.nav-tab::before { display: none; }
+.nav-tab .nav-ico { width: 16px; flex: 0 0 16px; text-align: center; font-size: 13px; opacity: .85; }
+
+/* sidebar section label */
+.app-nav::before { content: "WORKSPACE"; display: block; color: #4b5563; font-size: 9px; font-weight: 800; letter-spacing: .14em; padding: 2px 12px 8px; }
+@media (max-width: 900px) { .app-nav::before { display: none; } }
