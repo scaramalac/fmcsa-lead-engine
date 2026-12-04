@@ -1288,6 +1288,13 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
     processed: list[dict[str, Any]] = []
     try:
         conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        stale = conn.execute(
+            "UPDATE send_queue SET status='pending',error='recovered after worker restart',updated_at=? WHERE status='processing' AND updated_at < datetime('now','-30 minutes')",
+            (now_iso(),),
+        ).rowcount
+        if stale:
+            conn.commit()
+            print(f"QUEUE RECOVERY: requeued {stale} orphaned processing rows", flush=True)
         settings = ses_settings(conn)
         daily_limit = max(1, min(int(settings.get("daily_limit") or 20), 2000))
         if (settings.get("sending_paused") or "0") == "1":
