@@ -3171,8 +3171,6 @@ def sent_message_body(message_id: int):
         conn.close()
 
 
-@router.get("/api/ses/period-stats")
-
 @router.get("/api/ses/open-heatmap")
 def open_heatmap():
     """Mailchimp STO foundation: human opens by hour-of-day (CT) and weekday, bot-filtered."""
@@ -3210,6 +3208,7 @@ def open_heatmap():
         conn.close()
 
 
+@router.get("/api/ses/period-stats")
 def period_stats(period: str = "today"):
     conn = connect()
     try:
