@@ -1048,10 +1048,21 @@ def imap_poll_once() -> dict[str, Any]:
                                         pass
                                 try:
                                     company = ""
-                                    crow = conn.execute("SELECT legal_name FROM fmcsa.leads WHERE dot_number=?", (reply_dot,)).fetchone() if True else None
+                                    phone_line = ""
+                                    crow = conn.execute("SELECT legal_name, phone, cell_phone, power_units, phy_state FROM fmcsa.leads WHERE dot_number=?", (reply_dot,)).fetchone() if True else None
                                     if crow:
                                         company = crow["legal_name"] or ""
-                                    nbody = f"New reply in your outreach inbox.\n\nFrom: {sender}\nCompany: {company} (DOT {reply_dot})\nSubject: {(msg.get('Subject') or '')[:120]}\n\n{snippet[:600]}\n\nClassify it in the portal: https://portal.truck-provider.com"
+                                        ph = (crow["cell_phone"] or crow["phone"] or "").strip()
+                                        if ph:
+                                            phone_line = f"\nPhone: {ph}"
+                                        if crow["power_units"] or crow["phy_state"]:
+                                            phone_line += f"\nFleet: {crow['power_units'] or '?'} trucks · {crow['phy_state'] or ''}"
+                                    auto_note = ""
+                                    if auto_positive:
+                                        auto_note = "\n\n[AUTO-DETECTED POSITIVE — breakdown email queued automatically]"
+                                    elif auto_negative:
+                                        auto_note = "\n\n[auto-detected negative — all sends stopped]"
+                                    nbody = f"New reply in your outreach inbox.\n\nFrom: {sender}\nCompany: {company} (DOT {reply_dot}){phone_line}\nSubject: {(msg.get('Subject') or '')[:120]}\n\n{snippet[:600]}{auto_note}\n\nClassify it in the portal: https://portal.truck-provider.com"
                                     if not ooo:
                                         send_notification(conn, settings, f"Reply from {company or sender}", nbody)
                                 except Exception:
