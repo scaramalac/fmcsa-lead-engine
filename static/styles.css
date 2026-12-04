@@ -598,3 +598,11 @@ th, td { padding: 8px 10px; }
   body.nav-open::after { content: ""; position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 800; }
 }
 @media (max-width: 900px) { .app-nav { border-radius: 0; } }
+
+/* pipeline: vertical stacking on mobile */
+@media (max-width: 900px) {
+  .kanban { flex-direction: column; overflow-x: visible; min-height: 0; padding: 12px; gap: 14px; }
+  .kan-col { flex: none; width: 100%; }
+}
+/* pipeline desktop: slightly narrower columns so more fit without scroll */
+.kan-col { flex: 0 0 224px; }
