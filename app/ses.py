@@ -1663,7 +1663,7 @@ def maybe_check_blacklists() -> None:
     try:
         settings = ses_settings(conn)
         today = date.today().isoformat()
-        if (settings.get("last_blacklist_check") or "") == today:
+        if (get_setting(conn, "last_blacklist_check") or "") == today:
             return
         result = check_blacklists()
         conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('last_blacklist_check',?,datetime('now'))", (today,))
@@ -1889,7 +1889,7 @@ def maybe_auto_queue() -> None:
     try:
         settings = ses_settings(conn)
         today = date.today().isoformat()
-        if (settings.get("last_auto_queue_date") or "") == today:
+        if (get_setting(conn, "last_auto_queue_date") or "") == today:
             return
         conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('last_auto_queue_date',?,datetime('now'))", (today,))
         conn.commit()
@@ -1914,11 +1914,14 @@ def maybe_send_digest() -> None:
     try:
         settings = ses_settings(conn)
         today = date.today().isoformat()
-        if (settings.get("last_digest_date") or "") == today:
+        if (get_setting(conn, "last_digest_date") or "") == today:
             return
         if send_morning_digest(conn, settings):
-            conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('last_digest_date',?,datetime('now'))", (today,))
-            conn.commit()
+            try:
+                conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('last_digest_date',?)", (today,))
+                conn.commit()
+            except Exception as exc:
+                print(f"DIGEST GUARD WRITE FAILED: {exc}", flush=True)
     except Exception:
         pass
     finally:
