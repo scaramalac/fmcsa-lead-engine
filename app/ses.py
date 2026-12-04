@@ -2713,9 +2713,11 @@ def track_open(token: str, request: Request):
 def track_click(token: str, u: str = ""):
     from fastapi.responses import RedirectResponse
     conn = connect()
+    valid_token = False
     try:
         row = conn.execute("SELECT * FROM sent_messages WHERE tracking_token=?", (token,)).fetchone()
         if row:
+            valid_token = True
             ts = now_iso()
             first_click = not row["clicked_at"]
             conn.execute(
@@ -2727,12 +2729,14 @@ def track_click(token: str, u: str = ""):
             conn.commit()
     finally:
         conn.close()
+    if not valid_token:
+        return RedirectResponse("https://truck-provider.com", status_code=302)
     target = ""
     try:
         target = base64.urlsafe_b64decode((u + "==").encode()).decode()
     except Exception:
         target = ""
-    if not target.startswith("http"):
+    if not target.startswith("http://") and not target.startswith("https://"):
         target = "https://truck-provider.com"
     return RedirectResponse(target, status_code=302)
 
