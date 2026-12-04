@@ -645,3 +645,14 @@ th, td { padding: 8px 10px; }
 .send-progress .sp-head { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; margin-bottom: 6px; gap: 10px; flex-wrap: wrap; }
 .send-progress .sp-track { height: 7px; background: #e5e7eb; border-radius: 4px; overflow: hidden; }
 .send-progress .sp-fill { height: 100%; background: linear-gradient(90deg, #6366f1, #8b5cf6); border-radius: 4px; transition: width .6s ease; }
+
+/* tap-to-move for pipeline cards (mobile-friendly) */
+.kan-card { position: relative; }
+.kan-move { position: absolute; top: 6px; right: 6px; background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 6px; font-size: 12px; padding: 2px 7px; cursor: pointer; color: #64748b; opacity: 0; transition: opacity .12s; }
+.kan-card:hover .kan-move, .kan-card .kan-move:focus { opacity: 1; }
+@media (max-width: 900px) { .kan-move { opacity: 1; } }
+.kan-move-menu { position: absolute; top: 30px; right: 6px; z-index: 200; background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; box-shadow: 0 10px 28px rgba(16,24,40,.18); min-width: 170px; padding: 6px; }
+.kan-move-title { font-size: 10.5px; font-weight: 800; color: #94a3b8; letter-spacing: .08em; padding: 4px 8px 6px; }
+.kan-move-opt { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: none; border: none; padding: 7px 8px; font-size: 12.5px; border-radius: 7px; cursor: pointer; color: #1e293b; }
+.kan-move-opt:hover { background: #f1f5f9; }
+.kan-move-dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 8px; }

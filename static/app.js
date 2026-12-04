@@ -2018,9 +2018,33 @@ async function loadPipeline() {
           <div class="kan-card" draggable="true" data-dot="${esc(r.dot_number)}">
             <div class="kan-name">${esc(r.legal_name || r.dot_number)}</div>
             <div class="kan-sub">${esc(r.phy_state || '')}${r.engagement_score ? ' · ●' + r.engagement_score : ''}${r.phone ? ' · ' + esc(r.phone) : ''}</div>
+            <button class="kan-move" type="button" data-dot="${esc(r.dot_number)}" data-stage="${stage}" title="Move to another stage">⇄</button>
           </div>`).join('') || '<div class="kan-empty">empty</div>'}</div>
       </div>`;
     }).join('');
+    board.querySelectorAll('.kan-move').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        document.querySelectorAll('.kan-move-menu').forEach(m => m.remove());
+        const menu = document.createElement('div');
+        menu.className = 'kan-move-menu';
+        menu.innerHTML = '<div class="kan-move-title">Move to…</div>' + KANBAN_STAGES.filter(([s]) => s !== btn.dataset.stage).map(([s, label, color]) =>
+          `<button class="kan-move-opt" data-stage="${s}" type="button"><span class="kan-move-dot" style="background:${color}"></span>${label}</button>`).join('');
+        btn.closest('.kan-card').appendChild(menu);
+        menu.querySelectorAll('.kan-move-opt').forEach(opt => opt.addEventListener('click', async (ev) => {
+          ev.stopPropagation();
+          const stage = opt.dataset.stage;
+          menu.remove();
+          try {
+            await postJson('/api/outreach/leads/' + btn.dataset.dot, {status: stage});
+            showToast('Moved to ' + stage.replace('_', ' '));
+            loadPipeline().catch(() => {});
+          } catch (err) { showToast(err.message); }
+        }));
+        const closeMenu = (ev) => { if (!menu.contains(ev.target)) { menu.remove(); document.removeEventListener('click', closeMenu); } };
+        setTimeout(() => document.addEventListener('click', closeMenu), 10);
+      });
+    });
     board.querySelectorAll('.kan-card').forEach(card => {
       card.addEventListener('click', () => openDetail(card.dataset.dot));
       card.addEventListener('dragstart', e => {
