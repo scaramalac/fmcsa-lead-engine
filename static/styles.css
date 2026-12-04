@@ -774,3 +774,7 @@ html.dark .warm-leads-box .wa-btn { background: #1a2538; }
 html.dark #todayStrip, html.dark .today-line, html.dark div.today-strip { background: #131c2e; color: #cbd5e1; border-color: #26334a; }
 html.dark .att-card, html.dark .attention-row, html.dark .needs-row { background: #162032; border-color: #2c3a55; color: #e2e8f0; }
 html.dark .engagement-badge, html.dark .eng-pill { background: #162032; color: #a5b4fc; border-color: #2c3a55; }
+
+html.dark .cl-opener, html.dark .opener-box, html.dark .opener-strip { background: #162032; border-color: #2c3a55; color: #cbd5e1; }
+html.dark .cl-notes, html.dark .notes-input { background: #101828; color: #e2e8f0; border-color: #2c3a55; }
+html.dark .score-badge, html.dark .score-pill { background: #1a2538; color: #a5b4fc; border-color: #2c3a55; }
