@@ -3281,14 +3281,26 @@ def period_stats(period: str = "today"):
         offset_hours = round((datetime.now() - datetime.utcnow()).total_seconds() / 3600)
         def ct_midnight(d: date) -> str:
             return (datetime(d.year, d.month, d.day) - timedelta(hours=offset_hours)).isoformat(timespec="seconds") + "Z"
-        if period == "week":
+        if period == "yesterday":
+            y0 = ct_midnight(date.today() - timedelta(days=1))
+            y1 = ct_midnight(date.today())
+            since = y0
+            until = y1
+        elif period == "last7":
+            since = ct_midnight(date.today() - timedelta(days=7))
+            until = None
+        elif period == "week":
             since = ct_midnight(date.today() - timedelta(days=date.today().weekday()))
+            until = None
         elif period == "month":
             since = ct_midnight(date.today().replace(day=1))
+            until = None
         elif period == "all":
             since = "2000-01-01"
+            until = None
         else:
             since = ct_midnight(date.today())
+            until = None
         row = conn.execute(
             """
             SELECT count(*) sent,
@@ -3296,15 +3308,15 @@ def period_stats(period: str = "today"):
                    sum(case when replied_at is not null then 1 else 0 end) replied,
                    sum(case when bounced_at is not null then 1 else 0 end) bounced,
                    sum(case when clicked_at is not null then 1 else 0 end) clicked
-            FROM sent_messages WHERE status='sent' AND created_at>=?
+            FROM sent_messages WHERE status='sent' AND created_at>=? AND created_at<?
             """,
-            (since,),
+            (since, until or "2999-01-01"),
         ).fetchone()
-        replies_period = conn.execute("SELECT count(*) c FROM replies WHERE created_at>=?", (since,)).fetchone()["c"]
-        positive = conn.execute("SELECT count(*) c FROM replies WHERE created_at>=? AND classification IN ('positive','positive-auto')", (since,)).fetchone()["c"]
+        replies_period = conn.execute("SELECT count(*) c FROM replies WHERE created_at>=? AND created_at<?", (since, until or "2999-01-01")).fetchone()["c"]
+        positive = conn.execute("SELECT count(*) c FROM replies WHERE created_at>=? AND created_at<? AND classification IN ('positive','positive-auto')", (since, until or "2999-01-01")).fetchone()["c"]
         inbound = 0
         try:
-            inbound = conn.execute("SELECT count(*) c FROM inbound_leads WHERE created_at>=?", (since,)).fetchone()["c"]
+            inbound = conn.execute("SELECT count(*) c FROM inbound_leads WHERE created_at>=? AND created_at<?", (since, until or "2999-01-01")).fetchone()["c"]
         except Exception:
             pass
         unclassified = conn.execute("SELECT count(*) c FROM replies WHERE coalesce(classification,'')=''").fetchone()["c"]
