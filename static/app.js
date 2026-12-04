@@ -1771,11 +1771,13 @@ async function loadWarmupStrip() {
     const accs = (data.accounts || []).filter(a => a.enabled && a.provider === 'ses');
     if (!accs.length) return;
     const totalCap = accs.reduce((s, a) => s + (a.effective_cap || 0), 0);
-    const dates = accs.map(a => a.created_at).filter(Boolean).sort();
-    const earliest = dates[0] ? new Date(dates[0]) : new Date();
+    const dates = accs.map(a => a.ramp_start || a.created_at).filter(Boolean).sort();
+    const earliest = dates[0] ? new Date(dates[0].replace(' ', 'T')) : new Date();
+    const perIdentityNeed = Math.min(200, Math.max(8, 2000 / accs.length));
+    const daysNeeded = Math.min(48, Math.max(0, Math.ceil((perIdentityNeed - 8) / 4)));
     const days = Math.max(0, (Date.now() - earliest.getTime()) / 86400000);
-    const fullAt = new Date(earliest.getTime() + 48 * 86400000);
-    const done = days >= 48;
+    const fullAt = new Date(earliest.getTime() + daysNeeded * 86400000);
+    const done = days >= daysNeeded;
     const card = document.createElement('div');
     card.className = 'stat-card';
     card.id = 'warmupCard';
