@@ -3468,6 +3468,8 @@ def open_heatmap():
 def period_stats(period: str = "today"):
     conn = connect()
     try:
+        if FMCSA_DB_PATH.exists():
+            conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
         offset_hours = round((datetime.now() - datetime.utcnow()).total_seconds() / 3600)
         def ct_midnight(d: date) -> str:
             return (datetime(d.year, d.month, d.day) - timedelta(hours=offset_hours)).isoformat(timespec="seconds") + "Z"
