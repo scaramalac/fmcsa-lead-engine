@@ -1848,7 +1848,7 @@ def nurture_sweep() -> int:
 
 def maybe_auto_queue() -> None:
     now = datetime.utcnow()
-    if now.hour != 12 or now.minute < 30:
+    if (now.hour, now.minute) < (12, 30):
         return
     conn = connect()
     try:
