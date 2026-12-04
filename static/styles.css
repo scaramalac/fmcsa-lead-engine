@@ -408,3 +408,8 @@ td.row-select { width: 36px; }
   .form-row, .form-actions { flex-wrap: wrap; }
   body { overflow-x: hidden; }
 }
+.broadcast-panel { background: #f8faff; border: 1px solid #e0e7ff; border-radius: 12px; padding: 12px 16px; margin-bottom: 16px; }
+.bc-head { font-size: 0.85rem; color: #4338ca; margin-bottom: 8px; }
+.bc-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.bc-row select, .bc-row input { padding: 6px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 0.85rem; }
+.bc-history { margin-top: 8px; font-size: 0.78rem; color: #64748b; }

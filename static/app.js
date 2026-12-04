@@ -1544,6 +1544,19 @@ async function loadInboundLeads() {
 
 let callListRows = [];
 let callListActiveDot = null;
+
+async function loadBroadcastPanel() {
+  const tplSel = $('bcTemplate');
+  if (!tplSel) return;
+  try {
+    await ensureCrmMeta();
+    tplSel.innerHTML = (crmMeta.templates || []).filter(t => t.active && t.channel === 'email').map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
+    const hist = await fetchJson('/api/outreach/broadcasts').catch(() => ({rows: []}));
+    const box = $('bcHistory');
+    if (box) box.innerHTML = (hist.rows || []).slice(0, 5).map(b => `${esc((b.created_at || '').slice(0, 16).replace('T', ' '))} — ${esc(b.template_name || 'template')} → ${esc(b.audience)} (${b.recipients} recipients)`).join('<br>');
+  } catch (e) { /* non-fatal */ }
+}
+
 async function loadCallList() {
   const queue = $('callListQueue');
   if (!queue) return;
@@ -1642,6 +1655,7 @@ function switchView(viewId) {
     loadDueTasksStrip().catch(() => {});
     loadWarmLeads().catch(() => {});
     loadTodayPreview().catch(() => {});
+    loadBroadcastPanel().catch(() => {});
   } else if (viewId === 'templatesView') {
     ensureCrmMeta().then(() => {
       renderTemplateList(els.templateId.value || null);
@@ -1959,6 +1973,22 @@ async function populateTagFilter() {
 function wireCrmEvents() {
   document.querySelectorAll('.nav-tab').forEach(btn => btn.addEventListener('click', () => switchView(btn.dataset.view)));
   $('reloadCallListBtn')?.addEventListener('click', () => loadCallList().catch(e => showToast(e.message)));
+  $('bcAudience')?.addEventListener('change', (e) => { const t = $('bcTag'); if (t) t.style.display = e.target.value === 'tag' ? '' : 'none'; });
+  $('bcSendBtn')?.addEventListener('click', async () => {
+    const audience = $('bcAudience')?.value;
+    const template_id = Number($('bcTemplate')?.value || 0);
+    const tag = ($('bcTag')?.value || '').trim();
+    if (!template_id) return showToast('Pick a template');
+    if (audience === 'tag' && !tag) return showToast('Enter the tag');
+    if (!confirm(`Send this template to the "${audience}" segment? This queues real emails.`)) return;
+    $('bcSendBtn').disabled = true;
+    try {
+      const r = await postJson('/api/outreach/broadcast', {template_id, audience, tag});
+      showToast(`Broadcast queued: ${r.queued} recipients (${r.skipped} skipped)`);
+      loadBroadcastPanel().catch(() => {});
+    } catch (e) { showToast(e.message); }
+    finally { $('bcSendBtn').disabled = false; }
+  });
 
   $('queueSort')?.addEventListener('change', () => loadOutreachQueue().catch(e => showToast(e.message)));
   $('reloadActivityBtn')?.addEventListener('click', () => loadActivity().catch(e => showToast(e.message)));

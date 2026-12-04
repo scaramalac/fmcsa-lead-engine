@@ -1223,3 +1223,108 @@ def preview_raw(payload: dict):
     finally:
         conn.close()
 
+
+
+def _is_blocked(conn, email: str) -> bool:
+    from app.ses import is_blocked
+    return is_blocked(conn, email)
+
+
+@router.post("/api/outreach/broadcast")
+def create_broadcast(payload: dict):
+    """One-time send to an audience segment. Enqueues into the normal send queue (step_order 98)
+    so warmup caps, rotation, blocklist, and validation all apply."""
+    template_id = int(payload.get("template_id") or 0)
+    audience = (payload.get("audience") or "").strip()
+    if not template_id or audience not in ("warm_openers", "positive", "queued", "follow_up", "tag"):
+        raise HTTPException(status_code=422, detail="template_id and valid audience required")
+    conn = connect()
+    try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS broadcasts(id INTEGER PRIMARY KEY AUTOINCREMENT, template_id INTEGER, audience TEXT, tag TEXT, recipients INTEGER, created_at TEXT)"
+        )
+        template = conn.execute("SELECT * FROM templates WHERE id=? AND active=1", (int(template_id),)).fetchone()
+        if not template:
+            raise HTTPException(status_code=404, detail="template not found or inactive")
+        tag_filter = (payload.get("tag") or "").strip()
+        dots: list[str] = []
+        if audience == "warm_openers":
+            rows_found = conn.execute(
+                """
+                SELECT DISTINCT sm.dot_number FROM sent_messages sm
+                JOIN outreach_leads ol ON ol.dot_number=sm.dot_number
+                WHERE sm.opened_at IS NOT NULL AND coalesce(sm.bot_open,0)=0
+                  AND ol.status IN ('queued','follow_up','contacted')
+                  AND NOT EXISTS (SELECT 1 FROM replies r WHERE r.dot_number=sm.dot_number)
+                """
+            ).fetchall()
+            dots = [r[0] for r in rows_found]
+        elif audience in ("positive", "queued", "follow_up"):
+            rows_found = conn.execute("SELECT dot_number FROM outreach_leads WHERE status=?", (audience,)).fetchall()
+            dots = [r[0] for r in rows_found]
+        elif audience == "tag" and tag_filter:
+            rows_found = conn.execute(
+                "SELECT dot_number FROM outreach_leads WHERE coalesce(tags,'') LIKE ? AND status NOT IN ('do_not_contact','not_interested','bounced','unsubscribed')",
+                (f"%{tag_filter}%",),
+            ).fetchall()
+            dots = [r[0] for r in rows_found]
+        ts = now_iso()
+        queued = 0
+        skipped = 0
+        for dot in dots[:1000]:
+            lead = conn.execute("SELECT email_address, legal_name, company_officer, phy_state FROM fmcsa.leads WHERE dot_number=?", (dot,)).fetchone()
+            if not lead:
+                skipped += 1
+                continue
+            em = (lead["email_address"] or "").strip()
+            if not em or "@" not in em or _is_blocked(conn, em):
+                skipped += 1
+                continue
+            prior = conn.execute(
+                "SELECT id FROM send_queue WHERE dot_number=? AND step_order=98 AND template_id=? AND status IN ('pending','processing','sent')",
+                (dot, template_id),
+            ).fetchone()
+            if prior:
+                skipped += 1
+                continue
+            ld = {"legal_name": lead["legal_name"], "company_officer": lead["company_officer"], "phy_state": lead["phy_state"]}
+            extra = {"sender_name": "Stan", "sender_postal_address": "Truck Provider, 601 N East, Gardner, IL 60424"}
+            try:
+                from app.ses import spintax
+                subject = spintax(render_text(template["subject"] or "", ld, extra))
+                body = spintax(render_text(template["body"] or "", ld, extra))
+            except Exception:
+                subject = render_text(template["subject"] or "", ld, extra)
+                body = render_text(template["body"] or "", ld, extra)
+            if "{{unsubscribe_url}}" not in body:
+                body = body.rstrip() + "\n\nUnsubscribe: {{unsubscribe_url}}"
+            conn.execute(
+                "INSERT INTO send_queue(dot_number,template_id,sequence_id,step_order,recipient,subject,body,scheduled_at,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (dot, template_id, None, 98, em, subject, body, ts, "pending", ts, ts),
+            )
+            queued += 1
+        conn.execute(
+            "INSERT INTO broadcasts(template_id,audience,tag,recipients,created_at) VALUES(?,?,?,?,?)",
+            (template_id, audience, tag_filter, queued, ts),
+        )
+        conn.execute(
+            "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
+            ("", "broadcast_created", "email", f"Broadcast to {audience}: {queued} queued, {skipped} skipped (template {template_id})", ts),
+        )
+        conn.commit()
+        return {"ok": True, "queued": queued, "skipped": skipped, "audience": audience}
+    finally:
+        conn.close()
+
+
+@router.get("/api/outreach/broadcasts")
+def list_broadcasts():
+    conn = connect()
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS broadcasts(id INTEGER PRIMARY KEY AUTOINCREMENT, template_id INTEGER, audience TEXT, tag TEXT, recipients INTEGER, created_at TEXT)"
+        )
+        return {"rows": rows(conn, "SELECT b.*, t.name template_name FROM broadcasts b LEFT JOIN templates t ON t.id=b.template_id ORDER BY b.id DESC LIMIT 50")}
+    finally:
+        conn.close()

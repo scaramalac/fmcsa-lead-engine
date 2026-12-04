@@ -248,6 +248,22 @@
     </main>
 
     <section class="view-section hidden crm-panel" id="outreachView">
+      <div class="broadcast-panel" id="broadcastPanel">
+        <div class="bc-head"><strong>Broadcast</strong> — one-time email to a segment (goes through normal warmup/rotation, max 1,000 per send)</div>
+        <div class="bc-row">
+          <select id="bcAudience">
+            <option value="warm_openers">Warm openers (opened, not replied)</option>
+            <option value="positive">Positive pipeline</option>
+            <option value="follow_up">Mid-funnel (follow-up)</option>
+            <option value="queued">All queued leads</option>
+            <option value="tag">By tag…</option>
+          </select>
+          <input id="bcTag" placeholder="tag" style="display:none" />
+          <select id="bcTemplate"></select>
+          <button id="bcSendBtn" class="button primary" type="button">Send broadcast</button>
+        </div>
+        <div id="bcHistory" class="bc-history"></div>
+      </div>
       <div class="section-header">
         <div>
           <h2>Outreach queue</h2>
