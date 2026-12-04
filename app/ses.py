@@ -1723,18 +1723,22 @@ def reengagement_sweep(conn=None) -> int:
     if conn is None:
         conn = db()
     try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+    except Exception:
+        pass
+    try:
         if get_setting(conn, "auto_reengage_enabled", "0") != "1":
             return 0
         cap = int(get_setting(conn, "auto_reengage_cap", "30") or 30)
         rows = conn.execute(
-            """SELECT dot_number, email, sequence_id FROM outreach_leads
-               WHERE status='nurture'
-                 AND COALESCE(replied_at,'')=''
-                 AND COALESCE(bounced_at,'')=''
-                 AND COALESCE(unsubscribed_at,'')=''
-                 AND next_follow_up IS NOT NULL AND next_follow_up <= datetime('now')
-                 AND email IS NOT NULL AND email != ''
-                 AND COALESCE(sequence_id,2)=2
+            """SELECT ol.dot_number, l.email_address email, ol.sequence_id FROM outreach_leads ol
+               JOIN fmcsa.leads l ON l.dot_number=ol.dot_number
+               WHERE ol.status='nurture'
+                 AND ol.next_follow_up IS NOT NULL AND ol.next_follow_up != '' AND ol.next_follow_up <= datetime('now')
+                 AND l.email_address IS NOT NULL AND l.email_address != ''
+                 AND COALESCE(ol.sequence_id,2)=2
+                 AND NOT EXISTS (SELECT 1 FROM replies r WHERE r.dot_number=ol.dot_number)
+                 AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=ol.dot_number AND sm.bounced_at IS NOT NULL)
                LIMIT ?""",
             (cap,),
         ).fetchall()
