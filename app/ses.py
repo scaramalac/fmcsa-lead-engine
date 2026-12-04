@@ -1629,7 +1629,7 @@ def auto_queue_leads() -> int:
             conn,
             """
             SELECT l.dot_number FROM fmcsa.leads l
-            WHERE l.has_email=1 AND l.power_units BETWEEN 1 AND 5
+            WHERE l.has_email=1 AND l.power_units = 1
               AND l.qualifying_date >= ?
               AND l.fit_category IN ('high_confidence','qualified')
               AND coalesce(l.authority_status,'') = 'Active'
