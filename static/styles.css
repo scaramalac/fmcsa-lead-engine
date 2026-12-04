@@ -785,3 +785,15 @@ html.dark .crm-panel p, html.dark .crm-panel .muted { color: #8b98ad; }
 html.dark .crm-panel input, html.dark .crm-panel select, html.dark .crm-panel textarea { background: #101828; color: #e2e8f0; border-color: #2c3a55; }
 html.dark .section-header { color: #e2e8f0; }
 html.dark .stat-card.skeleton, html.dark .skeleton { background: #131c2e; border-color: #26334a; }
+
+/* ── Dark mode offender-targeted fixes ── */
+html.dark .crm-card { background: #131c2e !important; border-color: #26334a !important; color: #e2e8f0; }
+html.dark .crm-card h2, html.dark .crm-card h3, html.dark .crm-card h4, html.dark .crm-card strong, html.dark .crm-card b { color: #f1f5f9; }
+html.dark .template-preview { background: #101828 !important; color: #cbd5e1 !important; border-color: #2c3a55 !important; }
+html.dark .notif-item { background: #162032 !important; color: #e2e8f0 !important; }
+html.dark .bulk-bar { background: #131c2e !important; border-color: #26334a !important; color: #e2e8f0; }
+html.dark .broadcast-panel { background: #131c2e !important; border-color: #26334a !important; color: #e2e8f0; }
+html.dark .toast { background: #1a2538 !important; color: #f1f5f9 !important; border-color: #2c3a55; }
+html.dark .drawer-close, html.dark .modal-close { background: #1a2538 !important; color: #cbd5e1 !important; border-color: #2c3a55; }
+html.dark .log-box, html.dark .ses-log, html.dark pre.log, html.dark .messages-box { background: #101828 !important; color: #cbd5e1 !important; border-color: #2c3a55 !important; }
+html.dark .verify-box, html.dark .test-box { background: #131c2e !important; color: #e2e8f0 !important; }
