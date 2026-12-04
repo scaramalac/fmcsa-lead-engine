@@ -584,3 +584,17 @@ th, td { padding: 8px 10px; }
 /* sidebar section label */
 .app-nav::before { content: "WORKSPACE"; display: block; color: #4b5563; font-size: 9px; font-weight: 800; letter-spacing: .14em; padding: 2px 12px 8px; }
 @media (max-width: 900px) { .app-nav::before { display: none; } }
+
+/* mobile: slide-out vertical drawer nav */
+.nav-toggle { display: none; background: none; border: 1px solid var(--line, #e5e7eb); border-radius: 8px; font-size: 18px; padding: 5px 11px; cursor: pointer; margin-right: 10px; }
+@media (max-width: 900px) {
+  .nav-toggle { display: inline-block; }
+  .topbar { display: flex; align-items: center; }
+  .app-nav { position: fixed; left: 0; top: 0; bottom: 0; z-index: 900; width: 240px; height: 100vh; flex-direction: column; overflow-y: auto; overflow-x: hidden; padding: 18px 10px; gap: 2px; transform: translateX(-100%); transition: transform .22s ease; box-shadow: 4px 0 24px rgba(0,0,0,.4); }
+  .app-nav.nav-open { transform: translateX(0); }
+  .nav-tab { width: 100%; padding: 11px 12px; font-size: 14px; }
+  .nav-tab .nav-ico { display: inline-block; }
+  .app-nav::before { display: block; }
+  body.nav-open::after { content: ""; position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 800; }
+}
+@media (max-width: 900px) { .app-nav { border-radius: 0; } }

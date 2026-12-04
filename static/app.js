@@ -2031,6 +2031,26 @@ async function populateTagFilter() {
 
 function wireCrmEvents() {
   document.querySelectorAll('.nav-tab').forEach(btn => btn.addEventListener('click', () => switchView(btn.dataset.view)));
+
+  const navToggleBtn = document.getElementById("navToggle");
+  const appNav = document.querySelector(".app-nav");
+  if (navToggleBtn && appNav) {
+    navToggleBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      appNav.classList.toggle("nav-open");
+      document.body.classList.toggle("nav-open");
+    });
+    document.addEventListener("click", (e) => {
+      if (appNav.classList.contains("nav-open") && !appNav.contains(e.target) && e.target !== navToggleBtn) {
+        appNav.classList.remove("nav-open");
+        document.body.classList.remove("nav-open");
+      }
+    });
+    appNav.querySelectorAll(".nav-tab").forEach((t) => t.addEventListener("click", () => {
+      appNav.classList.remove("nav-open");
+      document.body.classList.remove("nav-open");
+    }));
+  }
   $('reloadCallListBtn')?.addEventListener('click', () => loadCallList().catch(e => showToast(e.message)));
   $('importLeadsBtn')?.addEventListener('click', () => { $('importModal')?.classList.remove('hidden'); });
   document.querySelectorAll('[data-close="importModal"]').forEach(b => b.addEventListener('click', () => $('importModal').classList.add('hidden')));
