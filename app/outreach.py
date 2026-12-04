@@ -199,6 +199,8 @@ def init_outreach_db() -> None:
             conn.execute("ALTER TABLE outreach_leads ADD COLUMN tags TEXT")
         if "score" not in lead_cols:
             conn.execute("ALTER TABLE outreach_leads ADD COLUMN score INTEGER NOT NULL DEFAULT 0")
+        if "ai_first_line" not in lead_cols:
+            conn.execute("ALTER TABLE outreach_leads ADD COLUMN ai_first_line TEXT NOT NULL DEFAULT ''")
         account_columns = {row["name"] for row in conn.execute("PRAGMA table_info(sender_accounts)")}
         if "warmup_enabled" not in account_columns:
             conn.execute("ALTER TABLE sender_accounts ADD COLUMN warmup_enabled INTEGER NOT NULL DEFAULT 0")
@@ -868,6 +870,8 @@ def render_text(text: str, lead: dict[str, Any], extra: dict[str, Any] | None = 
             "sender_postal_address": (extra or {}).get("sender_postal_address") or "[Add your postal address]",
         }
     )
+
+    values.update(extra or {})
 
     def repl(match):
         return str(values.get(match.group(1).strip()) or "")

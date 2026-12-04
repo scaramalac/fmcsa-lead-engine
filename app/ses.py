@@ -476,6 +476,12 @@ def send_now(payload: dict[str, Any], request: Request):
                 result["items"].append({"dot_number": dot, "status": "skipped", "reason": "missing email"})
                 continue
             extra = {"sender_name": settings.get("sender_name"), "sender_postal_address": settings.get("postal_address")}
+            try:
+                _fl = conn.execute("SELECT ai_first_line FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
+                if _fl and _fl["ai_first_line"]:
+                    extra["ai_first_line"] = _fl["ai_first_line"] + chr(10) + chr(10)
+            except Exception:
+                pass
             subject = render_text(template["subject"], lead, extra)
             body = render_text(template["body"], lead, extra)
             item = {"dot_number": dot, "recipient": email, "subject": subject}
@@ -619,6 +625,12 @@ def run_due_sending(payload: dict[str, Any], request: Request):
                 result["items"].append({"dot_number": dot, "status": "skipped", "reason": "missing template"})
                 continue
             extra = {"sender_name": settings.get("sender_name"), "sender_postal_address": settings.get("postal_address")}
+            try:
+                _fl = conn.execute("SELECT ai_first_line FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
+                if _fl and _fl["ai_first_line"]:
+                    extra["ai_first_line"] = _fl["ai_first_line"] + chr(10) + chr(10)
+            except Exception:
+                pass
             subject = render_text(template["subject"], lead, extra)
             body = render_text(template["body"], lead, extra)
             item = {"dot_number": dot, "recipient": email, "step_order": step["step_order"], "subject": subject}
@@ -1493,6 +1505,12 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
                 continue
             prev_subj = prior_step1_subject(conn, lead["dot_number"], lead["sequence_id"])
             extra = {"sender_name": settings.get("sender_name"), "sender_postal_address": settings.get("postal_address")}
+            try:
+                _fl = conn.execute("SELECT ai_first_line FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
+                if _fl and _fl["ai_first_line"]:
+                    extra["ai_first_line"] = _fl["ai_first_line"] + chr(10) + chr(10)
+            except Exception:
+                pass
             if prev_subj:
                 extra["previous_subject"] = prev_subj
             subject = render_text(template["subject"], lead, extra)
@@ -1987,6 +2005,62 @@ def apply_behavior_tags(conn) -> int:
 
 
 
+
+def generate_first_lines(conn, batch: int = 8) -> int:
+    """Pre-generate AI personalized opening lines for queued leads — runs in scheduler, never blocks sends."""
+    try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+    except Exception:
+        pass
+    try:
+        leads = conn.execute(
+            """
+            SELECT ol.dot_number, l.legal_name, l.company_officer, l.phy_state, l.power_units, l.qualifying_date
+            FROM outreach_leads ol JOIN fmcsa.leads l ON l.dot_number=ol.dot_number
+            WHERE coalesce(ol.ai_first_line,'')='' AND ol.status IN ('queued','follow_up')
+            ORDER BY ol.created_at LIMIT ?
+            """,
+            (batch,),
+        ).fetchall()
+    except Exception:
+        return 0
+    if not leads:
+        return 0
+    import urllib.request
+    generated = 0
+    for lead in leads:
+        officer = (lead["company_officer"] or "").strip()
+        first = officer.split()[0].capitalize() if officer else "there"
+        company = (lead["legal_name"] or "your company").strip()
+        state = (lead["phy_state"] or "").strip()
+        prompt = (
+            f"Write ONE short opening line (12-18 words max) for a cold email to {first}, who runs {company}, "
+            f"a brand-new single-truck carrier in {state or 'the US'}. It should reference their fresh authority or state naturally, "
+            f"sound like a real person noticing them — not congratulations, not flattery, no questions. "
+            f"Examples of the right tone: 'Noticed {company} just went active in {state} — still early days.' "
+            f"Output ONLY the line itself, nothing else."
+        )
+        try:
+            req = urllib.request.Request(
+                "http://localhost:11434/api/generate",
+                data=json.dumps({"model": "qwen2.5:1.5b", "prompt": prompt, "stream": False, "options": {"temperature": 0.7, "num_predict": 60}}).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                out = json.loads(resp.read().decode())
+            line = (out.get("response") or "").strip().strip('"').strip()
+            line = line.split(chr(10))[0].strip()
+            bad_tells = ["great start", "keep it rolling", "congratul", "!", "what's the story", "as an ai", "checking in—"]
+            if line and len(line) > 15 and len(line) < 160 and "{" not in line and not any(t in line.lower() for t in bad_tells):
+                conn.execute("UPDATE outreach_leads SET ai_first_line=? WHERE dot_number=?", (line, lead["dot_number"]))
+                generated += 1
+        except Exception:
+            continue
+    if generated:
+        conn.commit()
+    return generated
+
+
 _last_score_run = 0.0
 
 
@@ -2135,6 +2209,7 @@ async def staggered_sender_loop() -> None:
                     try:
                         apply_behavior_tags(c)
                         compute_lead_scores(c)
+                        generate_first_lines(c)
                     finally:
                         c.close()
                 await asyncio.to_thread(_tags)
