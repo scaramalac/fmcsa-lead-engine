@@ -26,6 +26,15 @@ STATIC = ROOT / "static"
 
 init_outreach_db()
 app = FastAPI(title="FMCSA Lead Engine MVP")
+
+@app.middleware("http")
+async def security_headers(request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+    return response
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 @app.middleware("http")
@@ -60,7 +69,7 @@ async def public_access_guard(request, call_next):
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-cache"
         if valid_query_token:
-            response.set_cookie("fmcsa_access", token, max_age=30 * 24 * 3600, httponly=True, samesite="lax")
+            response.set_cookie("fmcsa_access", token, max_age=30 * 24 * 3600, httponly=True, samesite="lax", secure=True)
         return response
     if auth_configured() and not request.url.path.startswith("/api/"):
         return RedirectResponse("/auth/login", status_code=302)
