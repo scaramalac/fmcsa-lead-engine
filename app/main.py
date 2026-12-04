@@ -27,6 +27,14 @@ STATIC = ROOT / "static"
 init_outreach_db()
 app = FastAPI(title="FMCSA Lead Engine MVP")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+@app.middleware("http")
+async def no_cache_static(request, call_next):
+    response = await call_next(request)
+    p = request.url.path
+    if p == "/" or p.startswith("/static") or p.endswith(".html"):
+        response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    return response
 app.include_router(outreach_router)
 app.include_router(ses_router)
 app.include_router(google_auth_router)
