@@ -912,18 +912,40 @@ def spintax(text: str) -> str:
 
     def repl(match: re.Match) -> str:
         return _rnd.choice(match.group(1).split("|"))
+    # groups may contain {{variable}} placeholders (double-braced) but not nested single braces
+    inner = r"(?:[^{}]|\{\{[^{}]*\}\})"
+    pattern = r"\{(" + inner + r"*\|" + inner + r"*)\}"
     previous = None
     while previous != text:
         previous = text
-        text = re.sub(r"\{([^{}]*\|[^{}]*)\}", repl, text, count=1)
+        text = re.sub(pattern, repl, text, count=1)
     return text
+
+
+def smart_case(name: str) -> str:
+    s = (name or "").strip()
+    if not s:
+        return s
+    if s.isupper() or s.islower():
+        small = {"and", "of", "the", "de", "la", "y", "e"}
+        out = []
+        for w in s.split():
+            wl = w.lower().strip(".,")
+            if wl in ("llc", "inc", "usa", "us", "ii", "iii", "iv"):
+                out.append(w.upper().strip(".,") + ("." if w.endswith(".") else ""))
+            elif wl in small:
+                out.append(w.lower())
+            else:
+                out.append(w.capitalize())
+        return " ".join(out)
+    return s
 
 
 def render_text(text: str, lead: dict[str, Any], extra: dict[str, Any] | None = None) -> str:
     values = dict(lead)
     values.update(
         {
-            "company_name": lead.get("legal_name") or "your company",
+            "company_name": smart_case(lead.get("legal_name") or "") or "your company",
             "officer_first_name": first_name(lead.get("company_officer")),
             "state": lead.get("phy_state") or "your state",
             "sender_name": (extra or {}).get("sender_name") or "Stan",
