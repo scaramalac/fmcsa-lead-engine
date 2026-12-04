@@ -1524,7 +1524,27 @@ async function loadWarmLeads() {
       <td><strong>${r.total_opens}</strong></td>
       <td>${r.emails_sent}</td>
       <td class="nowrap">${esc((r.last_open || '').slice(0, 10))}</td>
+      <td class="warm-actions"><button class="wa-btn wa-yes" data-act="interested" data-dot="${esc(r.dot_number)}" title="Interested — move to positive">✓</button><button class="wa-btn wa-mid" data-act="no_answer" data-dot="${esc(r.dot_number)}" title="No answer — log and keep in funnel">↻</button><button class="wa-btn wa-no" data-act="not_interested" data-dot="${esc(r.dot_number)}" title="Not interested — stop all contact">✗</button></td>
     </tr>`).join('');
+    els.warmLeadsBody.querySelectorAll('.wa-btn').forEach(btn => btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const act = btn.dataset.act;
+      const dot = btn.dataset.dot;
+      try {
+        if (act === 'interested') {
+          await postJson('/api/outreach/leads/' + dot, {status: 'positive', event_type: 'call_outcome', notes: 'called — interested'});
+          showToast('Marked positive — details funnel engaged');
+        } else if (act === 'not_interested') {
+          if (!confirm('Mark as not interested? All future contact stops.')) return;
+          await postJson('/api/outreach/leads/' + dot, {status: 'not_interested', event_type: 'call_outcome', notes: 'called — not interested'});
+          showToast('Stopped all contact');
+        } else {
+          await postJson('/api/outreach/leads/' + dot + '/events', {event_type: 'call_no_answer', channel: 'call', notes: 'called — no answer'});
+          showToast('No answer logged');
+        }
+        loadWarmLeads().catch(() => {});
+      } catch (err) { showToast(err.message); }
+    }));
     els.warmLeadsBody.querySelectorAll('.warm-row').forEach(row => row.addEventListener('click', () => openDetail(row.dataset.dot)));
   } catch { els.warmLeadsBox.style.display = 'none'; }
 }
