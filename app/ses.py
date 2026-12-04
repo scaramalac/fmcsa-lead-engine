@@ -2049,6 +2049,13 @@ def generate_first_lines(conn, batch: int = 8) -> int:
         first = officer.split()[0].capitalize() if officer else "there"
         company = (lead["legal_name"] or "your company").strip()
         state = (lead["phy_state"] or "").strip()
+        def smart_case(s: str) -> str:
+            s = (s or "").strip()
+            if s.isupper() or s.islower():
+                return " ".join(w.upper() if w.lower() in ("llc", "inc", "usa", "us") else w.capitalize() for w in s.split())
+            return s
+        company = smart_case(company)
+        first = smart_case(first)
         prompt = (
             f"Write ONE short opening line (12-18 words max) for a cold email to {first}, who runs {company}, "
             f"a brand-new single-truck carrier in {state or 'the US'}. It should reference their fresh authority or state naturally, "
@@ -2071,6 +2078,43 @@ def generate_first_lines(conn, batch: int = 8) -> int:
 
 
 _last_score_run = 0.0
+
+
+def pregenerate_reply_drafts(conn, batch: int = 3) -> int:
+    """Pre-generate AI drafts for fresh replies so the AI-draft button is instant."""
+    try:
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(replies)").fetchall()]
+        if "drafted_reply" not in cols:
+            return 0
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+    except Exception:
+        pass
+    try:
+        rows = conn.execute(
+            "SELECT id, dot_number, coalesce(body,'') body, coalesce(snippet,'') snippet FROM replies WHERE coalesce(drafted_reply,'')='' AND coalesce(classification,'') NOT IN ('negative','negative-auto','not_interested') ORDER BY id DESC LIMIT ?",
+            (batch,),
+        ).fetchall()
+    except Exception:
+        return 0
+    made = 0
+    for rep in rows:
+        try:
+            lead = conn.execute("SELECT legal_name company_name, phy_state state FROM fmcsa.leads WHERE dot_number=?", (rep["dot_number"],)).fetchone()
+            draft = llm_draft_reply(
+                conn,
+                rep["body"] or rep["snippet"],
+                (lead["company_name"] if lead else "") or "",
+                (lead["state"] if lead else "") or "",
+                "",
+            )
+            if draft:
+                conn.execute("UPDATE replies SET drafted_reply=? WHERE id=?", (draft, rep["id"]))
+                made += 1
+        except Exception:
+            continue
+    if made:
+        conn.commit()
+    return made
 
 
 def compute_lead_scores(conn) -> int:
@@ -2219,6 +2263,7 @@ async def staggered_sender_loop() -> None:
                         apply_behavior_tags(c)
                         compute_lead_scores(c)
                         generate_first_lines(c)
+                        pregenerate_reply_drafts(c)
                     finally:
                         c.close()
                 await asyncio.to_thread(_tags)
