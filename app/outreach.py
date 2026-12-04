@@ -239,6 +239,8 @@ def init_outreach_db() -> None:
         step_columns = {row["name"] for row in conn.execute("PRAGMA table_info(sequence_steps)")}
         if "template_b_id" not in step_columns:
             conn.execute("ALTER TABLE sequence_steps ADD COLUMN template_b_id INTEGER")
+        if "template_engaged_id" not in step_columns:
+            conn.execute("ALTER TABLE sequence_steps ADD COLUMN template_engaged_id INTEGER")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS inbound_leads (
@@ -824,8 +826,8 @@ def save_sequence(payload: dict[str, Any]):
             if channel not in {"email", "sms", "call"}:
                 raise HTTPException(status_code=400, detail=f"Invalid step channel at step {idx}")
             conn.execute(
-                "INSERT INTO sequence_steps(sequence_id,step_order,delay_days,channel,template_id,template_b_id,instructions) VALUES(?,?,?,?,?,?,?)",
-                (seq_id, idx, int(step.get("delay_days") or 0), channel, step.get("template_id"), step.get("template_b_id") or None, step.get("instructions") or ""),
+                "INSERT INTO sequence_steps(sequence_id,step_order,delay_days,channel,template_id,template_b_id,template_engaged_id,instructions) VALUES(?,?,?,?,?,?,?,?)",
+                (seq_id, idx, int(step.get("delay_days") or 0), channel, step.get("template_id"), step.get("template_b_id") or None, step.get("template_engaged_id") or None, step.get("instructions") or ""),
             )
         conn.commit()
         return {"ok": True, "id": seq_id}

@@ -1460,7 +1460,17 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
                 continue
             variant_id = step["template_id"]
             b_id = step["template_b_id"] if "template_b_id" in step.keys() else None
-            if b_id and random.random() < 0.5:
+            engaged_id = step["template_engaged_id"] if "template_engaged_id" in step.keys() else None
+            if engaged_id and int(step["step_order"] or 0) >= 2:
+                opened = conn.execute(
+                    "SELECT 1 FROM sent_messages WHERE dot_number=? AND opened_at IS NOT NULL AND coalesce(bot_open,0)=0 LIMIT 1",
+                    (lead["dot_number"],),
+                ).fetchone()
+                if opened:
+                    variant_id = engaged_id
+                elif b_id and random.random() < 0.5:
+                    variant_id = b_id
+            elif b_id and random.random() < 0.5:
                 variant_id = b_id
             template = conn.execute("SELECT * FROM templates WHERE id=? AND active=1", (variant_id,)).fetchone()
             email = (lead.get("email_address") or "").strip()
