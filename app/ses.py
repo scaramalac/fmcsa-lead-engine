@@ -1412,7 +1412,7 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                         (dot, "contacted", "direct-send", "", ts, ts, ts),
                     )
                 cursor = conn.execute(
-                    "INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,provider_message_id,tracking_token,status,error,created_at,sender_account_id,rfc_message_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,provider_message_id,tracking_token,status,error,created_at,sender_account_id,rfc_message_id,body_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (dot, claim["template_id"], claim["sequence_id"], claim["step_order"], claim["recipient"], final_subject, final_body, message_id, tracking_token, "sent", "", ts, account_dict["id"], rfc_id, body_hash),
                 )
                 conn.execute(
