@@ -781,46 +781,57 @@ Reply text:
 {text}"""
 
 
-def llm_classify_reply(conn, subject: str, text: str) -> str:
-    """Classify reply text with a local Ollama model (zero-cost) or Gemini free tier if key configured.
-    Returns one of positive/negative/not_interested/out_of_office/question/other or '' on failure."""
-    body_text = re.sub(r"\s+", " ", (text or "")[:2500]).strip()
-    if len(body_text) < 5:
-        return ""
-    prompt = CLASSIFY_PROMPT.format(subject=(subject or "")[:200], text=body_text)
-    gemini_key = get_setting(conn, "llm_gemini_key") or ""
-    valid = {"positive", "negative", "not_interested", "out_of_office", "question", "other"}
+GEMINI_MODEL = "gemini-3-flash-preview"
+
+def llm_generate(conn, prompt: str, temperature: float = 0.3, num_predict: int = 200) -> str:
+    """Shared LLM call: prefers Gemini when a key is configured, falls back to local Ollama."""
+    import urllib.request as ulr
+    gemini_key = os.environ.get("GEMINI_API_KEY", "") or get_setting(conn, "gemini_api_key") or ""
     if gemini_key:
         try:
-            import urllib.request as ulr
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={gemini_key}"
-            payload = json.dumps({"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0, "maxOutputTokens": 12}}).encode()
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={gemini_key}"
+            payload = json.dumps({"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": temperature, "maxOutputTokens": num_predict}}).encode()
             req = ulr.Request(url, data=payload, headers={"Content-Type": "application/json"})
-            with ulr.urlopen(req, timeout=25) as resp:
+            with ulr.urlopen(req, timeout=45) as resp:
                 data = json.loads(resp.read().decode())
-            out = data["candidates"][0]["content"]["parts"][0]["text"].strip().lower().strip(". ")
-            if out in valid:
+            out = (data["candidates"][0]["content"]["parts"][0]["text"] or "").strip()
+            if out:
                 return out
         except Exception:
             pass
     try:
-        import urllib.request as ulr
         payload = json.dumps({
             "model": get_setting(conn, "llm_ollama_model") or "qwen2.5:1.5b",
             "prompt": prompt,
             "stream": False,
-            "options": {"temperature": 0, "num_predict": 12},
+            "options": {"temperature": temperature, "num_predict": num_predict},
         }).encode()
         req = ulr.Request("http://localhost:11434/api/generate", data=payload, headers={"Content-Type": "application/json"})
-        with ulr.urlopen(req, timeout=60) as resp:
+        with ulr.urlopen(req, timeout=90) as resp:
             data = json.loads(resp.read().decode())
-        out = (data.get("response") or "").strip().lower().strip(". ")
-        for label in valid:
-            if out == label or out.startswith(label):
-                return label
+        return (data.get("response") or "").strip()
     except Exception:
-        pass
+        return ""
+
+def llm_classify_reply(conn, subject: str, text: str) -> str:
+    valid = ["positive", "negative", "not_interested", "ooo", "wrong_person"]
+    snippet = re.sub(r"\s+", " ", (text or "")[:1500]).strip()
+    if len(snippet) < 3:
+        return ""
+    prompt = (
+        "Classify this email reply into exactly one category: positive, negative, not_interested, ooo, wrong_person.\n"
+        "positive = interested, wants details/terms, asks questions about the offer.\n"
+        "not_interested = declines politely or says no thanks (not angry).\n"
+        "negative = hostile, angry, demands removal, threatens complaints.\n"
+        "ooo = out-of-office or automatic reply. wrong_person = not the right contact.\n"
+        "Reply with ONLY the category word.\n\nEmail:\n" + snippet
+    )
+    out = llm_generate(conn, prompt, temperature=0, num_predict=16).strip().lower().strip(". ")
+    for label in valid:
+        if out == label or out.startswith(label):
+            return label
     return ""
+
 
 
 NEGATIVE_REPLY_RE = re.compile(r"\b(unsubscribe|remove me|not interested|stop emailing|do not contact|don't contact|no thanks|opt.?out|wrong person|leave me alone|stop contacting|take me off)\b", re.IGNORECASE)
@@ -2041,14 +2052,7 @@ def generate_first_lines(conn, batch: int = 8) -> int:
             f"Output ONLY the line itself, nothing else."
         )
         try:
-            req = urllib.request.Request(
-                "http://localhost:11434/api/generate",
-                data=json.dumps({"model": "qwen2.5:1.5b", "prompt": prompt, "stream": False, "options": {"temperature": 0.7, "num_predict": 60}}).encode(),
-                headers={"Content-Type": "application/json"},
-            )
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                out = json.loads(resp.read().decode())
-            line = (out.get("response") or "").strip().strip('"').strip()
+            line = llm_generate(conn, prompt, temperature=0.7, num_predict=60).strip().strip('"').strip()
             line = line.split(chr(10))[0].strip()
             bad_tells = ["great start", "keep it rolling", "congratul", "!", "what's the story", "as an ai", "checking in—"]
             if line and len(line) > 15 and len(line) < 160 and "{" not in line and not any(t in line.lower() for t in bad_tells):
@@ -3112,22 +3116,9 @@ def llm_draft_reply(conn, their_reply: str, company_name: str = "", state: str =
         state=state or "their state",
         extra_context=extra_context or "",
     )
-    try:
-        import urllib.request as ulr
-        payload = json.dumps({
-            "model": get_setting(conn, "llm_ollama_model") or "qwen2.5:1.5b",
-            "prompt": prompt,
-            "stream": False,
-            "options": {"temperature": 0.3, "num_predict": 300},
-        }).encode()
-        req = ulr.Request("http://localhost:11434/api/generate", data=payload, headers={"Content-Type": "application/json"})
-        with ulr.urlopen(req, timeout=90) as resp:
-            data = json.loads(resp.read().decode())
-        out = (data.get("response") or "").strip()
-        if len(out) > 40:
-            return out[:4000]
-    except Exception:
-        pass
+    out = llm_generate(conn, prompt, temperature=0.3, num_predict=300).strip()
+    if len(out) > 40:
+        return out[:4000]
     return ""
 
 
