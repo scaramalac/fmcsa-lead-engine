@@ -413,3 +413,33 @@ td.row-select { width: 36px; }
 .bc-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .bc-row select, .bc-row input { padding: 6px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 0.85rem; }
 .bc-history { margin-top: 8px; font-size: 0.78rem; color: #64748b; }
+
+/* ── UX polish pass 2 ───────────────── */
+.ana-stat.ana-good .ana-num { color: var(--green); }
+.ana-stat.ana-good { background: linear-gradient(180deg, rgba(5,150,105,.06), transparent 70%); }
+.ana-stat.ana-warn .ana-num { color: var(--amber); }
+.ana-stat.ana-warn { background: linear-gradient(180deg, rgba(180,83,9,.07), transparent 70%); }
+.ana-stat.ana-bad .ana-num { color: var(--red); }
+.ana-stat.ana-bad { background: linear-gradient(180deg, rgba(220,38,38,.06), transparent 70%); }
+.ana-stat { transition: transform .14s ease, box-shadow .14s ease; }
+.ana-stat:hover { transform: translateY(-2px); box-shadow: var(--shadow); }
+
+/* broadcast panel: keep controls compact on one row */
+.broadcast-panel .bc-row select, .broadcast-panel .bc-row input { width: auto; min-width: 200px; flex: 0 1 auto; }
+.broadcast-panel .bc-row button { flex: 0 0 auto; }
+
+/* nav tabs: clearer active state + hover */
+.nav-tab:hover:not(.active) { background: rgba(79,70,229,.09); color: var(--brand-dark); }
+.nav-tab.active { box-shadow: 0 3px 10px rgba(79,70,229,.32); }
+
+/* dashboard rows: clearer interactivity */
+.dash-row { transition: background .12s ease, transform .12s ease; border-radius: 8px; }
+.dash-row:hover { background: #f4f6ff; transform: translateX(2px); cursor: pointer; }
+.score-pill.score-warm, .score-pill.score-hot { box-shadow: 0 1px 4px rgba(0,0,0,.10); }
+
+/* table row hover everywhere */
+tbody tr { transition: background .1s ease; }
+tbody tr:hover { background: #f8faff; }
+
+/* inputs slightly softer */
+input, select { background: #fff; }

@@ -1854,16 +1854,16 @@ async function loadDashboard() {
     const stats = [
       [ps ? ps.sent : (today ? today.sent_today : '—'), labels[period] || 'sent', ''],
       [ps ? ps.open_rate + '%' : '—', 'open rate', ''],
-      [ps ? ps.replied : '—', 'replies', ''],
+      [ps ? ps.replied : '—', 'replies', (ps && ps.replied) ? 'good' : ''],
       [unclassified.length, 'replies to classify', unclassified.length ? 'warn' : ''],
       [hot, 'hot pipeline', hot ? 'good' : ''],
       [ps ? ps.positive : 0, 'positive replies', (ps && ps.positive) ? 'good' : ''],
       [ps ? ps.inbound : 0, 'inbound applications', (ps && ps.inbound) ? 'good' : ''],
-      [ps ? ps.bounced : '—', 'bounced', ''],
+      [ps ? ps.bounced : '—', 'bounced', (ps && ps.bounced) ? 'bad' : ''],
       [signed ? signed.count : 0, 'signed carriers', (signed && signed.count) ? 'good' : ''],
     ];
     $('dashStats').innerHTML = stats.map(([n, l, cls]) =>
-      `<div class="ana-stat${cls === 'warn' && n ? ' ana-warn' : ''}"><div class="ana-num">${n}</div><div class="ana-lbl">${l}</div></div>`
+      `<div class="ana-stat${cls && n ? ' ana-' + cls : ''}"><div class="ana-num">${n}</div><div class="ana-lbl">${l}</div></div>`
     ).join('');
 
     if (signed && signed.count) {
