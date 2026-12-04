@@ -757,9 +757,21 @@ async function loadOutreachQueue() {
   }
 }
 
+let templateStatsCache = {};
+async function refreshTemplateStats() {
+  try {
+    const data = await fetchJson('/api/ses/analytics');
+    templateStatsCache = {};
+    (data.per_template || []).forEach(r => { if (r.template_id) templateStatsCache[r.template_id] = r; });
+  } catch (e) { /* non-fatal */ }
+}
 function renderTemplateList(selectedId=null) {
   const templates = crmMeta.templates || [];
-  els.templateList.innerHTML = templates.map(t => `<div class="item-row ${Number(selectedId) === Number(t.id) ? 'active' : ''}" data-template-id="${t.id}"><div class="item-title">${esc(t.name)}</div><div class="item-sub">${esc(t.channel)} · ${esc(t.subject || 'no subject')}</div></div>`).join('') || '<div class="empty">No templates yet.</div>';
+  els.templateList.innerHTML = templates.map(t => {
+    const st = templateStatsCache[t.id];
+    const statLine = st && st.sent >= 5 ? `<div class="item-stats">${st.sent} sent · ${st.open_rate ?? 0}% opens · ${st.reply_rate ?? 0}% replies</div>` : '';
+    return `<div class="item-row ${Number(selectedId) === Number(t.id) ? 'active' : ''}" data-template-id="${t.id}"><div class="item-title">${esc(t.name)}</div><div class="item-sub">${esc(t.channel)} · ${esc(t.subject || 'no subject')}</div>${statLine}</div>`;
+  }).join('') || '<div class="empty">No templates yet.</div>';
   document.querySelectorAll('[data-template-id]').forEach(row => row.addEventListener('click', () => {
     const t = templates.find(x => Number(x.id) === Number(row.dataset.templateId));
     if (t) selectTemplate(t);
@@ -1635,6 +1647,7 @@ function switchView(viewId) {
       renderTemplateList(els.templateId.value || null);
       renderSequenceList(els.sequenceId.value || null);
     }).catch(e => showToast(e.message));
+    refreshTemplateStats().then(() => renderTemplateList(els.templateId.value || null)).catch(() => {});
   } else if (viewId === 'sendingView') {
     loadSesStatus(false).catch(() => {});
     loadSesMessages();
