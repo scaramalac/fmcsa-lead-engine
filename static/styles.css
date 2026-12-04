@@ -799,3 +799,9 @@ html.dark .log-box, html.dark .ses-log, html.dark pre.log, html.dark .messages-b
 html.dark .verify-box, html.dark .test-box { background: #131c2e !important; color: #e2e8f0 !important; }
 
 html.dark .kbd-hint b { background: #2c3a55 !important; color: #e2e8f0 !important; border-color: #3a4c6e; }
+
+html.dark .activity-row:hover { background: #1e2a45 !important; }
+html.dark .activity-row:hover .activity-notes, html.dark .activity-row:hover strong { color: #f1f5f9; }
+html.dark .activity-row { border-bottom-color: #1c2740; }
+html.dark .activity-time { color: #64748b; }
+html.dark tr:hover td, html.dark .item-row:hover, html.dark .reply-row:hover { background: #1e2a45 !important; }
