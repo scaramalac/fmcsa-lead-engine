@@ -3287,14 +3287,17 @@ def open_heatmap():
 def period_stats(period: str = "today"):
     conn = connect()
     try:
+        offset_hours = round((datetime.now() - datetime.utcnow()).total_seconds() / 3600)
+        def ct_midnight(d: date) -> str:
+            return (datetime(d.year, d.month, d.day) - timedelta(hours=offset_hours)).isoformat(timespec="seconds") + "Z"
         if period == "week":
-            since = (date.today() - timedelta(days=date.today().weekday())).isoformat()
+            since = ct_midnight(date.today() - timedelta(days=date.today().weekday()))
         elif period == "month":
-            since = date.today().replace(day=1).isoformat()
+            since = ct_midnight(date.today().replace(day=1))
         elif period == "all":
             since = "2000-01-01"
         else:
-            since = date.today().isoformat()
+            since = ct_midnight(date.today())
         row = conn.execute(
             """
             SELECT count(*) sent,
@@ -3302,15 +3305,15 @@ def period_stats(period: str = "today"):
                    sum(case when replied_at is not null then 1 else 0 end) replied,
                    sum(case when bounced_at is not null then 1 else 0 end) bounced,
                    sum(case when clicked_at is not null then 1 else 0 end) clicked
-            FROM sent_messages WHERE status='sent' AND substr(created_at,1,10)>=?
+            FROM sent_messages WHERE status='sent' AND created_at>=?
             """,
             (since,),
         ).fetchone()
-        replies_period = conn.execute("SELECT count(*) c FROM replies WHERE substr(created_at,1,10)>=?", (since,)).fetchone()["c"]
-        positive = conn.execute("SELECT count(*) c FROM replies WHERE substr(created_at,1,10)>=? AND classification IN ('positive','positive-auto')", (since,)).fetchone()["c"]
+        replies_period = conn.execute("SELECT count(*) c FROM replies WHERE created_at>=?", (since,)).fetchone()["c"]
+        positive = conn.execute("SELECT count(*) c FROM replies WHERE created_at>=? AND classification IN ('positive','positive-auto')", (since,)).fetchone()["c"]
         inbound = 0
         try:
-            inbound = conn.execute("SELECT count(*) c FROM inbound_leads WHERE substr(created_at,1,10)>=?", (since,)).fetchone()["c"]
+            inbound = conn.execute("SELECT count(*) c FROM inbound_leads WHERE created_at>=?", (since,)).fetchone()["c"]
         except Exception:
             pass
         unclassified = conn.execute("SELECT count(*) c FROM replies WHERE coalesce(classification,'')=''").fetchone()["c"]
