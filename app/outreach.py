@@ -474,11 +474,11 @@ def upsert_outreach(dot: str, payload: dict[str, Any], event_type: str | None = 
 def queue_summary():
     conn = db()
     try:
-        by_status = {r["status"]: r["n"] for r in conn.execute("SELECT status,count(*) n FROM outreach_leads GROUP BY status")}
-        by_step = [(r["current_step"], r["n"]) for r in conn.execute("SELECT current_step,count(*) n FROM outreach_leads WHERE status NOT IN ('do_not_contact','not_interested','closed','unsubscribed','bounced') GROUP BY current_step ORDER BY current_step")]
+        by_status = {r[0]: r[1] for r in conn.execute("SELECT status,count(*) FROM outreach_leads GROUP BY status")}
+        step_rows = conn.execute("SELECT current_step,count(*) FROM outreach_leads WHERE status NOT IN ('do_not_contact','not_interested','closed','unsubscribed','bounced') GROUP BY current_step ORDER BY current_step").fetchall()
         total = sum(by_status.values())
         active = sum(n for s, n in by_status.items() if s not in ('do_not_contact', 'not_interested', 'closed', 'unsubscribed', 'bounced'))
-        return {"total": total, "active": active, "by_status": by_status, "by_step": [{"step": s, "count": n} for s, n in by_step]}
+        return {"total": total, "active": active, "by_status": by_status, "by_step": [{"step": s, "count": n} for s, n in step_rows]}
     finally:
         conn.close()
 

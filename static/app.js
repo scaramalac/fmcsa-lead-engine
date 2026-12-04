@@ -1689,6 +1689,7 @@ function renderCallListActive() {
 }
 
 function switchView(viewId) {
+  document.querySelectorAll('.modal').forEach(m => m.classList.add('hidden'));
   document.querySelectorAll('.view-section').forEach(v => v.classList.toggle('hidden', v.id !== viewId));
   document.querySelectorAll('.nav-tab').forEach(t => t.classList.toggle('active', t.dataset.view === viewId));
   const sg = $('statsGrid');
