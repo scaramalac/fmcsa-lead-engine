@@ -1986,6 +1986,66 @@ def apply_behavior_tags(conn) -> int:
     return changed
 
 
+
+_last_score_run = 0.0
+
+
+def compute_lead_scores(conn) -> int:
+    """HubSpot-style lead scoring 0-100: engagement-weighted with fit bonus. Throttled to every 10 min."""
+    global _last_score_run
+    if time.time() - _last_score_run < 600:
+        return 0
+    _last_score_run = time.time()
+    changed = 0
+    try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+    except Exception:
+        pass
+    try:
+        leads = conn.execute("SELECT dot_number, status, score FROM outreach_leads").fetchall()
+        for lead in leads:
+            dot = lead["dot_number"]
+            eng = conn.execute(
+                "SELECT count(*) human_opens, coalesce(sum(open_count),0) total_opens, coalesce(sum(click_count),0) clicks FROM sent_messages WHERE dot_number=? AND coalesce(bot_open,0)=0 AND opened_at IS NOT NULL",
+                (dot,),
+            ).fetchone()
+            clicks_row = conn.execute(
+                "SELECT coalesce(sum(click_count),0) c FROM sent_messages WHERE dot_number=?", (dot,)
+            ).fetchone()
+            replies = conn.execute("SELECT classification FROM replies WHERE dot_number=?", (dot,)).fetchall()
+            fit = conn.execute("SELECT power_units, authority_grant_date FROM fmcsa.leads WHERE dot_number=?", (dot,)).fetchone()
+            score = 0
+            opens = int(eng["human_opens"] or 0) if eng else 0
+            score += min(opens * 8, 40)
+            clicks = int((clicks_row["c"] if clicks_row else 0) or 0)
+            score += min(clicks * 20, 40)
+            classifications = [r["classification"] for r in replies]
+            if any(c.startswith("positive") for c in classifications):
+                score += 30
+            elif classifications:
+                score += 12
+            if fit:
+                try:
+                    if int(fit["power_units"] or 0) == 1:
+                        score += 10
+                except Exception:
+                    pass
+                gd = fit["authority_grant_date"] or ""
+                if gd >= "2025-06-01":
+                    score += 5
+            if any(c in ("not_interested", "negative") for c in classifications) or lead["status"] in ("not_interested", "do_not_contact", "bounced", "unsubscribed"):
+                score = 0
+            score = min(100, max(0, score))
+            if int(lead["score"] or 0) != score:
+                conn.execute("UPDATE outreach_leads SET score=? WHERE dot_number=?", (score, dot))
+                changed += 1
+        if changed:
+            conn.commit()
+    except Exception as exc:
+        print(f"lead scoring error: {exc}", flush=True)
+    return changed
+
+
 def check_send_stall(conn, settings: dict[str, str]) -> None:
     """Alert once per day if sends have stalled during the sending window while work is pending."""
     try:
@@ -2074,6 +2134,7 @@ async def staggered_sender_loop() -> None:
                     c = connect()
                     try:
                         apply_behavior_tags(c)
+                        compute_lead_scores(c)
                     finally:
                         c.close()
                 await asyncio.to_thread(_tags)

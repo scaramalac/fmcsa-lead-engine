@@ -700,8 +700,8 @@ function wireDetailCrm(lead) {
 
 function outreachRowHtml(row) {
   const company = row.legal_name || `DOT ${row.dot_number}`;
-  const sc = Number(row.engagement_score || 0);
-  const scorePill = sc >= 15 ? `<span class="score-pill score-hot">● ${sc}</span>` : sc >= 3 ? `<span class="score-pill score-warm">● ${sc}</span>` : sc > 0 ? `<span class="score-pill score-cold">● ${sc}</span>` : '<span class="muted">—</span>';
+  const sc = Number(row.score || 0) || Number(row.engagement_score || 0);
+  const scorePill = sc >= 60 ? `<span class="score-pill score-hot" title="Hot — high engagement">● ${sc}</span>` : sc >= 25 ? `<span class="score-pill score-warm" title="Warm — some engagement">● ${sc}</span>` : sc > 0 ? `<span class="score-pill score-cold" title="Low engagement so far">● ${sc}</span>` : '<span class="muted">—</span>';
   const engSub = (row.eng_opens || row.eng_replies) ? `<div class="company-sub">${row.eng_opens || 0} opens · ${row.eng_replies || 0} replies</div>` : '';
   return `<tr data-dot="${esc(row.dot_number)}">
     <td class="bulk-check-cell"><input type="checkbox" class="bulk-check" data-dot="${esc(row.dot_number)}"></td>

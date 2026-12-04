@@ -197,6 +197,8 @@ def init_outreach_db() -> None:
         lead_cols = {row["name"] for row in conn.execute("PRAGMA table_info(outreach_leads)")}
         if "tags" not in lead_cols:
             conn.execute("ALTER TABLE outreach_leads ADD COLUMN tags TEXT")
+        if "score" not in lead_cols:
+            conn.execute("ALTER TABLE outreach_leads ADD COLUMN score INTEGER NOT NULL DEFAULT 0")
         account_columns = {row["name"] for row in conn.execute("PRAGMA table_info(sender_accounts)")}
         if "warmup_enabled" not in account_columns:
             conn.execute("ALTER TABLE sender_accounts ADD COLUMN warmup_enabled INTEGER NOT NULL DEFAULT 0")
@@ -562,7 +564,7 @@ def list_outreach_leads(
         page_size = min(max(page_size, 10), 500)
         order = "CASE WHEN ol.next_follow_up IS NULL THEN 1 ELSE 0 END, ol.next_follow_up ASC, ol.updated_at DESC"
         if sort == "score":
-            order = "engagement_score DESC, ol.updated_at DESC"
+            order = "coalesce(ol.score,0) DESC, engagement_score DESC, ol.updated_at DESC"
         data = rows(
             conn,
             f"""
