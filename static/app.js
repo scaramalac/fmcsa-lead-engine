@@ -1809,6 +1809,20 @@ async function loadDashboard() {
     const newInbound = (inbound.rows || []).filter(r => r.status === 'new');
     const period = ($('dashPeriod') && $('dashPeriod').value) || 'today';
     const ps = await fetchJson('/api/ses/period-stats?period=' + period).catch(() => null);
+    const dv = $('dashboardView');
+    if (dv) {
+      const old1 = $('unworkedStrip'); if (old1) old1.remove();
+      if (ps && ps.positive_unworked > 0) {
+        const strip = document.createElement('div');
+        strip.id = 'unworkedStrip';
+        strip.className = 'unworked-strip';
+        const names = (ps.unworked_positive_rows || []).slice(0, 4).map(r => esc(r.company_name || r.sender)).join(', ');
+        strip.innerHTML = `<strong>⚠ ${ps.positive_unworked} positive reply${ps.positive_unworked > 1 ? 's' : ''} waiting for YOUR response</strong> — ${names}${ps.positive_unworked > 4 ? '…' : ''} — speed-to-lead closes deals. <u>Go to Reply inbox</u>`;
+        strip.style.cursor = 'pointer';
+        strip.addEventListener('click', () => switchView('sendingView'));
+        dv.insertBefore(strip, dv.firstChild);
+      }
+    }
     const labels = {today: 'sent today', week: 'sent this week', month: 'sent this month', all: 'sent all time'};
     const stats = [
       [ps ? ps.sent : (today ? today.sent_today : '—'), labels[period] || 'sent', ''],

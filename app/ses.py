@@ -3074,6 +3074,30 @@ def period_stats(period: str = "today"):
         except Exception:
             pass
         unclassified = conn.execute("SELECT count(*) c FROM replies WHERE coalesce(classification,'')=''").fetchone()["c"]
+        positive_unworked = conn.execute(
+            """
+            SELECT count(*) c FROM replies r
+            WHERE r.classification IN ('positive','positive-auto','positive-llm')
+              AND NOT EXISTS (
+                  SELECT 1 FROM sent_messages sm
+                  WHERE sm.dot_number=r.dot_number AND sm.step_order=99 AND sm.created_at > r.created_at
+              )
+            """
+        ).fetchone()["c"]
+        unworked_rows = rows(
+            conn,
+            """
+            SELECT r.id, r.dot_number, r.sender, r.created_at,
+                   (SELECT legal_name FROM fmcsa.leads l WHERE l.dot_number=r.dot_number) company_name
+            FROM replies r
+            WHERE r.classification IN ('positive','positive-auto','positive-llm')
+              AND NOT EXISTS (
+                  SELECT 1 FROM sent_messages sm
+                  WHERE sm.dot_number=r.dot_number AND sm.step_order=99 AND sm.created_at > r.created_at
+              )
+            ORDER BY r.id DESC LIMIT 10
+            """,
+        ) if int(positive_unworked or 0) else []
         sent = int(row["sent"] or 0)
         opened = int(row["opened"] or 0)
         return {
@@ -3082,6 +3106,8 @@ def period_stats(period: str = "today"):
             "replied": int(row["replied"] or 0), "bounced": int(row["bounced"] or 0),
             "clicked": int(row["clicked"] or 0), "replies_inbox": replies_period,
             "positive": positive, "inbound": inbound, "unclassified": unclassified,
+        "positive_unworked": int(positive_unworked or 0),
+            "unworked_positive_rows": unworked_rows,
         }
     finally:
         conn.close()
