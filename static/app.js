@@ -1051,7 +1051,14 @@ async function runSesBatch(dryRun) {
       `${dryRun ? 'Preview' : 'Run'} complete: ${result.sent || 0} sent, ${result.failed || 0} failed, ${result.skipped || 0} skipped`,
       `Daily limit: ${result.daily_limit || '—'} · already sent today: ${result.already_sent_today || 0}`,
       '',
-      ...(result.items || []).map(item => `${item.status || ''} · DOT ${item.dot_number || ''} · ${item.recipient || item.reason || ''}${item.error ? ' · ' + item.error : ''}`),
+      ...(result.items || []).map(item => {
+        if (item.status === 'would_send' || item.status === 'sent') {
+          const dueTxt = item.due_date ? `due ${item.due_date}` : 'due today';
+          const stepTxt = item.step_order != null ? `step ${item.step_order}/${item.total_steps || '?'}${item.sequence_name ? ' · ' + item.sequence_name : ''}` : '';
+          return `${item.status} · ${item.company || 'DOT ' + item.dot_number} · ${item.recipient || ''} · ${dueTxt} · ${stepTxt}${item.template_name ? ' · ' + item.template_name : ''}`;
+        }
+        return `${item.status || ''} · DOT ${item.dot_number || ''} · ${item.recipient || item.reason || ''}${item.error ? ' · ' + item.error : ''}`;
+      }),
     ];
     els.sesRunOutput.textContent = lines.join('\n');
     await Promise.all([ensureCrmMeta(true), loadOutreachQueue(), loadSesMessages()]);

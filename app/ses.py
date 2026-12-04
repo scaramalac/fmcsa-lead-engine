@@ -633,7 +633,12 @@ def run_due_sending(payload: dict[str, Any], request: Request):
                 pass
             subject = render_text(template["subject"], lead, extra)
             body = render_text(template["body"], lead, extra)
-            item = {"dot_number": dot, "recipient": email, "step_order": step["step_order"], "subject": subject}
+            seq_row = conn.execute("SELECT name FROM sequences WHERE id=?", (int(lead["sequence_id"]),)).fetchone()
+            total_steps = conn.execute("SELECT count(*) FROM sequence_steps WHERE sequence_id=?", (int(lead["sequence_id"]),)).fetchone()[0]
+            item = {"dot_number": dot, "recipient": email, "step_order": step["step_order"], "subject": subject,
+                    "company": lead.get("legal_name") or "", "template_name": template["name"] if template["name"] else "",
+                    "sequence_name": (seq_row["name"] if seq_row else "") or "", "total_steps": total_steps,
+                    "due_date": lead.get("next_follow_up") or str(date.today())}
             if dry_run:
                 item["status"] = "would_send"
                 result["items"].append(item)
