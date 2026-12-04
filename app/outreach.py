@@ -504,15 +504,7 @@ def notifications(hours: int = 72):
                 items.append({"type": "hot", "text": f"Hot lead: DOT {r[0]} opened {r[1]}× — call them", "dot": r[0], "ts": r[2], "view": "calllistView"})
         except Exception:
             pass
-        try:
-            for r in conn.execute(
-                "SELECT dot_number, recipient, bounced_at FROM sent_messages WHERE bounced_at >= datetime('now', ?) ORDER BY bounced_at DESC LIMIT 10",
-                (cutoff,),
-            ):
-                items.append({"type": "bounce", "text": f"Bounce: {r[1]}", "dot": r[0], "ts": r[2], "view": "sendingView"})
-        except Exception:
-            pass
-        prio = {"reply_pos": 0, "inbound": 1, "hot": 2, "reply": 3, "reply_neg": 4, "bounce": 5}
+        prio = {"reply_pos": 0, "inbound": 1, "hot": 2, "reply": 3, "reply_neg": 4}
         items.sort(key=lambda x: (prio.get(x["type"], 9), x["ts"] or ""), reverse=False)
         items.sort(key=lambda x: x["ts"] or "", reverse=True)
         return {"items": items[:50], "generated_at": __import__("datetime").datetime.utcnow().isoformat(timespec="seconds") + "Z"}
