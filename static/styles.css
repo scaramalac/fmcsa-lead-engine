@@ -614,3 +614,5 @@ th, td { padding: 8px 10px; }
 .qs-pill strong { color: #0f172a; font-weight: 800; }
 .qs-total { background: #eef2ff; border-color: #c7d2fe; }
 .qs-hot { background: #dcfce7; border-color: #86efac; }
+.qs-dead { background: #f1f5f9; border-color: #cbd5e1; color: #64748b; }
+.qs-dead strong { color: #475569; }

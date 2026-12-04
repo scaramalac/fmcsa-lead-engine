@@ -1708,7 +1708,8 @@ function switchView(viewId) {
       const stepBits = s.by_step.map(x => `<span class="qs-pill">step ${x.step}: <strong>${x.count}</strong></span>`).join('');
       el.innerHTML = `<span class="qs-pill qs-total"><strong>${s.total.toLocaleString()}</strong> total leads</span><span class="qs-pill"><strong>${s.active.toLocaleString()}</strong> active in funnel</span>` + stepBits +
         (s.by_status.positive ? `<span class="qs-pill qs-hot"><strong>${s.by_status.positive}</strong> positive</span>` : '') +
-        (s.by_status.replied ? `<span class="qs-pill"><strong>${s.by_status.replied}</strong> replied</span>` : '');
+        (s.by_status.replied ? `<span class="qs-pill"><strong>${s.by_status.replied}</strong> replied</span>` : '') +
+        `<span class="qs-pill qs-dead" title="Finished all 45 days of funnel steps without replying — no further automatic contact"><strong>${s.by_status.nurture || 0}</strong> cycle complete</span>`;
     }).catch(() => {});
     loadBroadcastPanel().catch(() => {});
   } else if (viewId === 'templatesView') {
