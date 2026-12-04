@@ -944,6 +944,33 @@ async def create_inbound_lead(request: Request):
             send_notification(conn, settings, f"New inbound application: {name}", nbody)
         except Exception:
             pass
+        if email:
+            try:
+                from app.ses import mail_client, send_email, ses_settings
+                settings2 = ses_settings(conn)
+                acct = conn.execute(
+                    "SELECT * FROM sender_accounts WHERE enabled=1 AND provider='ses' AND sender_email LIKE '%@truck-provider.com' ORDER BY id LIMIT 1"
+                ).fetchone()
+                if not acct:
+                    acct = conn.execute("SELECT * FROM sender_accounts WHERE enabled=1 AND provider='ses' ORDER BY id LIMIT 1").fetchone()
+                first = name.split()[0] if name.split() else name
+                body = f"""Hi {first},
+
+Thanks for applying — your application just landed on my desk, and I mean that literally: I review every single one personally.
+
+Here's what happens next: I'll look at your setup and authority situation today, and if it's a fit you'll hear from me directly within one business day — usually much faster. If you want to skip the wait, call or text me right now: (708) 607-2742.
+
+In the meantime, the numbers worth knowing: you keep 88% of gross, every deduction is disclosed before you sign (trailer $275/wk, insurance $375/wk, no escrow), and our trucks target $12,000-$15,000 weekly gross.
+
+Talk soon,
+Stan
+Truck Provider
+Call/text: (708) 607-2742
+https://truck-provider.com"""
+                client = mail_client(settings2)
+                send_email(client, settings2, email, "Your Truck Provider application — got it", body, account=dict(acct) if acct else None)
+            except Exception as exc:
+                print(f"inbound auto-responder failed for {email}: {type(exc).__name__}: {exc}", flush=True)
         return {"ok": True, "id": cur.lastrowid}
     finally:
         conn.close()
