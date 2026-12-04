@@ -1830,7 +1830,8 @@ async function loadTodayPreview() {
   if (!box) return;
   try {
     const data = await fetchJson('/api/outreach/today-preview');
-    const upcoming = (data.by_hour || []).map(h => `${h.c} around ${h.hour}:00 UTC`).join(' · ');
+    const ctHour = (h) => { let x = (Number(h) - 6 + 24) % 24; const ap = x >= 12 ? 'pm' : 'am'; x = x % 12 || 12; return x + ap; };
+    const upcoming = (data.by_hour || []).map(h => `${h.c} around ${ctHour(h.hour)} CT`).join(' · ');
     box.style.display = 'block';
     box.innerHTML = `<strong>Today:</strong> ${data.sent_today} sent · ${data.total_pending} total pending${upcoming ? ' · next up: ' + upcoming : ''}`;
   } catch (e) { box.style.display = 'none'; }
