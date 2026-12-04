@@ -958,7 +958,7 @@ def mark_reply(conn: sqlite3.Connection, sender: str) -> str:
             "INSERT INTO outreach_leads(dot_number,status,assigned_campaign,notes,created_at,updated_at) VALUES(?,?,?,?,?,?)",
             (dot, "replied", "inbox-monitor", "", ts, ts),
         )
-    conn.execute("UPDATE send_queue SET status='cancelled',error='recipient replied',updated_at=? WHERE dot_number=? AND status='pending'", (ts, ts, dot))
+    conn.execute("UPDATE send_queue SET status='cancelled',error='recipient replied',updated_at=? WHERE dot_number=? AND status='pending'", (ts, dot))
     record_event(conn, dot, "reply_detected", "email", match["template_id"], match["sequence_id"], f"Reply from {sender}")
     return dot
 
