@@ -443,3 +443,53 @@ tbody tr:hover { background: #f8faff; }
 
 /* inputs slightly softer */
 input, select { background: #fff; }
+
+/* ── Mobile deep-fix pass ───────────── */
+@media (max-width: 720px) {
+  h1 { font-size: 26px; letter-spacing: -.03em; }
+  .subtitle { font-size: 13px; }
+  .top-actions { flex-wrap: wrap; gap: 8px; }
+  .top-actions select, .top-actions .button { flex: 1 1 46%; min-width: 0; font-size: 12.5px; padding: 9px 8px; }
+  .nav-tab { padding: 8px 11px; font-size: 12.5px; }
+  .stat-value { font-size: 22px; }
+  .stat-card { padding: 12px 13px; min-height: 76px; }
+  .stat-card .stat-sub { font-size: 10.5px; line-height: 1.35; }
+  #warmupCard .stat-value { font-size: 19px; }
+  #warmupCard .stat-sub { font-size: 10px; }
+  .section-actions { flex-wrap: wrap; gap: 7px; }
+  .section-actions select, .section-actions input { min-width: 0; flex: 1 1 44%; font-size: 12.5px; }
+  .crm-panel { padding: 14px 12px; border-radius: 12px; }
+  table { font-size: 12px; }
+  th, td { padding: 7px 6px; }
+  .bc-row select, .bc-row input { min-width: 0 !important; flex: 1 1 100% !important; }
+  .broadcast-panel .bc-row button { width: 100%; }
+  .reply-row { padding: 10px 11px; }
+  .reply-actions .button { padding: 7px 13px; font-size: 12.5px; }
+  .ana-stat { padding: 10px 8px; }
+  .ana-num { font-size: 19px; }
+  .dash-row { font-size: 13px; }
+  .modal-card, .drawer { width: 96vw !important; max-width: 96vw !important; }
+  .cl-phone { font-size: 20px; }
+  .button { padding: 10px 13px; }
+}
+
+/* ── Reply inbox upgrade ────────────── */
+.reply-row { border-left: 3px solid transparent; }
+.reply-row:hover { border-left-color: var(--brand); }
+.reply-row[data-classification="positive"], .reply-row[data-classification="positive-llm"], .reply-row[data-classification="positive-auto"] { border-left-color: var(--green); background: linear-gradient(90deg, rgba(5,150,105,.045), transparent 40%); }
+.reply-row[data-classification="negative"], .reply-row[data-classification="not_interested"] { border-left-color: #cbd5e1; opacity: .88; }
+.reply-row[data-classification=""] { border-left-color: var(--amber); }
+.reply-actions .button.cls-active-positive { background: var(--green); color: #fff; border-color: var(--green); }
+.reply-context { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.reply-ai-draft { box-shadow: 0 1px 5px rgba(124,58,237,.25); }
+
+/* ── Funnel editor width fixes ──────── */
+.step-row select.step-template-b { max-width: 190px; flex: 0 1 190px; }
+.step-row input.step-delay { width: 58px; flex: 0 0 58px; text-align: center; }
+.step-row { align-items: center; }
+.step-num { flex: 0 0 auto; }
+
+/* ── Topbar refinement ──────────────── */
+.app-nav { scrollbar-width: thin; }
+.app-nav::-webkit-scrollbar { height: 5px; }
+.app-nav::-webkit-scrollbar-thumb { background: #c7d2fe; border-radius: 4px; }
