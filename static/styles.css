@@ -764,3 +764,13 @@ html.dark .broadcast-bar, html.dark .bc-strip { background: #131c2e; border-colo
 html.dark ::placeholder { color: #4b5a72; }
 html.dark .seg-wrap, html.dark .segmented { background: #101828; border-color: #2c3a55; }
 html.dark .segmented button { color: #8b98ad; }
+
+html.dark .qs-pill { background: #1a2538; border-color: #2c3a55; color: #94a3b8; }
+html.dark .qs-pill strong { color: #f1f5f9; }
+html.dark .wa-btn { background: #1a2538; border-color: #2c3a55; color: #e2e8f0; }
+html.dark .wa-btn:hover { border-color: var(--brand); }
+html.dark .warm-leads-box { background: #122417; border-color: #1d4a30; }
+html.dark .warm-leads-box .wa-btn { background: #1a2538; }
+html.dark #todayStrip, html.dark .today-line, html.dark div.today-strip { background: #131c2e; color: #cbd5e1; border-color: #26334a; }
+html.dark .att-card, html.dark .attention-row, html.dark .needs-row { background: #162032; border-color: #2c3a55; color: #e2e8f0; }
+html.dark .engagement-badge, html.dark .eng-pill { background: #162032; color: #a5b4fc; border-color: #2c3a55; }
