@@ -1280,6 +1280,7 @@ async function loadSesAnalytics() {
     h += `<div class="ana-sec ana-foot">Totals: ${t.sent || 0} sent · ${t.opened || 0} opened · ${t.total_opens || 0} total opens · ${t.clicked || 0} clicked · ${t.replied || 0} replied · ${t.bounced || 0} bounced &nbsp;·&nbsp; Queue: ${q.pending || 0} pending · ${q.sent || 0} sent · ${q.cancelled || 0} cancelled · ${q.failed || 0} failed</div>`;
 
     els.sesAnalytics.innerHTML = h;
+    loadOpenHeatmap().catch(() => {});
   } catch (e) {
     els.sesAnalytics.textContent = e.message;
   }
@@ -1713,6 +1714,35 @@ async function loadActivity() {
       return `<div class="activity-row"><span class="activity-time">${esc((r.created_at || '').replace('T',' ').slice(0,19))}</span><span class="activity-dot">${icon}</span><span class="activity-notes"><strong>${esc(r.event_type)}</strong> — ${esc(r.company || r.dot_number || '')}${r.notes ? ' · ' + esc((r.notes || '').slice(0,150)) : ''}</span></div>`;
     }).join('') || '<div class="empty">No activity yet.</div>';
   } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+
+async function loadOpenHeatmap() {
+  const host = $('sesAnalytics');
+  if (!host) return;
+  try {
+    const d = await fetchJson('/api/ses/open-heatmap');
+    if (!d.total) return;
+    const days = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+    const max = Math.max(1, ...d.grid.flat());
+    let rowsHtml = '';
+    for (let wd = 0; wd < 7; wd++) {
+      const cells = [];
+      for (let h = 7; h <= 19; h++) {
+        const v = d.grid[wd][h];
+        const intensity = v / max;
+        cells.push(`<div class="hm-cell" style="opacity:${v ? (0.25 + 0.75 * intensity) : 0.08}" title="${days[wd]} ${h}:00 CT — ${v} opens">${v || ''}</div>`);
+      }
+      rowsHtml += `<div class="hm-row"><span class="hm-day">${days[wd]}</span>${cells.join('')}</div>`;
+    }
+    const hours = Array.from({length: 13}, (_, i) => `<span class="hm-hr">${i + 7}</span>`).join('');
+    const wrap = document.createElement('div');
+    wrap.className = 'ana-sec';
+    wrap.innerHTML = `<h4>When carriers actually open (Central time, human opens only)</h4>
+      <div class="hm-wrap"><div class="hm-row hm-head"><span class="hm-day"></span>${hours}</div>${rowsHtml}</div>
+      <div class="ana-note" style="margin-top:6px">${d.total} human opens in 45 days · peak hour ${d.best_hour_ct}:00 CT — send window already covers 7am-7pm; this map shows where concentration builds as data accumulates.</div>`;
+    host.appendChild(wrap);
+  } catch (e) { /* non-fatal */ }
 }
 
 async function loadTodayPreview() {

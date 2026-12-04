@@ -3172,6 +3172,44 @@ def sent_message_body(message_id: int):
 
 
 @router.get("/api/ses/period-stats")
+
+@router.get("/api/ses/open-heatmap")
+def open_heatmap():
+    """Mailchimp STO foundation: human opens by hour-of-day (CT) and weekday, bot-filtered."""
+    conn = connect()
+    try:
+        rows_out = conn.execute(
+            """
+            SELECT opened_at FROM sent_messages
+            WHERE opened_at IS NOT NULL AND coalesce(bot_open,0)=0 AND opened_at >= datetime('now','-45 days')
+            """
+        ).fetchall()
+        # hour x weekday grid, times stored UTC — convert to CT (UTC-6 standard)
+        grid = [[0] * 24 for _ in range(7)]
+        total = 0
+        for r in rows_out:
+            ts = r["opened_at"] or ""
+            try:
+                from datetime import datetime, timedelta
+                dt = datetime.fromisoformat(ts.replace("Z", "+00:00").replace(" ", "T"))
+                if dt.tzinfo is None:
+                    pass
+                ct = dt - timedelta(hours=6)
+                grid[ct.weekday()][ct.hour] += 1
+                total += 1
+            except Exception:
+                continue
+        best_hour, best_count = -1, 0
+        for wd in range(7):
+            for h in range(24):
+                if grid[wd][h] > best_count:
+                    best_count = grid[wd][h]
+                    best_hour = h
+        return {"grid": grid, "total": total, "best_hour_ct": best_hour, "best_count": best_count}
+    finally:
+        conn.close()
+
+
 def period_stats(period: str = "today"):
     conn = connect()
     try:

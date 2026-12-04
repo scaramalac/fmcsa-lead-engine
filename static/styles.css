@@ -493,3 +493,10 @@ input, select { background: #fff; }
 .app-nav { scrollbar-width: thin; }
 .app-nav::-webkit-scrollbar { height: 5px; }
 .app-nav::-webkit-scrollbar-thumb { background: #c7d2fe; border-radius: 4px; }
+
+/* ── Open heatmap ───────────────────── */
+.hm-wrap { display: flex; flex-direction: column; gap: 3px; margin-top: 8px; }
+.hm-row { display: flex; gap: 3px; align-items: center; }
+.hm-day { width: 34px; font-size: 10.5px; color: var(--muted); font-weight: 700; flex: 0 0 34px; }
+.hm-cell { flex: 1; height: 22px; background: var(--brand); border-radius: 4px; font-size: 9.5px; color: #fff; display: flex; align-items: center; justify-content: center; min-width: 0; }
+.hm-head .hm-hr { flex: 1; font-size: 9px; color: var(--muted); text-align: center; }
