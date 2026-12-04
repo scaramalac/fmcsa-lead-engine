@@ -1,0 +1,190 @@
+"""Behavioral suppression tests — fourth-pass audit item 3.
+
+These exercise the REAL functions (perform_unsubscribe, process_send_queue,
+process_ses_payload, mark_reply) against throwaway DB copies with a fake SES
+client. No network, no production data — schema cloned from a DB copy.
+"""
+import os, sys, sqlite3, shutil, tempfile, json
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+DONOR = "/tmp/outreach-test.db"
+
+@pytest.fixture()
+def env(tmp_path, monkeypatch):
+    """Isolated outreach.db (schema from donor copy) + minimal fake fmcsa db."""
+    odb = tmp_path / "outreach.db"
+    donor = sqlite3.connect(DONOR)
+    schema = donor.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL").fetchall()
+    donor.close()
+    conn = sqlite3.connect(str(odb))
+    for (ddl,) in schema:
+        try:
+            conn.execute(ddl)
+        except Exception:
+            pass
+    conn.commit()
+    conn.close()
+
+    fdb = tmp_path / "fmcsa.db"
+    fc = sqlite3.connect(str(fdb))
+    fc.execute("CREATE TABLE leads(dot_number TEXT, docket_number TEXT, legal_name TEXT, dba_name TEXT, company_officer TEXT, email_address TEXT, phone TEXT, cell_phone TEXT, power_units INTEGER, truck_units INTEGER, total_drivers INTEGER, classdef TEXT, carrier_operation TEXT, phy_street TEXT, phy_city TEXT, phy_state TEXT, phy_zip TEXT, phy_country TEXT, add_date TEXT, mcs150_date TEXT, authority_grant_date TEXT, authority_status TEXT, authority_type TEXT)")
+    fc.execute("INSERT INTO leads(dot_number,email_address,legal_name,phy_state,power_units) VALUES('DOT1','carrier@example.com','Test Carrier','TX',1)")
+    fc.commit()
+    fc.close()
+
+    import app.outreach as outreach
+    import app.ses as ses
+    monkeypatch.setattr(outreach, "OUTREACH_DB_PATH", odb)
+    monkeypatch.setattr(outreach, "FMCSA_DB_PATH", fdb)
+    monkeypatch.setattr(ses, "OUTREACH_DB_PATH", odb, raising=False)
+    monkeypatch.setattr(ses, "FMCSA_DB_PATH", fdb, raising=False)
+
+    def db():
+        c = sqlite3.connect(str(odb), timeout=15)
+        c.row_factory = sqlite3.Row
+        c.execute("PRAGMA busy_timeout=15000")
+        return c
+    return {"odb": odb, "db": db, "ses": ses, "outreach": outreach}
+
+
+def seed_send(env, recipient="carrier@example.com", dot="DOT1"):
+    conn = env["db"]()
+    ts = "2026-12-04 10:00:00"
+    conn.execute(
+        "INSERT INTO sent_messages(dot_number,recipient,subject,body,status,tracking_token,created_at) VALUES(?,?,?,?,?,?,?)",
+        (dot, recipient, "subj", "body", "sent", "tok123", ts),
+    )
+    conn.execute(
+        "INSERT INTO outreach_leads(dot_number,status,assigned_campaign,notes,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+        (dot, "follow_up", "main", "", ts, ts),
+    )
+    conn.execute(
+        "INSERT INTO send_queue(dot_number,recipient,subject,body,status,scheduled_at,created_at,updated_at,step_order) VALUES(?,?,?,?,?,?,?,?,?)",
+        (dot, recipient, "follow up", "body", "pending", ts, ts, ts, 2),
+    )
+    conn.commit()
+    conn.close()
+
+
+def test_unsubscribe_suppresses_and_cancels_queue(env):
+    """bounce/complaint/unsub -> suppressed + pending queue cancelled (behavioral)."""
+    seed_send(env)
+    email = env["ses"].perform_unsubscribe("tok123")
+    assert email == "carrier@example.com"
+    conn = env["db"]()
+    lead = conn.execute("SELECT status FROM outreach_leads WHERE dot_number='DOT1'").fetchone()
+    assert lead["status"] == "do_not_contact", f"lead not suppressed: {lead['status']}"
+    q = conn.execute("SELECT status, error FROM send_queue WHERE dot_number='DOT1'").fetchone()
+    assert q["status"] == "cancelled", f"queue row not cancelled: {dict(q)}"
+    conn.close()
+
+
+def test_ses_bounce_payload_suppresses(env):
+    """hard bounce event -> suppress_email + bounced_at recorded."""
+    seed_send(env)
+    conn = env["db"]()
+    conn.execute("ATTACH DATABASE ? AS fmcsa", (str(env["odb"]).replace("outreach.db", "fmcsa.db"),))
+    payload = {
+        "notificationType": "Bounce",
+        "bounce": {"bounceType": "Permanent", "bouncedRecipients": [{"emailAddress": "carrier@example.com"}]},
+        "mail": {"messageId": "x", "headers": []},
+    }
+    env["ses"].process_ses_payload(conn, payload)
+    conn.commit()
+    lead = conn.execute("SELECT status FROM outreach_leads WHERE dot_number='DOT1'").fetchone()
+    assert lead["status"] == "do_not_contact", f"bounce did not suppress: {lead['status']}"
+    sm = conn.execute("SELECT bounced_at FROM sent_messages WHERE dot_number='DOT1'").fetchone()
+    assert sm["bounced_at"], "bounced_at not recorded"
+    conn.close()
+
+
+def test_ses_complaint_payload_suppresses(env):
+    seed_send(env)
+    conn = env["db"]()
+    conn.execute("ATTACH DATABASE ? AS fmcsa", (str(env["odb"]).replace("outreach.db", "fmcsa.db"),))
+    payload = {
+        "notificationType": "Complaint",
+        "complaint": {"complainedRecipients": [{"emailAddress": "carrier@example.com"}]},
+        "mail": {"messageId": "x", "headers": []},
+    }
+    env["ses"].process_ses_payload(conn, payload)
+    conn.commit()
+    lead = conn.execute("SELECT status FROM outreach_leads WHERE dot_number='DOT1'").fetchone()
+    assert lead["status"] == "do_not_contact", f"complaint did not suppress: {lead['status']}"
+    conn.close()
+
+
+def test_reply_stops_sequence(env):
+    """reply -> mark_reply cancels all pending queue rows for that dot."""
+    seed_send(env)
+    conn = env["db"]()
+    conn.execute("ATTACH DATABASE ? AS fmcsa", (str(env["odb"]).replace("outreach.db", "fmcsa.db"),))
+    dot = env["ses"].mark_reply(conn, "carrier@example.com")
+    conn.commit()
+    assert dot == "DOT1"
+    q = conn.execute("SELECT status FROM send_queue WHERE dot_number='DOT1'").fetchone()
+    assert q["status"] == "cancelled", f"pending sequence not stopped on reply: {q['status']}"
+    sm = conn.execute("SELECT replied_at FROM sent_messages WHERE dot_number='DOT1'").fetchone()
+    assert sm["replied_at"], "replied_at not recorded"
+    conn.close()
+
+
+def test_send_time_recheck_cancels_suppressed_race(env, monkeypatch):
+    """RACE: row enqueued while lead was active; lead suppressed before send.
+    process_send_queue must cancel at send time and NEVER call SES."""
+    seed_send(env)
+    # lead becomes do_not_contact AFTER enqueue (the race)
+    conn = env["db"]()
+    conn.execute("UPDATE outreach_leads SET status='do_not_contact' WHERE dot_number='DOT1'")
+    # make row due now
+    conn.execute("UPDATE send_queue SET scheduled_at='2020-01-01 00:00:00' WHERE dot_number='DOT1'")
+    conn.commit()
+    conn.close()
+
+    calls = []
+    class FakeSes:
+        def send_email(self, **kw):
+            calls.append(kw)
+            return {"MessageId": "fake"}
+    monkeypatch.setattr(env["ses"], "ses_client", lambda settings: FakeSes())
+
+    env["ses"].process_send_queue(max_items=1)
+    conn = env["db"]()
+    q = conn.execute("SELECT status, error FROM send_queue WHERE dot_number='DOT1'").fetchone()
+    assert q["status"] == "cancelled", f"row not cancelled at send time: {dict(q)}"
+    assert "suppressed" in (q["error"] or ""), f"wrong error: {q['error']}"
+    assert not calls, "SES send_email was called for a suppressed lead — RACE HOLE"
+    conn.close()
+
+
+def test_send_time_recheck_allows_clean_lead(env, monkeypatch):
+    """control: an active lead's due row DOES send (proves the harness itself works)."""
+    seed_send(env)
+    conn = env["db"]()
+    conn.execute("UPDATE send_queue SET scheduled_at='2020-01-01 00:00:00' WHERE dot_number='DOT1'")
+    conn.execute("UPDATE outreach_leads SET status='follow_up' WHERE dot_number='DOT1'")
+    # sender account + settings needed for send path
+    ts = "2026-12-04 10:00:00"
+    conn.execute(
+        "INSERT OR REPLACE INTO sender_accounts(label,sender_email,sender_name,smtp_username,app_password,reply_to,daily_limit,enabled,created_at,provider) VALUES('t','ali@truck-provider.com','Ali','u','p','stan@truckprovider.com',200,1,?,'ses')",
+        (ts,),
+    )
+    for k, v in [("sender_email", "ali@truck-provider.com"), ("sender_name", "Ali"), ("region", "us-east-2"), ("aws_access_key_id", "x"), ("aws_secret_access_key", "x"), ("base_url", "https://portal.truck-provider.com"), ("postal_address", "123 Test St")]:
+        conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES(?,?,?)", (k, v, ts))
+    conn.commit()
+    conn.close()
+
+    calls = []
+    class FakeSes:
+        def send_email(self, **kw):
+            calls.append(kw)
+            return {"MessageId": "fake"}
+    monkeypatch.setattr(env["ses"], "ses_client", lambda settings: FakeSes())
+    env["ses"].process_send_queue(max_items=1)
+    conn = env["db"]()
+    q = conn.execute("SELECT status FROM send_queue WHERE dot_number='DOT1'").fetchone()
+    assert q["status"] == "sent", f"clean row did not send: {q['status']}"
+    assert len(calls) == 1, "SES not called for a clean send"
+    conn.close()

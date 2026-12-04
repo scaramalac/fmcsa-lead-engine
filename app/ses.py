@@ -2543,7 +2543,7 @@ def process_ses_payload(conn: sqlite3.Connection, payload: dict[str, Any]) -> di
     if notification_type == "Bounce":
         bounce = message.get("bounce", {})
         permanent = bounce.get("bounceType") == "Permanent"
-        recipients = [r.get("emailAddress", "") for r in bounce.get("recipients", [])]
+        recipients = [r.get("emailAddress", "") for r in (bounce.get("bouncedRecipients") or bounce.get("recipients") or [])]
     elif notification_type == "Complaint":
         recipients = [r.get("emailAddress", "") for r in message.get("complaint", {}).get("complainedRecipients", [])]
         permanent = True
@@ -2708,7 +2708,7 @@ async def receive_ses_events(request: Request):
             if notification_type == "Bounce":
                 bounce = message.get("bounce", {})
                 permanent = bounce.get("bounceType") == "Permanent"
-                recipients = [r.get("emailAddress", "") for r in bounce.get("recipients", [])]
+                recipients = [r.get("emailAddress", "") for r in (bounce.get("bouncedRecipients") or bounce.get("recipients") or [])]
             elif notification_type == "Complaint":
                 recipients = [r.get("emailAddress", "") for r in message.get("complaint", {}).get("complainedRecipients", [])]
                 permanent = True
