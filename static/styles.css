@@ -635,3 +635,7 @@ th, td { padding: 8px 10px; }
 .notif-head { padding: 10px 13px 6px; font-weight: 800; font-size: 12px; color: #0f172a; border-bottom: 1px solid #f1f5f9; display: flex; justify-content: space-between; align-items: center; }
 .notif-markread { background: none; border: none; color: #6366f1; font-size: 11px; cursor: pointer; font-weight: 600; }
 .notif-empty { padding: 22px; text-align: center; color: #94a3b8; font-size: 12.5px; }
+.triage-focus { outline: 2px solid #6366f1; outline-offset: -2px; border-radius: 10px; }
+.kbd-hint { font-size: 11px; color: #94a3b8; padding: 8px 18px 0; }
+.kbd-hint b { color: #64748b; background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 4px; padding: 0 4px; font-weight: 700; }
+@media (max-width: 900px) { .kbd-hint { display: none; } }

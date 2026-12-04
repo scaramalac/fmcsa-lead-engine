@@ -2144,6 +2144,35 @@ function wireCrmEvents() {
       panel.classList.add('hidden');
     }
   });
+  // ── Reply inbox keyboard triage ──
+  let triageIdx = -1;
+  function replyRows() { return [...document.querySelectorAll('#sesReplies .reply-row')]; }
+  function triageHighlight() {
+    replyRows().forEach((r, i) => r.classList.toggle('triage-focus', i === triageIdx));
+    const rows = replyRows();
+    if (rows[triageIdx]) rows[triageIdx].scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+  function triageClick(sel) {
+    const row = replyRows()[triageIdx];
+    if (!row) return;
+    const btn = row.querySelector(sel);
+    if (btn) btn.click();
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.target.matches('input, textarea, select') || e.target.isContentEditable) return;
+    const rows = replyRows();
+    if (!rows.length) return;
+    const k = e.key.toLowerCase();
+    if (k === 'j') { triageIdx = Math.min(triageIdx + 1, rows.length - 1); triageHighlight(); e.preventDefault(); }
+    else if (k === 'k') { triageIdx = Math.max(triageIdx - 1, 0); triageHighlight(); e.preventDefault(); }
+    else if (triageIdx >= 0 && k === 'p') { triageClick('[data-cls="positive"]'); }
+    else if (triageIdx >= 0 && k === 'n') { triageClick('[data-cls="negative"]'); }
+    else if (triageIdx >= 0 && k === 'x') { triageClick('[data-cls="not_interested"]'); }
+    else if (triageIdx >= 0 && k === 'd') { triageClick('.reply-ai-draft'); }
+    else if (triageIdx >= 0 && k === 'r') { triageClick('.reply-compose'); }
+    else if (triageIdx >= 0 && k === 'e') { triageClick('.reply-expand'); }
+  });
+
   pollNotifs();
   setInterval(pollNotifs, 60000);
 
