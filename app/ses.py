@@ -89,6 +89,9 @@ SETTING_KEYS = {
     "seq_for_status_none",
     "seq_for_status_other",
     "switch_funnel_on_status_change",
+    "alert_sms_number",
+    "alert_email_enabled",
+    "alert_sms_enabled",
 }
 
 DEFAULT_SETTINGS = {
@@ -135,6 +138,9 @@ DEFAULT_SETTINGS = {
     "seq_for_status_none": "",
     "seq_for_status_other": "",
     "switch_funnel_on_status_change": "0",
+    "alert_sms_number": "",
+    "alert_email_enabled": "1",
+    "alert_sms_enabled": "1",
     "shared_address_threshold": "3",
 }
 
@@ -2956,6 +2962,10 @@ async def staggered_sender_loop() -> None:
             except Exception:
                 pass
             try:
+                await asyncio.to_thread(maybe_evaluate_alerts)
+            except Exception:
+                pass
+            try:
                 def _stall():
                     c = connect()
                     try:
@@ -3184,6 +3194,27 @@ def delete_sender_account(account_id: int):
         conn.close()
 
 
+_last_alert_eval = 0.0
+
+
+def maybe_evaluate_alerts() -> None:
+    global _last_alert_eval
+    if time.time() - _last_alert_eval < 300:
+        return
+    _last_alert_eval = time.time()
+    try:
+        from app import alerts as _alerts
+        conn = connect()
+        try:
+            out = _alerts.evaluate(conn, ses_settings(conn), str(FMCSA_DB_PATH))
+            if out["fired"] or out["cleared"]:
+                print(f"ALERTS: fired={out['fired']} cleared={out['cleared']}", flush=True)
+        finally:
+            conn.close()
+    except Exception as exc:
+        print(f"ALERT EVAL ERROR: {exc}", flush=True)
+
+
 def enforce_domain_health(conn: sqlite3.Connection) -> list[str]:
     paused = []
     try:
@@ -3217,6 +3248,11 @@ def enforce_domain_health(conn: sqlite3.Connection) -> list[str]:
                 )
                 conn.commit()
                 paused.append(dom)
+                try:
+                    from app import alerts as _alerts
+                    _alerts.fire_alert(conn, ses_settings(conn), "auto_pause", "domain:" + dom, f"Domain {dom} auto-paused: {bnc}/{total} bounces ({round(100*bnc/total,1)}%) over 3 days.")
+                except Exception:
+                    pass
     return paused
 
 
@@ -3256,6 +3292,11 @@ def enforce_status_health(conn: sqlite3.Connection) -> list[str]:
                 )
                 conn.commit()
                 paused.append(key)
+                try:
+                    from app import alerts as _alerts
+                    _alerts.fire_alert(conn, ses_settings(conn), "auto_pause", "status:" + key, f"Authority status '{key}' auto-paused: bounce rate {round(100*brate,1)}% ({bnc}/{total}). Flip it back on in Settings when fixed.")
+                except Exception:
+                    pass
     except Exception as exc:
         print(f"STATUS HEALTH ERROR: {exc}", flush=True)
     return paused

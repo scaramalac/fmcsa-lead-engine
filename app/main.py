@@ -97,7 +97,7 @@ async def body_size_guard(request, call_next):
 
 @app.middleware("http")
 async def public_access_guard(request, call_next):
-    open_paths = request.url.path == "/api/ses/events" or request.url.path.startswith("/api/track/open/") or request.url.path.startswith("/api/unsub/") or request.url.path.startswith("/api/click/") or request.url.path.startswith("/auth/") or (request.url.path == "/api/inbound-leads" and request.method == "POST")
+    open_paths = request.url.path == "/health" or request.url.path == "/api/ses/events" or request.url.path.startswith("/api/track/open/") or request.url.path.startswith("/api/unsub/") or request.url.path.startswith("/api/click/") or request.url.path.startswith("/auth/") or (request.url.path == "/api/inbound-leads" and request.method == "POST")
     if open_paths:
         return await call_next(request)
     if auth_configured():
@@ -502,6 +502,21 @@ def export_csv(
     return StreamingResponse(iter([output.getvalue()]), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
 
+@app.get("/health")
+def health():
+    import sqlite3 as _sq
+    try:
+        conn = _sq.connect(str(OUTREACH_DB_PATH), timeout=10)
+        conn.row_factory = _sq.Row
+        try:
+            from app import alerts as _alerts
+            return _alerts.health_report(conn, str(OUTREACH_DB_PATH))
+        finally:
+            conn.close()
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)[:200]}
+
+
 @app.get("/api/audit-log")
 def audit_log_api(action: str = "", limit: int = 200):
     from app import authx
@@ -515,7 +530,19 @@ def audit_log_api(action: str = "", limit: int = 200):
         else:
             rows = conn.execute("SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (min(limit, 1000),)).fetchall()
         actions = [r[0] for r in conn.execute("SELECT DISTINCT action FROM audit_log ORDER BY action").fetchall()]
-        return {"rows": [dict(r) for r in rows], "actions": actions}
+        out_rows = [dict(r) for r in rows]
+        try:
+            from app import alerts as _alerts
+            _alerts.ensure_schema(conn)
+            arows = conn.execute("SELECT alert_type, message, created_at, cleared_at FROM alerts ORDER BY id DESC LIMIT 50").fetchall()
+            for a in arows:
+                out_rows.append({"id": 0, "created_at": a["created_at"], "email": "system", "action": "alert:" + a["alert_type"], "detail": (a["message"] or "")[:150] + (" [cleared]" if a["cleared_at"] else ""), "ip": ""})
+            out_rows.sort(key=lambda r: r.get("created_at") or "", reverse=True)
+        except Exception:
+            pass
+        if "alert" not in actions:
+            actions.append("alert")
+        return {"rows": out_rows[:250], "actions": actions}
     finally:
         conn.close()
 
@@ -536,6 +563,14 @@ def refresh_worker():
         refresh_state["log_tail"] = "\n".join(lines[-20:])
     code = proc.wait()
     refresh_state.update({"running": False, "finished_at": datetime.utcnow().isoformat() + "Z", "returncode": code})
+    try:
+        import sqlite3 as _sq
+        rc_conn = _sq.connect(str(OUTREACH_DB_PATH), timeout=10)
+        rc_conn.execute("INSERT INTO settings(key,value,updated_at) VALUES('last_refresh_rc',?,datetime('now')) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at", (str(code),))
+        rc_conn.commit()
+        rc_conn.close()
+    except Exception:
+        pass
     if code == 0:
         try:
             from app import outreach as _out

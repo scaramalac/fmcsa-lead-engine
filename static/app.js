@@ -2744,6 +2744,9 @@ async function loadAutomationSettings() {
     if ($('aqShareInactive')) $('aqShareInactive').value = m.aq_share_inactive || 10;
     if ($('aqShareOther')) $('aqShareOther').value = m.aq_share_other || 5;
     if ($('switchFunnelOnChange')) $('switchFunnelOnChange').checked = (m.switch_funnel_on_status_change || '0') === '1';
+    if ($('alertSmsNumber')) $('alertSmsNumber').value = m.alert_sms_number || '';
+    if ($('alertEmailEnabled')) $('alertEmailEnabled').value = m.alert_email_enabled || '1';
+    if ($('alertSmsEnabled')) $('alertSmsEnabled').value = m.alert_sms_enabled || '1';
     const grid = $('seqMapGrid');
     if (grid && !grid.dataset.built) {
       grid.dataset.built = '1';
@@ -2904,6 +2907,9 @@ function wireAutomation() {
         aq_share_inactive: $('aqShareInactive').value,
         aq_share_other: $('aqShareOther').value,
         switch_funnel_on_status_change: $('switchFunnelOnChange').checked ? '1' : '0',
+        alert_sms_number: $('alertSmsNumber').value,
+        alert_email_enabled: $('alertEmailEnabled').value,
+        alert_sms_enabled: $('alertSmsEnabled').value,
         seq_for_status_active: $('seqMap_active')?.value || '',
         seq_for_status_pending: $('seqMap_pending')?.value || '',
         seq_for_status_inactive: $('seqMap_inactive')?.value || '',
