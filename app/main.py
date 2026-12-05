@@ -51,8 +51,29 @@ app.include_router(ses_router)
 app.include_router(google_auth_router)
 
 
+def run_startup_migrations():
+    """Run every idempotent schema migration at boot so no column depends on first enrollment."""
+    try:
+        from app import outreach as _out
+        _out.init_outreach_db()
+    except Exception as exc:
+        print(f"startup migration error: {exc}", flush=True)
+    try:
+        from app import outreach as _out
+        from app import ses as _ses
+        conn = _out.connect()
+        try:
+            _ses._ensure_schema(conn)
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as exc:
+        print(f"startup migration (ses) error: {exc}", flush=True)
+
+
 @app.on_event("startup")
 async def start_background_workers():
+    run_startup_migrations()
     start_staggered_sender(app)
 
 
@@ -434,6 +455,18 @@ def refresh_worker():
         refresh_state["log_tail"] = "\n".join(lines[-20:])
     code = proc.wait()
     refresh_state.update({"running": False, "finished_at": datetime.utcnow().isoformat() + "Z", "returncode": code})
+    if code == 0:
+        try:
+            from app import outreach as _out
+            from app import ses as _ses
+            conn = _out.connect()
+            try:
+                n = _ses.rebuild_email_counts(conn)
+                print(f"email carrier counts rebuilt after ingest: {n} rows", flush=True)
+            finally:
+                conn.close()
+        except Exception as exc:
+            print(f"post-ingest email counts rebuild error: {exc}", flush=True)
 
 
 @app.post("/api/refresh")

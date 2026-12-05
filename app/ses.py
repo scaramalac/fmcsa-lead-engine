@@ -1109,6 +1109,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "ALTER TABLE outreach_leads ADD COLUMN paused_until TEXT",
         "ALTER TABLE outreach_leads ADD COLUMN duplicate_of TEXT",
         "ALTER TABLE sent_messages ADD COLUMN ooo_at TEXT",
+        "CREATE TABLE IF NOT EXISTS email_carrier_counts (email TEXT PRIMARY KEY, carriers INTEGER NOT NULL DEFAULT 0, rebuilt_at TEXT)",
     ):
         try:
             conn.execute(stmt)
@@ -1116,11 +1117,51 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             pass
 
 
+def rebuild_email_counts(conn: sqlite3.Connection) -> int:
+    """One-pass rebuild of normalized email -> carrier count from the fmcsa registry.
+    Called after ingest/refresh and lazily when the table is empty."""
+    _ensure_schema(conn)
+    try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+    except Exception:
+        pass
+    try:
+        conn.execute("DELETE FROM email_carrier_counts")
+        conn.execute(
+            "INSERT INTO email_carrier_counts(email,carriers,rebuilt_at) "
+            "SELECT lower(trim(email_address)), count(*), datetime('now') FROM fmcsa.leads "
+            "WHERE email_address IS NOT NULL AND trim(email_address) != '' GROUP BY lower(trim(email_address))"
+        )
+        conn.commit()
+        row = conn.execute("SELECT count(*) c FROM email_carrier_counts").fetchone()
+        return int(row["c"] or 0) if row else 0
+    except Exception as exc:
+        print(f"email counts rebuild error: {exc}", flush=True)
+        return 0
+
+
+def _email_counts_ready(conn: sqlite3.Connection) -> bool:
+    try:
+        row = conn.execute("SELECT count(*) c FROM email_carrier_counts").fetchone()
+        return bool(row and int(row["c"] or 0) > 1000)
+    except Exception:
+        return False
+
+
 def shared_carrier_count(conn: sqlite3.Connection, email: str) -> int:
     """How many fmcsa lead records share this email (filing-agent detection)."""
     em = (email or "").strip().lower()
     if not em or "@" not in em:
         return 0
+    _ensure_schema(conn)
+    try:
+        row = conn.execute("SELECT carriers c FROM email_carrier_counts WHERE email=?", (em,)).fetchone()
+        if row is not None:
+            return int(row["c"] or 0)
+        if _email_counts_ready(conn):
+            return 0
+    except Exception:
+        pass
     try:
         conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
     except Exception:
@@ -2136,6 +2177,9 @@ def auto_queue_leads() -> int:
         seq = conn.execute("SELECT id FROM sequences WHERE active=1 ORDER BY id LIMIT 1").fetchone()
         if not seq:
             return 0
+        _ensure_schema(conn)
+        if not _email_counts_ready(conn):
+            rebuild_email_counts(conn)
         seq_id = seq["id"]
         cutoff = (date.today() - timedelta(days=270)).isoformat()
         shared_threshold = max(2, int(get_setting(conn, "shared_address_threshold") or 3))
@@ -2149,7 +2193,7 @@ def auto_queue_leads() -> int:
               AND coalesce(l.authority_status,'') = 'Active'
               AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
               AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)
-              AND (SELECT count(*) FROM fmcsa.leads l2 WHERE lower(trim(l2.email_address))=lower(trim(l.email_address))) < ?
+              AND coalesce((SELECT carriers FROM email_carrier_counts ecc WHERE ecc.email=lower(trim(l.email_address))), 1) < ?
             ORDER BY l.qualifying_date DESC LIMIT ?
             """,
             (cutoff, shared_threshold, remaining * 3),

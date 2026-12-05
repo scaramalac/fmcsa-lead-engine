@@ -1991,7 +1991,7 @@ async function loadDashboard() {
           strip.style.display = 'flex';
           strip.style.alignItems = 'center';
           strip.style.gap = '8px';
-          strip.querySelector('.unworked-body').addEventListener('click', () => switchView('sendingView'));
+          strip.querySelector('.unworked-body').addEventListener('click', () => switchView('inboxView'));
           strip.querySelector('.unworked-close').addEventListener('click', (e) => {
             e.stopPropagation();
             localStorage.setItem('unworkedStripDismissed', rowIds);
@@ -2003,14 +2003,10 @@ async function loadDashboard() {
     }
     const labels = {today: 'sent today', week: 'sent this week', month: 'sent this month', all: 'sent all time'};
     const stats = [
-      [ps ? ps.sent : (today ? today.sent_today : '—'), labels[period] || 'sent', '', 'sendingView'],
-      [ps ? ps.open_rate + '%' : '—', 'open rate', '', 'sendingView'],
-      [ps ? ps.replied : '—', 'replies', (ps && ps.replied) ? 'good' : '', 'sendingView'],
-      [unclassified.length, 'replies to classify', unclassified.length ? 'warn' : '', 'sendingView'],
+      [unclassified.length, 'replies to classify', unclassified.length ? 'warn' : '', 'inboxView'],
+      [ps ? ps.positive : 0, 'positive replies', (ps && ps.positive) ? 'good' : '', 'inboxView'],
       [hot, 'hot pipeline', hot ? 'good' : '', 'pipelineView'],
-      [ps ? ps.positive : 0, 'positive replies', (ps && ps.positive) ? 'good' : '', 'sendingView'],
       [ps ? ps.inbound : 0, 'inbound applications', (ps && ps.inbound) ? 'good' : '', 'inboundView'],
-      [ps ? ps.bounced : '—', 'bounced', (ps && ps.bounced) ? 'bad' : '', 'sendingView'],
       [signed ? signed.count : 0, 'signed carriers', (signed && signed.count) ? 'good' : '', 'pipelineView'],
     ];
     $('dashStats').innerHTML = stats.map(([n, l, cls, view]) =>
@@ -2029,7 +2025,7 @@ async function loadDashboard() {
     }
 
     $('dashReplies').innerHTML = unclassified.length
-      ? unclassified.slice(0, 5).map(r => `<div class="dash-row" data-goto="sendingView"><div><strong>${esc(r.company_name || r.sender)}</strong><div class="muted">${esc((r.snippet || '').slice(0, 90))}</div></div><span class="muted">${esc((r.created_at || '').slice(5, 10))}</span></div>`).join('')
+      ? unclassified.slice(0, 5).map(r => `<div class="dash-row" data-goto="inboxView"><div><strong>${esc(r.company_name || r.sender)}</strong><div class="muted">${esc((r.snippet || '').slice(0, 90))}</div></div><span class="muted">${esc((r.created_at || '').slice(5, 10))}</span></div>`).join('')
       : '<div class="dash-empty">Inbox zero — nothing waiting.</div>';
 
     const warmRows = (warm.rows || []).slice(0, 5);

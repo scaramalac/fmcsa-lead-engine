@@ -171,7 +171,6 @@ def init_outreach_db() -> None:
                 created_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_outreach_status ON outreach_leads(status);
-            CREATE INDEX IF NOT EXISTS idx_outreach_followup ON outreach_leads(next_follow_up);
             CREATE INDEX IF NOT EXISTS idx_events_dot ON outreach_events(dot_number, created_at);
             CREATE INDEX IF NOT EXISTS idx_sent_messages_created ON sent_messages(created_at);
             CREATE INDEX IF NOT EXISTS idx_sent_dot ON sent_messages(dot_number);
@@ -202,12 +201,27 @@ def init_outreach_db() -> None:
         if "sender_account_id" not in queue_columns:
             conn.execute("ALTER TABLE send_queue ADD COLUMN sender_account_id INTEGER")
         lead_cols = {row["name"] for row in conn.execute("PRAGMA table_info(outreach_leads)")}
-        if "tags" not in lead_cols:
-            conn.execute("ALTER TABLE outreach_leads ADD COLUMN tags TEXT")
-        if "score" not in lead_cols:
-            conn.execute("ALTER TABLE outreach_leads ADD COLUMN score INTEGER NOT NULL DEFAULT 0")
-        if "ai_first_line" not in lead_cols:
-            conn.execute("ALTER TABLE outreach_leads ADD COLUMN ai_first_line TEXT NOT NULL DEFAULT ''")
+        lead_migrations = {
+            "tags": "ALTER TABLE outreach_leads ADD COLUMN tags TEXT",
+            "score": "ALTER TABLE outreach_leads ADD COLUMN score INTEGER NOT NULL DEFAULT 0",
+            "ai_first_line": "ALTER TABLE outreach_leads ADD COLUMN ai_first_line TEXT NOT NULL DEFAULT ''",
+            "next_follow_up": "ALTER TABLE outreach_leads ADD COLUMN next_follow_up TEXT",
+            "last_contacted_at": "ALTER TABLE outreach_leads ADD COLUMN last_contacted_at TEXT",
+            "sequence_id": "ALTER TABLE outreach_leads ADD COLUMN sequence_id INTEGER",
+            "current_step": "ALTER TABLE outreach_leads ADD COLUMN current_step INTEGER NOT NULL DEFAULT 0",
+            "assigned_campaign": "ALTER TABLE outreach_leads ADD COLUMN assigned_campaign TEXT NOT NULL DEFAULT 'default'",
+            "notes": "ALTER TABLE outreach_leads ADD COLUMN notes TEXT NOT NULL DEFAULT ''",
+            "status": "ALTER TABLE outreach_leads ADD COLUMN status TEXT NOT NULL DEFAULT 'queued'",
+            "created_at": "ALTER TABLE outreach_leads ADD COLUMN created_at TEXT NOT NULL DEFAULT ''",
+            "updated_at": "ALTER TABLE outreach_leads ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''",
+        }
+        for column, statement in lead_migrations.items():
+            if column not in lead_cols:
+                conn.execute(statement)
+        try:
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_outreach_followup ON outreach_leads(next_follow_up)")
+        except Exception:
+            pass
         account_columns = {row["name"] for row in conn.execute("PRAGMA table_info(sender_accounts)")}
         if "warmup_enabled" not in account_columns:
             conn.execute("ALTER TABLE sender_accounts ADD COLUMN warmup_enabled INTEGER NOT NULL DEFAULT 0")
