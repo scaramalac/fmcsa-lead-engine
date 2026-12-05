@@ -1,0 +1,127 @@
+"""Section 6: deliverability monitoring — SPF/DKIM/DMARC daily checks, seed tests, A/B stats."""
+import json, sqlite3, struct, socket
+from datetime import datetime, timezone
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+def dns_txt(name: str) -> list[str]:
+    """Minimal DNS TXT query, no dependencies."""
+    try:
+        tid = 0x1234
+        flags = 0x0100
+        q = struct.pack(">HHHHHH", tid, flags, 1, 0, 0, 0)
+        for part in name.split("."):
+            q += bytes([len(part)]) + part.encode()
+        q += b"\x00" + struct.pack(">HH", 16, 1)
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.settimeout(5)
+        s.sendto(q, ("8.8.8.8", 53))
+        data, _ = s.recvfrom(4096)
+        s.close()
+        out, i = [], 12
+        while data[i] != 0:
+            i += data[i] + 1
+        i += 5
+        for _ in range(struct.unpack(">H", data[6:8])[0]):
+            while data[i] != 0:
+                ln = data[i]
+                if ln >= 0xC0:
+                    i += 2
+                    break
+                i += ln + 1
+            else:
+                i += 1
+            rtype, rdlen = struct.unpack(">HxxxxH", data[i:i+8])[0], struct.unpack(">H", data[i+8:i+10])[0]
+            rdata = data[i+10:i+10+rdlen]
+            if rtype == 16:
+                pos = 0
+                while pos < len(rdata):
+                    sl = rdata[pos]
+                    out.append(rdata[pos+1:pos+1+sl].decode(errors="replace"))
+                    pos += 1 + sl
+            i += 10 + rdlen
+        return out
+    except Exception:
+        return []
+
+def check_domain_auth(domain: str) -> dict:
+    """SPF, DKIM (SES selectors), DMARC status for a domain."""
+    res = {"domain": domain, "spf": None, "dkim": None, "dmarc": None, "checked_at": now_iso()}
+    for txt in dns_txt(domain):
+        if txt.startswith("v=spf1"):
+            res["spf"] = "pass" if "include:amazonses.com" in txt else "weak: missing amazonses include"
+    if res["spf"] is None:
+        res["spf"] = "missing"
+    for txt in dns_txt("_dmarc." + domain):
+        if txt.startswith("v=DMARC1"):
+            res["dmarc"] = "pass"
+    if res["dmarc"] is None:
+        res["dmarc"] = "missing"
+    dkim_ok = False
+    for sel in ("ses", "google", "s1", "selector1"):
+        if dns_txt(f"{sel}._domainkey.{domain}"):
+            dkim_ok = True
+            break
+    res["dkim"] = "pass" if dkim_ok else "missing or unknown selector"
+    return res
+
+def ensure_tables(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS domain_auth_checks(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, domain TEXT, spf TEXT, dkim TEXT, dmarc TEXT, checked_at TEXT)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS seed_results(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, seed_email TEXT, domain TEXT, sent_at TEXT,
+        placement TEXT, checked_at TEXT, week TEXT)""")
+    conn.commit()
+
+def daily_auth_check(conn, fire_alert=None):
+    """Check SPF/DKIM/DMARC for every sending domain; alert on failure. Returns report list."""
+    ensure_tables(conn)
+    domains = [r[0] for r in conn.execute("SELECT DISTINCT domain FROM sender_accounts WHERE active=1").fetchall()] or []
+    if not domains:
+        try:
+            domains = [r[0] for r in conn.execute("SELECT DISTINCT substr(from_email, instr(from_email,'@')+1) FROM sender_accounts WHERE active=1").fetchall()]
+        except Exception:
+            pass
+    report = []
+    for d in domains:
+        if not d:
+            continue
+        r = check_domain_auth(d)
+        conn.execute("INSERT INTO domain_auth_checks(domain,spf,dkim,dmarc,checked_at) VALUES(?,?,?,?,?)",
+                     (d, r["spf"], r["dkim"], r["dmarc"], r["checked_at"]))
+        problems = [f"{k}={r[k]}" for k in ("spf", "dmarc") if r[k] != "pass" and r[k]]
+        r["problems"] = problems
+        if problems and fire_alert:
+            fire_alert(conn, "domain_auth_failure", f"domain-auth-{d}",
+                       f"DNS auth failure for {d}: {', '.join(problems)}")
+        report.append(r)
+    conn.commit()
+    return report
+
+def ab_stats(conn) -> list[dict]:
+    """A/B results per template + subject with sample size; no winner label under 200 sends."""
+    rows = conn.execute("""
+        SELECT template_id, subject, COUNT(*) sends,
+          SUM(CASE WHEN opened_at IS NOT NULL THEN 1 ELSE 0 END) opens,
+          SUM(CASE WHEN replied_at IS NOT NULL AND bot_open IS NULL THEN 1 ELSE 0 END) replies,
+          SUM(CASE WHEN bounced_at IS NOT NULL THEN 1 ELSE 0 END) bounces
+        FROM sent_messages GROUP BY template_id, subject ORDER BY sends DESC
+    """).fetchall()
+    out = []
+    for tid, subject, sends, opens, replies, bounces in rows:
+        out.append({
+            "template_id": tid, "subject": (subject or "")[:80], "sends": sends,
+            "open_rate": round(opens / sends * 100, 1) if sends else 0,
+            "reply_rate": round(replies / sends * 100, 1) if sends else 0,
+            "bounce_rate": round(bounces / sends * 100, 1) if sends else 0,
+            "significant": sends >= 200,
+        })
+    for r in out:
+        r["label"] = None
+    sig = [r for r in out if r["significant"] and r["sends"] >= 200]
+    if sig:
+        best = max(sig, key=lambda r: r["reply_rate"])
+        if best["reply_rate"] > 0:
+            best["label"] = "leader"
+    return out

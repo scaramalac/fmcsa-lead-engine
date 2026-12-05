@@ -94,6 +94,7 @@ SETTING_KEYS = {
     "alert_sms_enabled",
     "excluded_states",
     "wa_strict_subjects",
+    "seed_emails",
 }
 
 DEFAULT_SETTINGS = {
@@ -145,6 +146,7 @@ DEFAULT_SETTINGS = {
     "alert_sms_enabled": "1",
     "excluded_states": "",
     "wa_strict_subjects": "1",
+    "seed_emails": "",
     "shared_address_threshold": "3",
 }
 
@@ -3240,6 +3242,61 @@ def delete_sender_account(account_id: int):
 _last_alert_eval = 0.0
 
 
+_last_deliverability_check = 0.0
+
+def maybe_deliverability_checks(conn):
+    """Daily SPF/DKIM/DMARC check for all sending domains + weekly seed sends."""
+    global _last_deliverability_check
+    now = time.time()
+    if now - _last_deliverability_check < 23 * 3600:
+        return
+    _last_deliverability_check = now
+    try:
+        from app import deliverability
+        from app.alerts import fire_alert
+        report = deliverability.daily_auth_check(conn, fire_alert=fire_alert)
+        for r in report:
+            print(f"AUTH CHECK {r['domain']}: spf={r['spf']} dkim={r['dkim']} dmarc={r['dmarc']}", flush=True)
+    except Exception as exc:
+        print(f"DELIVERABILITY CHECK ERROR: {exc}", flush=True)
+    try:
+        maybe_seed_test(conn)
+    except Exception as exc:
+        print(f"SEED TEST ERROR: {exc}", flush=True)
+
+
+def maybe_seed_test(conn):
+    """Weekly inbox placement test: send one canary per active sender domain to seed mailboxes."""
+    from app import deliverability
+    deliverability.ensure_tables(conn)
+    seeds = [s.strip() for s in get_setting(conn, "seed_emails", "").split(",") if s.strip()]
+    if not seeds:
+        return
+    today = datetime.now(timezone.utc)
+    week = today.strftime("%Y-W%W")
+    already = conn.execute("SELECT COUNT(*) FROM seed_results WHERE week=?", (week,)).fetchone()[0]
+    if already:
+        return
+    rows_acct = conn.execute("SELECT * FROM sender_accounts WHERE active=1").fetchall()
+    import secrets as _sec
+    for acct in rows_acct:
+        domain = (acct["from_email"].split("@")[-1] if "@" in (acct["from_email"] or "") else "")
+        for seed in seeds:
+            token = _sec.token_hex(8)
+            subject = f"Weekly placement test {token}"
+            body = f"Inbox placement seed test. Token: {token}. Please ignore."
+            ts = now_iso()
+            try:
+                conn.execute(
+                    "INSERT INTO send_queue(dot_number,recipient,subject,body,status,scheduled_at,created_at,updated_at,sender_account_id) VALUES(?,?,?,?,?,?,?,?,?)",
+                    ("SEED-" + token, seed, subject, body, "pending", ts, ts, ts, acct["id"] if "id" in acct.keys() else None))
+                conn.execute("INSERT INTO seed_results(seed_email,domain,sent_at,placement,week) VALUES(?,?,?,?,?)",
+                             (seed, domain, ts, "pending", week))
+                conn.commit()
+            except Exception as exc:
+                print(f"SEED QUEUE ERROR: {exc}", flush=True)
+
+
 def maybe_evaluate_alerts() -> None:
     global _last_alert_eval
     if time.time() - _last_alert_eval < 300:
@@ -4529,6 +4586,31 @@ def warm_leads(limit: int = 100):
         except Exception:
             pass
         return {"rows": data, "total": len(data)}
+    finally:
+        conn.close()
+
+
+@router.get("/api/deliverability/auth")
+def api_domain_auth():
+    conn = connect()
+    try:
+        from app import deliverability
+        deliverability.ensure_tables(conn)
+        latest = rows(conn, """SELECT d.* FROM domain_auth_checks d JOIN (
+            SELECT domain, MAX(checked_at) mc FROM domain_auth_checks GROUP BY domain) x
+            ON d.domain=x.domain AND d.checked_at=x.mc""")
+        seeds = rows(conn, "SELECT * FROM seed_results ORDER BY sent_at DESC LIMIT 100")
+        return {"domains": latest, "seeds": seeds}
+    finally:
+        conn.close()
+
+
+@router.get("/api/deliverability/ab")
+def api_ab_stats():
+    conn = connect()
+    try:
+        from app import deliverability
+        return {"results": deliverability.ab_stats(conn)}
     finally:
         conn.close()
 
