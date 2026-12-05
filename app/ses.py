@@ -359,7 +359,7 @@ def send_test_email(payload: dict[str, Any]):
     )
     conn2 = connect()
     try:
-        account = pick_sender_account(conn2, settings)
+        account = pick_sender_account(conn2, settings, slack=2)
         account_dict = dict(account) if account else None
     finally:
         conn2.close()
@@ -753,7 +753,7 @@ def effective_daily_cap(account: dict[str, Any]) -> int:
     return min(limit, 8 + max(0, days) * 4)
 
 
-def pick_sender_account(conn: sqlite3.Connection, settings: dict[str, str]) -> sqlite3.Row | None:
+def pick_sender_account(conn: sqlite3.Connection, settings: dict[str, str], slack: int = 0) -> sqlite3.Row | None:
     ensure_sender_accounts(conn, settings)
     accounts = rows(conn, "SELECT * FROM sender_accounts WHERE enabled=1 ORDER BY id")
     best = None
@@ -763,7 +763,7 @@ def pick_sender_account(conn: sqlite3.Connection, settings: dict[str, str]) -> s
         if acct_provider != "ses" and not (account["app_password"] or "").strip():
             continue
         sent = account_sent_today(conn, int(account["id"]))
-        if sent >= effective_daily_cap(account):
+        if sent >= effective_daily_cap(account) + slack:
             continue
         if best is None or sent < best_sent:
             best = account
