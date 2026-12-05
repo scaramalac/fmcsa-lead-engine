@@ -43,6 +43,8 @@ async def no_cache_static(request, call_next):
     p = request.url.path
     if p == "/" or p.startswith("/static") or p.endswith(".html"):
         response.headers["Cache-Control"] = "no-cache, must-revalidate"
+    response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
     return response
 app.include_router(outreach_router)
 app.include_router(ses_router)

@@ -1009,18 +1009,31 @@ async def create_inbound_lead(request: Request):
         raise HTTPException(status_code=429, detail="too many submissions — please call us instead")
     hits.append(now_ts)
     _inbound_rate[ip] = hits[-20:]
-    name = (data.get("name") or "").strip()[:200]
-    phone = (data.get("phone") or "").strip()[:60]
-    email = (data.get("email") or "").strip()[:200]
-    equipment = (data.get("equipment") or "").strip()[:60]
-    authority = (data.get("authority") or "").strip()[:60]
-    message = (data.get("message") or "").strip()[:2000]
+    def _clean(v, cap):
+        return re.sub(r"<[^>]*>", "", (v or "")).strip()[:cap]
+    name = _clean(data.get("name"), 120)
+    phone = _clean(data.get("phone"), 60)
+    email = _clean(data.get("email"), 200)
+    equipment = _clean(data.get("equipment"), 60)
+    authority = _clean(data.get("authority"), 60)
+    message = _clean(data.get("message"), 2000)
     if not name or not phone:
         raise HTTPException(status_code=422, detail="name and phone required")
-    if email and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
-        email = ""
+    if email and not re.match(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$", email):
+        raise HTTPException(status_code=422, detail="invalid email address")
     conn = connect()
     try:
+        existing = conn.execute(
+            "SELECT id FROM inbound_leads WHERE ((lower(email)=lower(?) AND email != '') OR (phone=? AND phone != '')) AND created_at >= datetime('now','-30 days') LIMIT 1",
+            (email, phone),
+        ).fetchone()
+        if existing:
+            conn.execute(
+                "UPDATE inbound_leads SET name=?, email=COALESCE(NULLIF(?,''),email), equipment=COALESCE(NULLIF(?,''),equipment), authority=COALESCE(NULLIF(?,''),authority), message=COALESCE(NULLIF(?,''),message) WHERE id=?",
+                (name, email, equipment, authority, message, existing["id"] if hasattr(existing, "keys") else existing[0]),
+            )
+            conn.commit()
+            return {"ok": True, "id": existing["id"] if hasattr(existing, "keys") else existing[0], "duplicate": True}
         cur = conn.execute(
             "INSERT INTO inbound_leads (name, phone, email, equipment, authority, message, created_at) VALUES (?,?,?,?,?,?,?)",
             (name, phone, email, equipment, authority, message, now_iso()),
