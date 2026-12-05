@@ -853,3 +853,6 @@ html.dark .notif-item.unread { background: #1d2b47; }
 html.dark .notif-item.unread:hover { background: #243553; }
 html.dark .notif-ts { color: #64748b; }
 html.dark .notif-panel .mark-all, html.dark .notif-panel a { color: #818cf8; }
+
+.toast.toast-error { background: #b91c1c !important; color: #fff !important; font-weight: 700; box-shadow: 0 12px 32px rgba(185,28,28,.4); }
+html.dark .toast.toast-error { background: #dc2626 !important; }

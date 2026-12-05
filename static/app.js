@@ -70,11 +70,14 @@ function ageLabel(lead) {
   const label = months >= 1 ? `${months} mo` : `${days} d`;
   return `<div class="stack"><strong>${label}</strong><span class="muted">${esc(lead.qualifying_date)} · ${esc(lead.qualifying_source || '')}</span></div>`;
 }
-function showToast(msg) {
+function showToast(msg, isErr=false) {
   els.toast.textContent = msg;
+  els.toast.classList.toggle('toast-error', !!isErr);
   els.toast.classList.add('show');
-  setTimeout(() => els.toast.classList.remove('show'), 2200);
+  clearTimeout(els.toast._t);
+  els.toast._t = setTimeout(() => { els.toast.classList.remove('show'); els.toast.classList.remove('toast-error'); }, isErr ? 5200 : 2200);
 }
+function showError(msg) { showToast('⚠ ' + (msg || 'Save failed — nothing was changed'), true); }
 function badge(text, cls='') {
   if (!text) return '';
   return `<span class="badge ${cls}">${esc(text)}</span>`;
@@ -416,7 +419,7 @@ async function startRefresh() {
     await fetchJson('/api/refresh', {method: 'POST'});
     showToast('FMCSA refresh started');
     pollRefresh();
-  } catch (e) { showToast(e.message); }
+  } catch (e) { showError(e.message); }
 }
 async function pollRefresh() {
   const tick = async () => {
@@ -619,7 +622,7 @@ async function loadLeadTasks(dot) {
       try {
         await postJson('/api/outreach/tasks/' + btn.dataset.id + '/done', {});
         loadLeadTasks(dot);
-      } catch (e) { showToast(e.message); }
+      } catch (e) { showError(e.message); }
     }));
   } catch {
     box.textContent = '';
@@ -641,7 +644,7 @@ async function captureSignedDetails(dot, lead) {
       start_date: start,
     });
     showToast('Signed carrier recorded — congrats!');
-  } catch (e) { showToast(e.message); }
+  } catch (e) { showError(e.message); }
 }
 
 function wireDetailCrm(lead) {
@@ -652,7 +655,7 @@ function wireDetailCrm(lead) {
       await postJson('/api/outreach/leads/' + dot + '/tags', {tags: raw});
       lead.tags = raw.join(',');
       showToast('Tags saved');
-    } catch (e) { showToast(e.message); }
+    } catch (e) { showError(e.message); }
   });
   const save = async (extra={}, message='Outreach saved') => {
     try {
@@ -662,7 +665,7 @@ function wireDetailCrm(lead) {
       await Promise.all([ensureCrmMeta(true), loadOutreachEvents(dot)]);
       loadOutreachQueue();
       loadLeads();
-    } catch (e) { showToast(e.message); }
+    } catch (e) { showError(e.message); }
   };
   $('saveOutreachBtn')?.addEventListener('click', () => save());
   $('queueLeadBtn')?.addEventListener('click', () => save({status: 'queued', event_type: 'queued'}, 'Lead queued'));
@@ -679,7 +682,7 @@ function wireDetailCrm(lead) {
       await Promise.all([ensureCrmMeta(true), loadOutreachEvents(dot)]);
       loadOutreachQueue();
       loadLeads();
-    } catch (e) { showToast(e.message); }
+    } catch (e) { showError(e.message); }
     finally { $('sendNowBtn').disabled = false; }
   });
   $('removeOutreachBtn')?.addEventListener('click', async () => {
@@ -691,7 +694,7 @@ function wireDetailCrm(lead) {
       await ensureCrmMeta(true);
       loadOutreachQueue();
       loadLeads();
-    } catch (e) { showToast(e.message); }
+    } catch (e) { showError(e.message); }
   });
   const templateSelect = $('previewTemplate');
   templateSelect?.addEventListener('change', () => loadTemplatePreview(dot, templateSelect.value));
@@ -704,7 +707,7 @@ function wireDetailCrm(lead) {
       $('taskNote').value = '';
       showToast('Task added');
       loadLeadTasks(dot);
-    } catch (e) { showToast(e.message); }
+    } catch (e) { showError(e.message); }
   });
   loadOutreachEvents(dot);
   loadLeadTasks(dot);
@@ -746,7 +749,7 @@ async function bulkApply(action) {
     await postJson('/api/outreach/bulk-status', {dot_numbers: dots, status: action});
     showToast('Updated ' + dots.length + ' leads');
     loadOutreachQueue().catch(() => {});
-  } catch (e) { showToast(e.message); }
+  } catch (e) { showError(e.message); }
 }
 
 async function loadOutreachQueue() {
@@ -839,7 +842,7 @@ async function saveTemplate() {
     renderTemplateList();
     renderSequenceList();
     showToast('Template saved');
-  } catch (e) { showToast(e.message); }
+  } catch (e) { showError(e.message); }
 }
 
 function renderSequenceList(selectedId=null) {
@@ -958,7 +961,7 @@ async function saveSequence() {
     await ensureCrmMeta(true);
     renderSequenceList();
     showToast('Funnel saved');
-  } catch (e) { showToast(e.message); }
+  } catch (e) { showError(e.message); }
 }
 
 let sesSettingsLoaded = false;
@@ -1048,7 +1051,7 @@ async function sendSesTest() {
     const result = await postJson('/api/ses/test', {recipient: els.sesTestRecipient.value.trim()});
     showToast(`Test sent to ${result.recipient}`);
     await loadSesMessages();
-  } catch (e) { showToast(e.message); }
+  } catch (e) { showError(e.message); }
   finally { els.sendSesTestBtn.disabled = false; }
 }
 
@@ -1160,7 +1163,7 @@ async function addSenderAccount() {
     if (els.saSmtpHost) els.saSmtpHost.value = els.saSmtpPort.value = els.saImapHost.value = els.saImapPort.value = '';
     showToast('Sender account added — rotation is active');
     await loadSenderAccounts();
-  } catch (e) { showToast(e.message); }
+  } catch (e) { showError(e.message); }
   finally { els.addSenderAccountBtn.disabled = false; }
 }
 
@@ -1334,7 +1337,7 @@ async function addSesDomain() {
     els.sesDomainInput.value = '';
     showToast('Domain submitted — create the DNS records shown');
     await loadSesDomains();
-  } catch (e) { showToast(e.message); }
+  } catch (e) { showError(e.message); }
   finally { els.addSesDomainBtn.disabled = false; }
 }
 
@@ -1406,7 +1409,7 @@ async function loadSesReplies() {
         ta.value = result.draft;
         box.classList.remove('hidden');
         showToast('AI draft ready — review and edit before sending');
-      } catch (e) { showToast(e.message); }
+      } catch (e) { showError(e.message); }
       finally { btn.disabled = false; btn.textContent = 'AI draft'; }
     }));
     els.sesReplies.querySelectorAll('.reply-redraft').forEach(btn => btn.addEventListener('click', async () => {
@@ -1422,7 +1425,7 @@ async function loadSesReplies() {
         ta.value = result.draft;
         box.classList.remove('hidden');
         showToast('New variation ready');
-      } catch (e) { showToast(e.message); }
+      } catch (e) { showError(e.message); }
       finally { btn.disabled = false; btn.textContent = 'Regenerate ⟳'; }
     }));
     els.sesReplies.querySelectorAll('.reply-send').forEach(btn => btn.addEventListener('click', async () => {
@@ -1449,7 +1452,7 @@ async function loadSesReplies() {
         const result = await postJson('/api/ses/replies/classify', {reply_id: Number(btn.dataset.id), classification: btn.dataset.cls});
         showToast(result.enrolled_sequence_name ? `Classified — enrolled in "${result.enrolled_sequence_name}"` : 'Reply classified');
         await Promise.all([loadSesReplies(), ensureCrmMeta(true), loadOutreachQueue()]);
-      } catch (e) { showToast(e.message); btn.disabled = false; }
+      } catch (e) { showError(e.message); btn.disabled = false; }
     }));
   } catch (e) {
     els.sesReplies.textContent = e.message;
@@ -1462,7 +1465,7 @@ async function pollInboxNow() {
     const result = await postJson('/api/ses/poll-inbox', {});
     showToast(`Inbox check: ${result.replies || 0} replies, ${result.bounces || 0} bounces across ${result.accounts || 0} account(s)${result.errors?.length ? ' · errors: ' + result.errors[0] : ''}`);
     await Promise.all([loadSesMessages(), ensureCrmMeta(true), loadOutreachQueue()]);
-  } catch (e) { showToast(e.message); }
+  } catch (e) { showError(e.message); }
   finally { els.pollInboxBtn.disabled = false; }
 }
 
@@ -1555,7 +1558,7 @@ async function loadWarmLeads() {
           showToast('No answer logged');
         }
         loadWarmLeads().catch(() => {});
-      } catch (err) { showToast(err.message); }
+      } catch (err) { showError(err.message); }
     }));
     els.warmLeadsBody.querySelectorAll('.warm-row').forEach(row => row.addEventListener('click', () => openDetail(row.dataset.dot)));
   } catch { els.warmLeadsBox.style.display = 'none'; }
@@ -1592,7 +1595,7 @@ async function loadInboundLeads() {
         await postJson('/api/inbound-leads/' + sel.dataset.id + '/status', {status: sel.value});
         showToast('Inbound lead updated');
         loadInboundLeads().catch(() => {});
-      } catch (e) { showToast(e.message); }
+      } catch (e) { showError(e.message); }
     });
   });
 }
@@ -1714,7 +1717,7 @@ function renderCallListActive() {
       callListRows = callListRows.filter(x => String(x.dot_number) !== String(r.dot_number));
       callListActiveDot = callListRows.length ? callListRows[0].dot_number : null;
       await loadCallList();
-    } catch (e) { showToast(e.message); btn.disabled = false; }
+    } catch (e) { showError(e.message); btn.disabled = false; }
   }));
   const skip = $('clSkip');
   if (skip) skip.addEventListener('click', () => {
@@ -1972,7 +1975,7 @@ async function loadDashboard() {
           strip.id = 'unworkedStrip';
           strip.className = 'unworked-strip';
           const names = (ps.unworked_positive_rows || []).slice(0, 4).map(r => esc(r.company_name || r.sender)).join(', ');
-          strip.innerHTML = `<span class="unworked-body" style="cursor:pointer;flex:1"><strong>⚠ ${ps.positive_unworked} positive reply${ps.positive_unworked > 1 ? 's' : ''} waiting for YOUR response</strong> — ${names}${ps.positive_unworked > 4 ? '…' : ''} — speed-to-lead closes deals. <u>Go to Reply inbox</u></span><button class="unworked-close" title="Dismiss" style="background:none;border:none;color:inherit;font-size:18px;cursor:pointer;padding:0 4px;line-height:1">×</button>`;
+          strip.innerHTML = `<span class="unworked-body" style="cursor:pointer;flex:1"><strong>⚠ ${ps.positive_unworked} positive ${ps.positive_unworked > 1 ? 'replies' : 'reply'} waiting for YOUR response</strong> — ${names}${ps.positive_unworked > 4 ? '…' : ''} — speed-to-lead closes deals. <u>Go to Reply inbox</u></span><button class="unworked-close" title="Dismiss" style="background:none;border:none;color:inherit;font-size:18px;cursor:pointer;padding:0 4px;line-height:1">×</button>`;
           strip.style.display = 'flex';
           strip.style.alignItems = 'center';
           strip.style.gap = '8px';
@@ -2023,7 +2026,7 @@ async function loadDashboard() {
       : '<div class="dash-empty">No warm leads right now — they appear as carriers open emails.</div>';
 
     $('dashTasks').innerHTML = dueTasks.length
-      ? dueTasks.slice(0, 5).map(t => `<div class="dash-row" data-dot="${esc(t.dot_number)}"><div><strong>${esc(t.company || t.dot_number)}</strong><div class="muted">${esc(t.note)}</div></div><span class="task-due${t.due_date < new Date().toISOString().slice(0,10) ? ' task-overdue' : ''}">${esc(t.due_date || 'today')}</span></div>`).join('')
+      ? dueTasks.slice(0, 5).map(t => `<div class="dash-row" data-dot="${esc(t.dot_number)}"><div><strong>${esc(t.company || t.legal_name || t.company_officer || t.dot_number)}</strong><div class="muted">${esc(t.note)}</div></div><span class="task-due${t.due_date < new Date().toISOString().slice(0,10) ? ' task-overdue' : ''}">${esc(t.due_date || 'today')}</span></div>`).join('')
       : '<div class="dash-empty">No tasks due. Add them from any lead drawer.</div>';
 
     $('dashInbound').innerHTML = newInbound.length
@@ -2039,12 +2042,12 @@ async function loadDashboard() {
 
 
 const KANBAN_STAGES = [
+  ['contacted', 'Contacted', '#64748b'],
+  ['follow_up', 'Follow-up', '#0891b2'],
+  ['replied', 'Replied', '#d97706'],
   ['positive', 'Positive', '#dc2626'],
   ['interested', 'Interested', '#ea580c'],
-  ['replied', 'Replied', '#d97706'],
   ['negotiating', 'Negotiating', '#4f46e5'],
-  ['follow_up', 'Follow-up', '#0891b2'],
-  ['contacted', 'Contacted', '#64748b'],
   ['signed', 'Signed', '#059669'],
   ['active', 'Active carriers', '#047857'],
 ];
@@ -2097,7 +2100,7 @@ async function loadPipeline() {
             await postJson('/api/outreach/leads/' + btn.dataset.dot, {status: stage});
             showToast('Moved to ' + stage.replace('_', ' '));
             loadPipeline().catch(() => {});
-          } catch (err) { showToast(err.message); }
+          } catch (err) { showError(err.message); }
         }));
         const closeMenu = (ev) => { if (!menu.contains(ev.target)) { menu.remove(); document.removeEventListener('click', closeMenu); } };
         setTimeout(() => document.addEventListener('click', closeMenu), 10);
@@ -2124,7 +2127,7 @@ async function loadPipeline() {
           await postJson('/api/outreach/leads/' + dot, {status: stage});
           showToast('Moved to ' + stage.replace('_', ' '));
           loadPipeline().catch(() => {});
-        } catch (err) { showToast(err.message); }
+        } catch (err) { showError(err.message); }
       });
     });
   } catch (e) {
@@ -2241,7 +2244,7 @@ function wireCrmEvents() {
       }
       const pct = p.combined_cap ? Math.min(100, Math.round((p.sent_today / p.combined_cap) * 100)) : 0;
       const state = p.window_open ? 'sending now' : 'window closed (7am–7pm CT)';
-      bar.innerHTML = `<div class="sp-head"><strong>Today: ${p.sent_today}/${p.combined_cap} sent</strong><span class="muted">${p.pending_in_queue.toLocaleString()} in queue · ${state}</span></div><div class="sp-track"><div class="sp-fill" style="width:${pct}%"></div></div>`;
+      bar.innerHTML = `<div class="sp-head"><strong>${p.sent_today} sent today of ${Math.max(p.sent_today, p.combined_cap || 0)} planned</strong><span class="muted">${p.pending_in_queue.toLocaleString()} in queue · ${state}</span></div><div class="sp-track"><div class="sp-fill" style="width:${pct}%"></div></div>`;
     } catch (e) { /* silent */ }
   }
   renderSendProgress();
@@ -2325,7 +2328,7 @@ function wireCrmEvents() {
       const r = await postJson('/api/outreach/broadcast', {template_id, audience, tag});
       showToast(`Broadcast queued: ${r.queued} recipients (${r.skipped} skipped)`);
       loadBroadcastPanel().catch(() => {});
-    } catch (e) { showToast(e.message); }
+    } catch (e) { showError(e.message); }
     finally { $('bcSendBtn').disabled = false; }
   });
 
@@ -2372,7 +2375,7 @@ function wireCrmEvents() {
       els.blocklistInput.value = '';
       if (els.blocklistStatus) els.blocklistStatus.textContent = `${result.added} blocked`;
       showToast(`${result.added} entries blocked`);
-    } catch (e) { showToast(e.message); }
+    } catch (e) { showError(e.message); }
     finally { els.addBlocklistBtn.disabled = false; }
   });
   if (els.addStepBtn) els.addStepBtn.addEventListener('click', addStepRow);
@@ -2380,7 +2383,7 @@ function wireCrmEvents() {
   els.sendSesTestBtn.addEventListener('click', sendSesTest);
   els.checkSesBtn.addEventListener('click', async () => {
     els.checkSesBtn.disabled = true;
-    try { await loadSesStatus(true); } catch (e) { showToast(e.message); }
+    try { await loadSesStatus(true); } catch (e) { showError(e.message); }
     finally { els.checkSesBtn.disabled = false; }
   });
   els.dryRunSesBtn.addEventListener('click', () => runSesBatch(true));

@@ -25,9 +25,14 @@ STATUSES = [
     "queued",
     "contacted",
     "follow_up",
+    "replied",
     "positive",
-    "not_interested",
+    "interested",
+    "negotiating",
+    "signed",
+    "active",
     "nurture",
+    "not_interested",
     "do_not_contact",
     "closed",
 ]
@@ -1202,7 +1207,7 @@ def list_tasks(dot_number: str | None = None, open_only: bool = True):
         sql_where = " AND ".join(where)
         if FMCSA_DB_PATH.exists():
             conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
-            return {"rows": rows(conn, f"SELECT t.*, l.legal_name, l.company_officer FROM tasks t LEFT JOIN fmcsa.leads l ON l.dot_number=t.dot_number WHERE {sql_where} ORDER BY t.done ASC, t.due_date ASC LIMIT 300", params)}
+            return {"rows": rows(conn, f"SELECT t.*, coalesce(l.legal_name, l.company_officer, '') company, l.legal_name, l.company_officer FROM tasks t LEFT JOIN fmcsa.leads l ON l.dot_number=t.dot_number WHERE {sql_where} ORDER BY t.done ASC, t.due_date ASC LIMIT 300", params)}
         return {"rows": rows(conn, f"SELECT t.*, '' legal_name, '' company_officer FROM tasks t WHERE {sql_where} ORDER BY t.done ASC, t.due_date ASC LIMIT 300", params)}
     finally:
         conn.close()
