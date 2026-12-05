@@ -500,7 +500,7 @@ def send_now(payload: dict[str, Any], request: Request):
                 result["skipped"] += 1
                 result["items"].append({"dot_number": dot, "status": "skipped", "reason": "lead not found"})
                 continue
-            if lead.get("outreach_status") in {"do_not_contact", "not_interested"}:
+            if lead.get("outreach_status") in {"do_not_contact", "not_interested"} or is_blocked(conn, (lead.get("email_address") or lead.get("email") or "")):
                 result["skipped"] += 1
                 result["items"].append({"dot_number": dot, "status": "skipped", "reason": lead["outreach_status"]})
                 continue
