@@ -846,3 +846,10 @@ html.dark .nav-toggle {
 
 .stat-clickable { transition: transform .12s ease, box-shadow .12s ease; }
 .stat-clickable:hover { transform: translateY(-2px); box-shadow: 0 4px 14px rgba(0,0,0,.18); }
+
+html.dark .notif-text { color: #e2e8f0; }
+html.dark .notif-item .muted, html.dark .notif-item .notif-sub { color: #94a3b8; }
+html.dark .notif-item.unread { background: #1d2b47; }
+html.dark .notif-item.unread:hover { background: #243553; }
+html.dark .notif-ts { color: #64748b; }
+html.dark .notif-panel .mark-all, html.dark .notif-panel a { color: #818cf8; }
