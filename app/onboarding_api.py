@@ -48,7 +48,10 @@ def save_onboarding(dot: str, payload: dict):
         ts = now_iso()
         vals = {k: int(bool(payload.get(k, 0))) for k in CHECKLIST}
         vals["signed_date"] = payload.get("signed_date") or None
-        vals["revenue"] = float(payload.get("revenue") or 0)
+        try:
+            vals["revenue"] = float(payload.get("revenue") or 0)
+        except (TypeError, ValueError):
+            vals["revenue"] = 0.0
         if vals["agreement_signed"] and not vals["signed_date"]:
             vals["signed_date"] = ts[:10]
         existing = conn.execute("SELECT id FROM onboarding WHERE dot_number=?", (dot,)).fetchone()

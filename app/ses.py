@@ -942,7 +942,7 @@ def enroll_in_sequence(conn: sqlite3.Connection, dot: str, sequence_id: int, kee
         )
 
 
-OPTOUT_REPLY_RE = re.compile(r"\b(unsubscribe|remove me|stop emailing|do not contact|don't contact|opt.?out)\b", re.IGNORECASE)
+OPTOUT_REPLY_RE = re.compile(r"\b(unsubscribe|remove me|stop emailing|do not contact|don't contact|opt.?out|leave me alone|take me off|don't email|stop contacting)\b", re.IGNORECASE)
 CLASSIFY_PROMPT = """You classify replies to cold recruiting emails sent to trucking company owners.
 The email offered: owner-operators run under the sender's 15-year MC authority, keep 88% of gross, dispatch and back-office included.
 
@@ -1037,7 +1037,7 @@ def strip_quoted_reply(text: str) -> str:
     return "\n".join(out).strip()
 
 
-NEGATIVE_REPLY_RE = re.compile(r"\b(unsubscribe|remove me|not interested|stop emailing|do not contact|don't contact|no thanks|opt.?out|wrong person|leave me alone|stop contacting|take me off)\b", re.IGNORECASE)
+NEGATIVE_REPLY_RE = re.compile(r"\b(unsubscribe|remove me|not interested|stop emailing|do not contact|don't contact|no thanks|opt.?out|wrong person|leave me alone|stop contacting|take me off|don't email)\b|^\s*stop\s*[.!]*\s*$", re.IGNORECASE)
 OOO_REPLY_RE = re.compile(r"out of office|automatic reply|auto-?reply|on vacation|away from (the )?office|will return|maternity leave|paternity leave|limited access to (my )?email|currently out of the office|en vacances|fuera de la oficina", re.I)
 POSITIVE_REPLY_RE = re.compile(r"\b(interested|send (me |us )?(over |the )?(details|info|information|terms)|tell me more|sounds good|let'?s talk|call me|sign me up|how do (i|we) (start|sign up|get started)|when can (i|we) start|yes[,!.\s]|i'?m in|count me in|more details|what are the terms|how does it work|how much|what('s| is| are) the (rate|rates|cost|price|pricing|fee|percentage|split)|what do (i|you) need|send (me )?(the )?(application|paperwork|contract)|where do i sign|pricing\??|still have (spots|trucks|openings))\b", re.IGNORECASE)
 
@@ -1513,10 +1513,9 @@ def imap_poll_once() -> dict[str, Any]:
                                     conn.execute("UPDATE outreach_leads SET status='not_interested',updated_at=? WHERE dot_number=?", (ts_neg, reply_dot))
                                     conn.execute("UPDATE send_queue SET status='cancelled',error='negative reply auto-detected',updated_at=? WHERE dot_number=? AND status='pending'", (ts_neg, reply_dot))
                                     record_event(conn, reply_dot, "negative_reply_auto", "email", None, None, f"Negative keywords in reply from {sender}")
-                                    if OPTOUT_REPLY_RE.search(payload_text or "") or OPTOUT_REPLY_RE.search(subject or ""):
-                                        if "@" in sender:
-                                            suppress_email(conn, sender, "reply opt-out keywords")
-                                            record_event(conn, reply_dot, "optout_reply_suppressed", "email", None, None, f"Auto-suppressed {sender} — stop/unsubscribe keywords in reply")
+                                    if "@" in sender:
+                                        suppress_email(conn, sender, "negative reply auto-suppressed")
+                                        record_event(conn, reply_dot, "negative_reply_suppressed", "email", None, None, f"Auto-suppressed {sender} — negative reply")
                         conn.commit()
                     except Exception as exc:
                         result["errors"].append(f"message: {str(exc)[:120]}")

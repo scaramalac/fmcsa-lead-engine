@@ -923,7 +923,12 @@ def subject_warnings(subject: str, body: str = "") -> list[str]:
     import re as _re
     warnings = []
     s = (subject or "").strip()
-    for pattern, why in DECEPTIVE_SUBJECT_PATTERNS:
+    if _re.match(r"^\s*re\s*:\s*\{\{", s, _re.I):
+        s = s  # genuine template threading — skip Re: warning
+        patterns = [p for p in DECEPTIVE_SUBJECT_PATTERNS if not p[0].startswith("^\\s*re")]
+    else:
+        patterns = DECEPTIVE_SUBJECT_PATTERNS
+    for pattern, why in patterns:
         if _re.search(pattern, s, _re.I):
             warnings.append(f"Subject {why}. First-touch cold email with this subject violates CAN-SPAM deception rules — and it is a criminal statute in Washington state.")
     if s and "re:" not in s.lower()[:5] and not s.lower().startswith("re:"):

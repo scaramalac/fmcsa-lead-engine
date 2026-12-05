@@ -15,7 +15,9 @@ def test_clean_subject_no_warning():
     assert subject_warnings("Quick question") == []
     assert subject_warnings("Flatbed or step-deck?") == []
 
-def test_re_threading_followup_still_warns():
-    # Re: {{previous_subject}} threading is genuine — but the static check warns; save UI shows it as a warning not a block
-    w = subject_warnings("Re: {{previous_subject}}")
-    assert len(w) == 1  # warning only, not blocked
+def test_re_threading_followup_no_warning():
+    # Re: {{previous_subject}} is genuine threading — exempt from the deception warning
+    assert subject_warnings("Re: {{previous_subject}}") == []
+
+def test_static_re_subject_warns():
+    assert len(subject_warnings("Re: hello")) == 1
