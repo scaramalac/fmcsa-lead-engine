@@ -131,7 +131,7 @@ def test_nonseq_template_window_dedupe(env, monkeypatch):
         "INSERT INTO sender_accounts(label,sender_email,sender_name,smtp_username,app_password,reply_to,daily_limit,enabled,created_at,provider) VALUES('t','ali@x.com','Ali','u','p','r',200,1,?,'ses')",
         (ts,),
     )
-    for k, v in [("sender_email", "ali@x.com"), ("sender_name", "Ali"), ("region", "us-east-2"), ("aws_access_key_id", "x"), ("aws_secret_access_key", "x"), ("base_url", "https://portal.truck-provider.com"), ("postal_address", "123 Test St"), ("send_window_start", "00:00"), ("send_window_end", "23:59")]:
+    for k, v in [("sender_email", "ali@x.com"), ("sender_name", "Ali"), ("region", "us-east-2"), ("aws_access_key_id", "x"), ("aws_secret_access_key", "x"), ("base_url", "https://portal.truck-provider.com"), ("postal_address", "123 Test St"), ("send_window_start", "00:00"), ("send_window_end", "23:59"), ("send_weekdays_only", "0")]:
         conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES(?,?,?)", (k, v, ts))
     # prior non-seq send (template 42) to the same human from DOTX
     conn.execute(
@@ -178,7 +178,7 @@ def test_dual_funnel_block(env, monkeypatch):
         "INSERT INTO sender_accounts(label,sender_email,sender_name,smtp_username,app_password,reply_to,daily_limit,enabled,created_at,provider) VALUES('t','ali@x.com','Ali','u','p','r',200,1,?,'ses')",
         (ts,),
     )
-    for k, v in [("sender_email", "ali@x.com"), ("sender_name", "Ali"), ("region", "us-east-2"), ("aws_access_key_id", "x"), ("aws_secret_access_key", "x"), ("base_url", "https://portal.truck-provider.com"), ("postal_address", "123 Test St"), ("send_window_start", "00:00"), ("send_window_end", "23:59")]:
+    for k, v in [("sender_email", "ali@x.com"), ("sender_name", "Ali"), ("region", "us-east-2"), ("aws_access_key_id", "x"), ("aws_secret_access_key", "x"), ("base_url", "https://portal.truck-provider.com"), ("postal_address", "123 Test St"), ("send_window_start", "00:00"), ("send_window_end", "23:59"), ("send_weekdays_only", "0")]:
         conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES(?,?,?)", (k, v, ts))
     # DOTF1 already pending in sequence 7
     conn.execute(
