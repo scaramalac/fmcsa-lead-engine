@@ -22,23 +22,37 @@ def main():
             shutil.rmtree(SCRATCH, ignore_errors=True)
             os.makedirs(SCRATCH, exist_ok=True)
             target = os.path.join(SCRATCH, "outreach.db")
-            if latest.endswith(".gz"):
+            workfile = latest
+            if latest.endswith(".gpg"):
+                passphrase = os.environ.get("BACKUP_GPG_PASSPHRASE", "")
+                if not passphrase:
+                    try:
+                        for line in open(os.path.expanduser("~/fmcsa.env")):
+                            if line.startswith("BACKUP_GPG_PASSPHRASE"):
+                                passphrase = line.split("=", 1)[1].strip().strip('"').strip("'")
+                    except Exception:
+                        pass
+                dec = os.path.join(SCRATCH, "decrypted.db.gz")
+                subprocess.run(["gpg", "--batch", "--yes", "--decrypt", "--passphrase", passphrase, "--output", dec, latest], check=True, capture_output=True)
+                workfile = dec
+                result["steps"].append("gpg decrypt ok")
+            if workfile.endswith(".gz"):
                 import gzip
-                with gzip.open(latest, "rb") as fi, open(target, "wb") as fo:
+                with gzip.open(workfile, "rb") as fi, open(target, "wb") as fo:
                     shutil.copyfileobj(fi, fo)
             else:
-                shutil.copy2(latest, target)
+                shutil.copy2(workfile, target)
             result["steps"].append(f"copied {os.path.basename(latest)}")
             conn = sqlite3.connect(target)
-            conn.execute("SELECT COUNT(*) FROM leads").fetchone()
-            result["steps"].append("database opens, leads table readable")
+            conn.execute("SELECT COUNT(*) FROM outreach_leads").fetchone()
+            result["steps"].append("database opens, outreach_leads table readable")
             try:
-                lead = conn.execute("SELECT dot_number FROM leads LIMIT 1").fetchone()
+                lead = conn.execute("SELECT dot_number FROM outreach_leads LIMIT 1").fetchone()
                 if lead:
                     tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
                     result["tables"] = len(tables)
                     result["steps"].append(f"lead {lead[0]} readable; {len(tables)} tables present")
-                    required = {"leads", "send_queue", "settings"}
+                    required = {"outreach_leads", "send_queue", "settings"}
                     missing = required - set(tables)
                     if missing:
                         result["steps"].append("FAIL: missing tables " + ",".join(missing))
