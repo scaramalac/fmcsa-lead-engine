@@ -883,9 +883,9 @@ def llm_generate(conn, prompt: str, temperature: float = 0.3, num_predict: int =
     gemini_key = os.environ.get("GEMINI_API_KEY", "") or get_setting(conn, "gemini_api_key") or ""
     if gemini_key:
         try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={gemini_key}"
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
             payload = json.dumps({"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": temperature, "maxOutputTokens": num_predict}}).encode()
-            req = ulr.Request(url, data=payload, headers={"Content-Type": "application/json"})
+            req = ulr.Request(url, data=payload, headers={"Content-Type": "application/json", "x-goog-api-key": gemini_key})
             with ulr.urlopen(req, timeout=45) as resp:
                 data = json.loads(resp.read().decode())
             out = (data["candidates"][0]["content"]["parts"][0]["text"] or "").strip()
@@ -1544,7 +1544,7 @@ def fire_webhook(settings: dict[str, str], event: str, data: dict[str, Any]) -> 
     try:
         import urllib.request
         payload = json.dumps({"event": event, "timestamp": now_iso(), **data}).encode()
-        req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
+        req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json", "x-goog-api-key": gemini_key}, method="POST")
         urllib.request.urlopen(req, timeout=4).read()
     except Exception:
         pass
@@ -1850,6 +1850,17 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     item.update({"status": "cancelled", "reason": "filing agent shared address"})
                     processed.append(item)
                     continue
+                try:
+                    auth_row = conn.execute("SELECT coalesce(authority_status,'') ast FROM fmcsa.leads WHERE dot_number=?", (claim["dot_number"],)).fetchone()
+                    if auth_row is not None and (auth_row["ast"] or "").strip().lower() not in ("active", ""):
+                        ts_ar = now_iso()
+                        conn.execute("UPDATE send_queue SET status='cancelled',error='authority not active',updated_at=? WHERE id=?", (ts_ar, claim["id"]))
+                        conn.commit()
+                        item.update({"status": "cancelled", "reason": "authority not active"})
+                        processed.append(item)
+                        continue
+                except Exception:
+                    pass
                 if not recipient_valid(claim["recipient"]):
                     ts_inv = now_iso()
                     conn.execute(
@@ -3348,7 +3359,13 @@ def track_click(token: str, u: str = ""):
         target = base64.urlsafe_b64decode((u + "==").encode()).decode()
     except Exception:
         target = ""
-    if not target.startswith("http://") and not target.startswith("https://"):
+    from urllib.parse import urlparse
+    allowed_hosts = {"truck-provider.com", "www.truck-provider.com", "truckprovider.com", "www.truckprovider.com"}
+    try:
+        host = urlparse(target).netloc.lower().split(":")[0]
+    except Exception:
+        host = ""
+    if not target.startswith("https://") or host not in allowed_hosts:
         target = "https://truck-provider.com"
     return RedirectResponse(target, status_code=302)
 

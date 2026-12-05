@@ -98,8 +98,11 @@ async def public_access_guard(request, call_next):
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-cache"
         return response
-    valid_query_token = request.query_params.get("access_token") == token
-    if request.cookies.get("fmcsa_access") == token or valid_query_token:
+    import hmac as _hmac
+    def _tok_eq(a, b):
+        return bool(a and b) and _hmac.compare_digest(str(a), str(b))
+    valid_query_token = _tok_eq(request.query_params.get("access_token"), token)
+    if _tok_eq(request.cookies.get("fmcsa_access"), token) or valid_query_token:
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-cache"
         if valid_query_token:

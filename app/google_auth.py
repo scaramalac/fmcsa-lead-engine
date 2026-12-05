@@ -57,6 +57,8 @@ def valid_google_cookie(request: Request) -> bool:
 def auth_login():
     if not auth_configured():
         return HTMLResponse("Google sign-in is not configured on this server.", status_code=500)
+    import secrets as _secrets
+    state = _secrets.token_urlsafe(24)
     params = {
         "client_id": os.environ["GOOGLE_OAUTH_CLIENT_ID"],
         "redirect_uri": f"{AUTH_BASE}/auth/callback",
@@ -64,14 +66,20 @@ def auth_login():
         "scope": "openid email profile",
         "hd": ALLOWED_DOMAIN,
         "prompt": "select_account",
+        "state": state,
     }
-    return RedirectResponse("https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode(params))
+    resp = RedirectResponse("https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode(params))
+    resp.set_cookie("fmcsa_oauth_state", state, max_age=600, httponly=True, samesite="lax", secure=True)
+    return resp
 
 
 @router.get("/auth/callback")
-def auth_callback(code: str = "", error: str = ""):
+def auth_callback(request: Request, code: str = "", error: str = "", state: str = ""):
     if error or not code:
         return HTMLResponse(f"Sign-in failed: {error or 'no code returned'}", status_code=400)
+    expected_state = request.cookies.get("fmcsa_oauth_state") or ""
+    if not expected_state or not state or expected_state != state:
+        return HTMLResponse("Sign-in failed: invalid or missing OAuth state — please try again.", status_code=400)
     try:
         data = urllib.parse.urlencode(
             {
@@ -107,4 +115,5 @@ def auth_callback(code: str = "", error: str = ""):
 def auth_logout():
     response = RedirectResponse("/auth/login", status_code=302)
     response.delete_cookie("fmcsa_google")
+    response.delete_cookie("fmcsa_access")
     return response
