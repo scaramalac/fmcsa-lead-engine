@@ -1646,6 +1646,23 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
         conn.close()
 
 
+def poll_s3_inbound_background() -> None:
+    if not FMCSA_DB_PATH.exists():
+        return
+    conn = connect()
+    try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        settings = ses_settings(conn)
+        out = poll_s3_inbound(settings, conn)
+        if out.get("replies") or out.get("errors"):
+            print(f"S3 INBOUND: {out}", flush=True)
+        conn.commit()
+    except Exception as exc:
+        print(f"S3 INBOUND ERROR: {exc}", flush=True)
+    finally:
+        conn.close()
+
+
 def poll_sqs_background() -> None:
     conn = connect()
     try:
@@ -2343,6 +2360,10 @@ async def staggered_sender_loop() -> None:
             except Exception:
                 pass
             try:
+                await asyncio.to_thread(poll_s3_inbound_background)
+            except Exception:
+                pass
+            try:
                 await asyncio.to_thread(maybe_send_digest)
             except Exception:
                 pass
@@ -2597,6 +2618,97 @@ def aws_client(service: str, settings: dict[str, str]):
     if Config is not None:
         kwargs["config"] = Config(connect_timeout=5, read_timeout=10, retries={"max_attempts": 2})
     return boto3.client(service, **kwargs)
+
+
+def record_inbound_message(conn: sqlite3.Connection, sender: str, subject: str, payload_text: str, mid: str, account_email: str) -> bool:
+    """Shared reply-recording logic for S3 inbound mail. Returns True if recorded as a reply."""
+    if not sender:
+        return False
+    settings = ses_settings(conn)
+    reply_dot = mark_reply(conn, sender)
+    if not reply_dot:
+        return False
+    snippet = re.sub(r"\s+", " ", payload_text).strip()[:400]
+    fresh_text = strip_quoted_reply(payload_text)
+    ooo = bool(OOO_REPLY_RE.search(fresh_text or "") or OOO_REPLY_RE.search(subject or ""))
+    auto_negative = bool(NEGATIVE_REPLY_RE.search(fresh_text or "") or NEGATIVE_REPLY_RE.search(subject or ""))
+    auto_positive = (not auto_negative) and bool(POSITIVE_REPLY_RE.search(fresh_text or ""))
+    cls = "out_of_office" if ooo else ("negative-auto" if auto_negative else ("positive-auto" if auto_positive else ""))
+    if not cls:
+        try:
+            llm_cls = llm_classify_reply(conn, decode_mime_header(subject or ""), fresh_text or "")
+            if llm_cls and llm_cls != "other":
+                cls = llm_cls + "-llm"
+        except Exception:
+            pass
+    conn.execute(
+        "INSERT INTO replies(dot_number,sender,subject,snippet,account_email,classification,body,inbound_msg_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+        (reply_dot, sender, decode_mime_header(subject or "")[:200], snippet, account_email, cls, (payload_text or "")[:20000], (mid or "")[:200], now_iso()),
+    )
+    try:
+        fire_webhook(settings, "reply_received", {"dot_number": reply_dot, "sender": sender, "classification": cls, "snippet": snippet[:200]})
+    except Exception:
+        pass
+    if ooo:
+        try:
+            ts_ooo = now_iso()
+            conn.execute("UPDATE outreach_leads SET status='nurture',next_follow_up=date('now','+10 days'),updated_at=? WHERE dot_number=?", (ts_ooo, reply_dot))
+        except Exception:
+            pass
+    return True
+
+
+def poll_s3_inbound(settings: dict[str, str], conn: sqlite3.Connection, max_objects: int = 25) -> dict[str, Any]:
+    """Read inbound mail SES deposited in S3 for the auxiliary domains and record replies."""
+    from email import message_from_bytes
+    from email.utils import parseaddr
+    result: dict[str, Any] = {"scanned": 0, "replies": 0, "errors": []}
+    try:
+        s3 = aws_client("s3", settings)
+    except Exception as exc:
+        result["errors"].append(f"s3 client: {exc}")
+        return result
+    try:
+        resp = s3.list_objects_v2(Bucket="fmcsa-inbound-mail", Prefix="inbound/", MaxKeys=100)
+    except Exception as exc:
+        result["errors"].append(f"list: {str(exc)[:120]}")
+        return result
+    objects = sorted(resp.get("Contents", []), key=lambda o: o.get("LastModified"))
+    processed_keys = {r["message_id"] for r in conn.execute("SELECT message_id FROM imap_processed WHERE message_id LIKE 's3:%'").fetchall()}
+    for obj in objects[-max_objects:]:
+        key = obj.get("Key") or ""
+        if not key or ("s3:" + key) in processed_keys:
+            continue
+        result["scanned"] += 1
+        conn.execute("INSERT OR IGNORE INTO imap_processed(message_id,processed_at) VALUES(?,?)", ("s3:" + key, now_iso()))
+        try:
+            raw = s3.get_object(Bucket="fmcsa-inbound-mail", Key=key)["Body"].read()
+            msg = message_from_bytes(raw)
+            sender = parseaddr(decode_mime_header(msg.get("From") or ""))[1].lower()
+            subject = decode_mime_header(msg.get("Subject") or "")
+            parts = []
+            if msg.is_multipart():
+                for p in msg.walk():
+                    if p.get_content_type() == "text/plain":
+                        try:
+                            parts.append(p.get_payload(decode=True).decode("utf-8", "ignore"))
+                        except Exception:
+                            pass
+            else:
+                try:
+                    parts.append(msg.get_payload(decode=True).decode("utf-8", "ignore"))
+                except Exception:
+                    pass
+            body_text = "\n".join(parts)
+            mid = (msg.get("Message-ID") or "").strip()[:200]
+            # skip bounce noise (SES events already cover those) and empty senders
+            if sender and "mailer-daemon" not in sender and "postmaster" not in sender:
+                if record_inbound_message(conn, sender, subject, body_text, mid, key.split("/")[1] if "/" in key else "s3-inbound"):
+                    result["replies"] += 1
+            conn.commit()
+        except Exception as exc:
+            result["errors"].append(f"{key}: {str(exc)[:100]}")
+    return result
 
 
 def poll_sqs_messages(settings: dict[str, str], conn: sqlite3.Connection, max_batches: int = 2) -> dict[str, Any]:
