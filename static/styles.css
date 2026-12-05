@@ -843,3 +843,6 @@ html.dark .nav-toggle {
   .kan-move-opt { padding: 12px 14px !important; font-size: 15px !important; }
 }
 .kan-move-menu { z-index: 9999; }
+
+.stat-clickable { transition: transform .12s ease, box-shadow .12s ease; }
+.stat-clickable:hover { transform: translateY(-2px); box-shadow: 0 4px 14px rgba(0,0,0,.18); }

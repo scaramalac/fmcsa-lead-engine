@@ -1988,19 +1988,22 @@ async function loadDashboard() {
     }
     const labels = {today: 'sent today', week: 'sent this week', month: 'sent this month', all: 'sent all time'};
     const stats = [
-      [ps ? ps.sent : (today ? today.sent_today : '—'), labels[period] || 'sent', ''],
-      [ps ? ps.open_rate + '%' : '—', 'open rate', ''],
-      [ps ? ps.replied : '—', 'replies', (ps && ps.replied) ? 'good' : ''],
-      [unclassified.length, 'replies to classify', unclassified.length ? 'warn' : ''],
-      [hot, 'hot pipeline', hot ? 'good' : ''],
-      [ps ? ps.positive : 0, 'positive replies', (ps && ps.positive) ? 'good' : ''],
-      [ps ? ps.inbound : 0, 'inbound applications', (ps && ps.inbound) ? 'good' : ''],
-      [ps ? ps.bounced : '—', 'bounced', (ps && ps.bounced) ? 'bad' : ''],
-      [signed ? signed.count : 0, 'signed carriers', (signed && signed.count) ? 'good' : ''],
+      [ps ? ps.sent : (today ? today.sent_today : '—'), labels[period] || 'sent', '', 'sendingView'],
+      [ps ? ps.open_rate + '%' : '—', 'open rate', '', 'sendingView'],
+      [ps ? ps.replied : '—', 'replies', (ps && ps.replied) ? 'good' : '', 'sendingView'],
+      [unclassified.length, 'replies to classify', unclassified.length ? 'warn' : '', 'sendingView'],
+      [hot, 'hot pipeline', hot ? 'good' : '', 'pipelineView'],
+      [ps ? ps.positive : 0, 'positive replies', (ps && ps.positive) ? 'good' : '', 'sendingView'],
+      [ps ? ps.inbound : 0, 'inbound applications', (ps && ps.inbound) ? 'good' : '', 'inboundView'],
+      [ps ? ps.bounced : '—', 'bounced', (ps && ps.bounced) ? 'bad' : '', 'sendingView'],
+      [signed ? signed.count : 0, 'signed carriers', (signed && signed.count) ? 'good' : '', 'pipelineView'],
     ];
-    $('dashStats').innerHTML = stats.map(([n, l, cls]) =>
-      `<div class="ana-stat${cls && n ? ' ana-' + cls : ''}"><div class="ana-num">${n}</div><div class="ana-lbl">${l}</div></div>`
+    $('dashStats').innerHTML = stats.map(([n, l, cls, view]) =>
+      `<div class="ana-stat stat-clickable${cls && n ? ' ana-' + cls : ''}" data-goto="${view}" style="cursor:pointer"><div class="ana-num">${n}</div><div class="ana-lbl">${l}</div></div>`
     ).join('');
+    $('dashStats').querySelectorAll('.stat-clickable').forEach(el => {
+      el.addEventListener('click', () => switchView(el.dataset.goto));
+    });
 
     if (signed && signed.count) {
       const grossLine = document.createElement('div');
