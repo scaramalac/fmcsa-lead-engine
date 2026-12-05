@@ -56,6 +56,17 @@ async def start_background_workers():
     start_staggered_sender(app)
 
 
+MAX_BODY_BYTES = 1_000_000
+
+
+@app.middleware("http")
+async def body_size_guard(request, call_next):
+    cl = request.headers.get("content-length")
+    if cl and cl.isdigit() and int(cl) > MAX_BODY_BYTES:
+        return PlainTextResponse("Request body too large", status_code=413)
+    return await call_next(request)
+
+
 @app.middleware("http")
 async def public_access_guard(request, call_next):
     token = os.environ.get("PUBLIC_ACCESS_TOKEN")
@@ -401,7 +412,7 @@ def export_csv(
         flat = row.copy()
         for key in ("freight_tags", "exclusion_tags", "cargo_types"):
             flat[key] = "; ".join(flat.get(key) or [])
-        writer.writerow({k: flat.get(k, "") for k in fields})
+        writer.writerow({k: ("'" + str(flat.get(k, ""))) if str(flat.get(k, ""))[:1] in ("=", "+", "-", "@", "\t", "\r") else flat.get(k, "") for k in fields})
     output.seek(0)
     filename = f"fmcsa-leads-{scope}-{date.today().isoformat()}.csv"
     return StreamingResponse(iter([output.getvalue()]), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="{filename}"'})

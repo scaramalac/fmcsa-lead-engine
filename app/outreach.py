@@ -807,7 +807,12 @@ def export_outreach(status: str | None = Query("queued"), campaign: str | None =
     writer = csv.DictWriter(output, fieldnames=fields)
     writer.writeheader()
     for row in data:
-        writer.writerow({k: row.get(k, "") for k in fields})
+        def _fcsv(v):
+            s = str(v or "")
+            if s[:1] in ("=", "+", "-", "@", "\t", "\r"):
+                s = "'" + s
+            return s
+        writer.writerow({k: _fcsv(row.get(k, "")) for k in fields})
     output.seek(0)
     return StreamingResponse(iter([output.getvalue()]), media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="fmcsa-outreach-queue.csv"'})
 
@@ -1010,7 +1015,9 @@ async def create_inbound_lead(request: Request):
     hits.append(now_ts)
     _inbound_rate[ip] = hits[-20:]
     def _clean(v, cap):
-        return re.sub(r"<[^>]*>", "", (v or "")).strip()[:cap]
+        v = re.sub(r"<[^>]*>", "", (v or ""))
+        v = re.sub(r"[\x00-\x1f\x7f]", "", v)
+        return v.strip()[:cap]
     name = _clean(data.get("name"), 120)
     phone = _clean(data.get("phone"), 60)
     email = _clean(data.get("email"), 200)
@@ -1023,6 +1030,7 @@ async def create_inbound_lead(request: Request):
         raise HTTPException(status_code=422, detail="invalid email address")
     conn = connect()
     try:
+        conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute(
             "SELECT id FROM inbound_leads WHERE ((lower(email)=lower(?) AND email != '') OR (phone=? AND phone != '')) AND created_at >= datetime('now','-30 days') LIMIT 1",
             (email, phone),

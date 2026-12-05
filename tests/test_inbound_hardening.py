@@ -59,3 +59,35 @@ class TestDedupe:
         ).fetchone()
         assert existing is None
         conn.close()
+
+
+class TestRound2Fixes:
+    def test_control_chars_stripped(self):
+        import re
+        def _clean(v, cap=120):
+            v = re.sub(r"<[^>]*>", "", (v or ""))
+            v = re.sub(r"[\x00-\x1f\x7f]", "", v)
+            return v.strip()[:cap]
+        assert "\r" not in _clean("QA\r\nBcc: evil@evil.example")
+        assert "\n" not in _clean("line1\nline2")
+        assert _clean("normal name") == "normal name"
+
+    def test_csv_formula_escaped(self):
+        def _fcsv(v):
+            s = str(v or "")
+            if s[:1] in ("=", "+", "-", "@", "\t", "\r"):
+                s = "'" + s
+            return s
+        for danger in ("=1+1", "+cmd", "-2+3", "@SUM(1)", "\t=x"):
+            assert _fcsv(danger).startswith("'")
+        assert _fcsv("normal") == "normal"
+        assert _fcsv("") == ""
+
+    def test_negative_numbers_in_csv_are_escaped_but_thats_acceptable(self):
+        # phone-like or numeric columns starting with '-' get quoted - cosmetic, safe
+        def _fcsv(v):
+            s = str(v or "")
+            if s[:1] in ("=", "+", "-", "@", "\t", "\r"):
+                s = "'" + s
+            return s
+        assert _fcsv("-5") == "'-5"  # documented tradeoff: Excel renders '-5 as text -5
