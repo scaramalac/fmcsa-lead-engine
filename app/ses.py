@@ -89,9 +89,14 @@ DEFAULT_SETTINGS = {
 }
 
 
-def get_setting(conn: sqlite3.Connection, key: str) -> str:
-    row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
-    return row["value"] if row else DEFAULT_SETTINGS.get(key, "")
+def get_setting(conn: sqlite3.Connection, key: str, default: str = "") -> str:
+    try:
+        row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        if row:
+            return row["value"]
+    except Exception:
+        pass
+    return DEFAULT_SETTINGS.get(key, default) or default
 
 
 def _fernet():
@@ -807,6 +812,15 @@ def pick_sender_account(conn: sqlite3.Connection, settings: dict[str, str], slac
 
 
 def enroll_in_sequence(conn: sqlite3.Connection, dot: str, sequence_id: int, keep_status: str = "follow_up") -> None:
+    _ensure_schema(conn)
+    try:
+        em_row = conn.execute("SELECT email_address FROM fmcsa.leads WHERE dot_number=?", (dot,)).fetchone()
+        if em_row and is_filing_agent(conn, em_row["email_address"] or ""):
+            n = shared_carrier_count(conn, em_row["email_address"] or "")
+            record_event(conn, dot, "filing_agent_skip", "email", None, sequence_id, f"shared address ({n} carriers) — never auto-enrolled")
+            return
+    except Exception:
+        pass
     step = conn.execute("SELECT delay_days FROM sequence_steps WHERE sequence_id=? ORDER BY step_order LIMIT 1", (sequence_id,)).fetchone()
     follow = (date.today() + timedelta(days=int(step["delay_days"] if step else 0))).isoformat()
     ts = now_iso()
@@ -998,6 +1012,155 @@ def extract_emails(text: str) -> list[str]:
     return re.findall(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", text or "")
 
 
+
+def next_business_day(d: date) -> date:
+    out = d + timedelta(days=1)
+    while out.weekday() >= 5:
+        out += timedelta(days=1)
+    return out
+
+
+MONTHS = {m: i + 1 for i, m in enumerate(["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"])}
+MONTHS.update({m[:3]: v for m, v in list(MONTHS.items())})
+WEEKDAYS = {"monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3, "friday": 4, "saturday": 5, "sunday": 6}
+
+
+def parse_ooo_return_date(text: str, now: datetime | None = None) -> date | None:
+    """Extract a return date from out-of-office text. Returns a date or None."""
+    now = now or datetime.utcnow()
+    t = (text or "").lower()
+    # month-name dates: "january 5", "jan 5th", "5 january", with optional year
+    m = re.search(r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(\d{4}))?", t)
+    if not m:
+        m2 = re.search(r"(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)", t)
+        if m2:
+            mon = MONTHS.get(m2.group(2).rstrip("."), 0)
+            if mon:
+                year, day = now.year, int(m2.group(1))
+                try:
+                    cand = date(year, mon, day)
+                    if cand < now.date():
+                        cand = date(year + 1, mon, day)
+                    return cand
+                except ValueError:
+                    pass
+    else:
+        mon = MONTHS.get(m.group(1).rstrip("."), 0)
+        if mon:
+            day = int(m.group(2))
+            year = int(m.group(3)) if m.group(3) else now.year
+            try:
+                cand = date(year, mon, day)
+                if cand < now.date() and not m.group(3):
+                    cand = date(year + 1, mon, day)
+                return cand
+            except ValueError:
+                pass
+    # numeric: 12/15 or 12/15/2026
+    m = re.search(r"\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b", t)
+    if m:
+        mon, day = int(m.group(1)), int(m.group(2))
+        year = int(m.group(3)) if m.group(3) else now.year
+        if year < 100:
+            year += 2000
+        try:
+            cand = date(year, mon, day)
+            if cand < now.date() and not m.group(3):
+                cand = date(year + 1, mon, day)
+            if 1 <= mon <= 12:
+                return cand
+        except ValueError:
+            pass
+    # weekday: "back monday", "returning on friday"
+    m = re.search(r"(monday|tuesday|wednesday|thursday|friday|saturday|sunday)", t)
+    if m:
+        target = WEEKDAYS[m.group(1)]
+        cand = now.date() + timedelta(days=1)
+        while cand.weekday() != target:
+            cand += timedelta(days=1)
+        return cand
+    return None
+
+
+def ooo_resume_dt(conn: sqlite3.Connection, text: str) -> datetime:
+    """Resume datetime: parsed return date + 1 business day, else pause-days fallback, capped."""
+    pause_days = int(get_setting(conn, "ooo_pause_days") or 10)
+    max_days = int(get_setting(conn, "ooo_max_days") or 30)
+    now = datetime.utcnow()
+    parsed = parse_ooo_return_date(text, now)
+    if parsed:
+        resume = datetime.combine(next_business_day(parsed), datetime.min.time()) + timedelta(hours=9)
+    else:
+        resume = now + timedelta(days=pause_days)
+    cap = now + timedelta(days=max_days)
+    return min(resume, cap)
+
+
+def _ensure_schema(conn: sqlite3.Connection) -> None:
+    for stmt in (
+        "ALTER TABLE outreach_leads ADD COLUMN paused_until TEXT",
+        "ALTER TABLE outreach_leads ADD COLUMN duplicate_of TEXT",
+        "ALTER TABLE sent_messages ADD COLUMN ooo_at TEXT",
+    ):
+        try:
+            conn.execute(stmt)
+        except Exception:
+            pass
+
+
+def shared_carrier_count(conn: sqlite3.Connection, email: str) -> int:
+    """How many fmcsa lead records share this email (filing-agent detection)."""
+    em = (email or "").strip().lower()
+    if not em or "@" not in em:
+        return 0
+    try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+    except Exception:
+        pass
+    try:
+        row = conn.execute("SELECT count(*) c FROM fmcsa.leads WHERE lower(trim(email_address))=?", (em,)).fetchone()
+        return int(row["c"] or 0) if row else 0
+    except Exception:
+        return 0
+
+
+def is_filing_agent(conn: sqlite3.Connection, email: str) -> bool:
+    threshold = int(get_setting(conn, "shared_address_threshold") or 3)
+    return shared_carrier_count(conn, email) >= max(2, threshold)
+
+
+def _parse_dt(value: str) -> datetime | None:
+    v = (value or "").strip().replace("Z", "").replace("T", " ")
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(v[:len(fmt) + 2], fmt) if fmt != "%Y-%m-%d" else datetime.strptime(v[:10], fmt)
+        except ValueError:
+            continue
+    try:
+        return datetime.fromisoformat(v)
+    except ValueError:
+        return None
+
+
+def pause_steps_for_ooo(conn: sqlite3.Connection, dot: str, resume: datetime) -> int:
+    """Shift every pending step by the SAME offset so original spacing is preserved."""
+    now = datetime.utcnow()
+    offset = resume - now
+    if offset.total_seconds() < 0:
+        offset = timedelta(0)
+    rows_pending = conn.execute("SELECT id, scheduled_at FROM send_queue WHERE dot_number=? AND status='pending' ORDER BY step_order", (dot,)).fetchall()
+    ts = now_iso()
+    resume_str = resume.date().isoformat()
+    for r in rows_pending:
+        orig = _parse_dt(r["scheduled_at"] or "") or now
+        new_dt = orig + offset
+        conn.execute(
+            "UPDATE send_queue SET scheduled_at=?,error=?,updated_at=? WHERE id=?",
+            (iso_z(new_dt), f"ooo: paused until {resume_str}", ts, r["id"]),
+        )
+    return len(rows_pending)
+
+
 def mark_reply(conn: sqlite3.Connection, sender: str) -> str:
     match = conn.execute(
         "SELECT * FROM sent_messages WHERE lower(recipient)=lower(?) AND status='sent' ORDER BY id DESC LIMIT 1",
@@ -1021,8 +1184,11 @@ def mark_reply(conn: sqlite3.Connection, sender: str) -> str:
     return dot
 
 
-def mark_reply_ooo(conn: sqlite3.Connection, sender: str) -> str:
-    """OOO variant: acknowledge the reply but RESCHEDULE the sequence instead of killing it."""
+def mark_reply_ooo(conn: sqlite3.Connection, sender: str, text: str = "") -> str:
+    """OOO variant: do NOT count as a reply, do NOT cancel the sequence.
+    Instead: pause — shift all pending steps by a uniform offset (spacing preserved),
+    set paused_until on the lead, and auto-resume."""
+    _ensure_schema(conn)
     match = conn.execute(
         "SELECT * FROM sent_messages WHERE lower(recipient)=lower(?) AND status='sent' ORDER BY id DESC LIMIT 1",
         (sender,),
@@ -1031,15 +1197,19 @@ def mark_reply_ooo(conn: sqlite3.Connection, sender: str) -> str:
         return ""
     ts = now_iso()
     dot = match["dot_number"]
-    conn.execute("UPDATE sent_messages SET replied_at=? WHERE id=? AND replied_at IS NULL", (ts, match["id"]))
+    conn.execute("UPDATE sent_messages SET ooo_at=? WHERE id=? AND ooo_at IS NULL", (ts, match["id"]))
+    resume = ooo_resume_dt(conn, text)
+    resume_str = resume.date().isoformat()
+    n = pause_steps_for_ooo(conn, dot, resume)
     existing = conn.execute("SELECT dot_number FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
     if existing:
-        conn.execute("UPDATE outreach_leads SET status='nurture',next_follow_up=date('now','+10 days'),updated_at=? WHERE dot_number=?", (ts, dot))
-    conn.execute(
-        "UPDATE send_queue SET scheduled_at=datetime('now','+10 days'),error='ooo: resumed after 10 days',updated_at=? WHERE dot_number=? AND status='pending'",
-        (ts, dot),
-    )
-    record_event(conn, dot, "ooo_auto", "email", match["template_id"], match["sequence_id"], f"Out-of-office from {sender} — sequence paused 10 days, not cancelled")
+        conn.execute("UPDATE outreach_leads SET paused_until=?,next_follow_up=?,updated_at=? WHERE dot_number=?", (iso_z(resume), resume_str, ts, dot))
+    else:
+        conn.execute(
+            "INSERT INTO outreach_leads(dot_number,status,assigned_campaign,notes,paused_until,next_follow_up,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+            (dot, "follow_up", "inbox-monitor", "", iso_z(resume), resume_str, ts, ts),
+        )
+    record_event(conn, dot, "ooo_auto", "email", match["template_id"], match["sequence_id"], f"Out-of-office from {sender} — paused until {resume_str}, {n} steps shifted, not cancelled")
     return dot
 
 
@@ -1123,7 +1293,7 @@ def imap_poll_once() -> dict[str, Any]:
                         elif sender and sender != username.lower() and "auto-reply" not in subject and "automatic reply" not in subject and "out of office" not in subject:
                             fresh_text_early = strip_quoted_reply(payload_text)
                             ooo_early = bool(OOO_REPLY_RE.search(fresh_text_early or "") or OOO_REPLY_RE.search(subject or ""))
-                            reply_dot = mark_reply_ooo(conn, sender) if ooo_early else mark_reply(conn, sender)
+                            reply_dot = mark_reply_ooo(conn, sender, fresh_text_early) if ooo_early else mark_reply(conn, sender)
                             if reply_dot:
                                 result["replies"] += 1
                                 snippet = re.sub(r"\s+", " ", payload_text).strip()[:400]
@@ -1149,13 +1319,6 @@ def imap_poll_once() -> dict[str, Any]:
                                     (reply_dot, sender, decode_mime_header(msg.get("Subject") or "")[:200], snippet, account["sender_email"], cls, (payload_text or "")[:20000], ((msg.get("Message-ID") or "").strip())[:200], now_iso()),
                                 )
                                 fire_webhook(settings, "reply_received", {"dot_number": reply_dot, "sender": sender, "classification": cls, "snippet": snippet[:200]})
-                                if ooo:
-                                    try:
-                                        ts_ooo = now_iso()
-                                        conn.execute("UPDATE outreach_leads SET status='nurture',next_follow_up=date('now','+10 days'),updated_at=? WHERE dot_number=?", (ts_ooo, reply_dot))
-                                        record_event(conn, reply_dot, "ooo_auto", "email", None, None, f"Out-of-office auto-reply from {sender} — parked in nurture for 10 days")
-                                    except Exception:
-                                        pass
                                 if auto_positive:
                                     try:
                                         lead_row = conn.execute("SELECT sequence_id FROM outreach_leads WHERE dot_number=?", (reply_dot,)).fetchone()
@@ -1500,22 +1663,67 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                 item.update({"status": "suppressed", "note": "recipient suppressed after enqueue — send aborted"})
                 processed.append(item)
                 continue
-            dupe = conn.execute(
-                """
-                SELECT count(*) c FROM sent_messages
-                WHERE lower(recipient)=lower(?) AND status='sent'
-                  AND coalesce(sequence_id,-1)=coalesce(?, -1) AND coalesce(step_order,-1)=coalesce(?, -1)
-                  AND dot_number != ?
-                """,
-                (rcpt, claim["sequence_id"], claim["step_order"], claim["dot_number"]),
-            ).fetchone()
-            if dupe and int(dupe["c"] or 0) > 0:
+            _ensure_schema(conn)
+            dup_window = int(get_setting(conn, "duplicate_window_days") or 30)
+            dupe_hit = None
+            dupe_reason = ""
+            if claim["sequence_id"] is not None:
+                row_d = conn.execute(
+                    """
+                    SELECT dot_number FROM sent_messages
+                    WHERE lower(recipient)=lower(?) AND status='sent'
+                      AND coalesce(sequence_id,-1)=coalesce(?, -1) AND coalesce(step_order,-1)=coalesce(?, -1)
+                      AND dot_number != ? LIMIT 1
+                    """,
+                    (rcpt, claim["sequence_id"], claim["step_order"], claim["dot_number"]),
+                ).fetchone()
+                if row_d:
+                    dupe_hit = row_d["dot_number"]
+                    dupe_reason = "duplicate: same recipient+step already sent via another lead record"
+            else:
+                row_d = conn.execute(
+                    """
+                    SELECT dot_number FROM sent_messages
+                    WHERE lower(recipient)=lower(?) AND status='sent'
+                      AND coalesce(template_id,-1)=coalesce(?, -1)
+                      AND created_at >= datetime('now', ?)
+                      AND dot_number != ? LIMIT 1
+                    """,
+                    (rcpt, claim["template_id"], f"-{dup_window} days", claim["dot_number"]),
+                ).fetchone()
+                if row_d:
+                    dupe_hit = row_d["dot_number"]
+                    dupe_reason = f"duplicate: same template sent to this address within {dup_window} days"
+            if not dupe_hit and claim["sequence_id"] is not None:
+                row_f = conn.execute(
+                    """
+                    SELECT dot_number, sequence_id FROM send_queue
+                    WHERE lower(recipient)=lower(?) AND status='pending'
+                      AND dot_number != ? AND sequence_id IS NOT NULL
+                      AND coalesce(sequence_id,-1) != coalesce(?, -1) LIMIT 1
+                    """,
+                    (rcpt, claim["dot_number"], claim["sequence_id"]),
+                ).fetchone()
+                if row_f:
+                    dupe_hit = row_f["dot_number"]
+                    dupe_reason = "duplicate: address already active in another funnel"
+            if dupe_hit:
+                ts_d = now_iso()
                 conn.execute(
-                    "UPDATE send_queue SET status='cancelled',error='duplicate: same recipient+step already sent via another lead record',updated_at=? WHERE id=?",
-                    (now_iso(), claim["id"]),
+                    "UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE id=?",
+                    (dupe_reason, ts_d, claim["id"]),
                 )
+                conn.execute(
+                    "UPDATE send_queue SET status='cancelled',error='duplicate lead record — funnel stopped',updated_at=? WHERE dot_number=? AND status='pending'",
+                    (ts_d, claim["dot_number"]),
+                )
+                conn.execute(
+                    "UPDATE outreach_leads SET duplicate_of=?,updated_at=? WHERE dot_number=?",
+                    (dupe_hit, ts_d, claim["dot_number"]),
+                )
+                record_event(conn, claim["dot_number"], "duplicate_detected", "email", None, None, f"Duplicate of DOT {dupe_hit} — {dupe_reason}")
                 conn.commit()
-                item.update({"status": "cancelled", "reason": "cross-lead duplicate recipient"})
+                item.update({"status": "cancelled", "reason": dupe_reason})
                 processed.append(item)
                 continue
             if sent_today(conn) >= daily_limit:
@@ -1922,6 +2130,7 @@ def auto_queue_leads() -> int:
             return 0
         seq_id = seq["id"]
         cutoff = (date.today() - timedelta(days=270)).isoformat()
+        shared_threshold = max(2, int(get_setting(conn, "shared_address_threshold") or 3))
         leads = rows(
             conn,
             """
@@ -1932,9 +2141,10 @@ def auto_queue_leads() -> int:
               AND coalesce(l.authority_status,'') = 'Active'
               AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
               AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)
+              AND (SELECT count(*) FROM fmcsa.leads l2 WHERE lower(trim(l2.email_address))=lower(trim(l.email_address))) < ?
             ORDER BY l.qualifying_date DESC LIMIT ?
             """,
-            (cutoff, remaining * 3),
+            (cutoff, shared_threshold, remaining * 3),
         )
         ts = now_iso()
         for lead in leads:
@@ -1987,6 +2197,7 @@ def reengagement_sweep(conn=None) -> int:
             """SELECT ol.dot_number, l.email_address email, ol.sequence_id FROM outreach_leads ol
                JOIN fmcsa.leads l ON l.dot_number=ol.dot_number
                WHERE ol.status='nurture'
+                 AND (ol.paused_until IS NULL OR ol.paused_until='' OR ol.paused_until <= datetime('now'))
                  AND ol.next_follow_up IS NOT NULL AND ol.next_follow_up != '' AND ol.next_follow_up <= datetime('now')
                  AND l.email_address IS NOT NULL AND l.email_address != ''
                  AND COALESCE(ol.sequence_id,2)=2
@@ -1998,7 +2209,7 @@ def reengagement_sweep(conn=None) -> int:
         count = 0
         for row in rows:
             email = row["email"].strip().lower()
-            if is_blocked(conn, email):
+            if is_blocked(conn, email) or is_filing_agent(conn, email):
                 continue
             conn.execute(
                 """UPDATE outreach_leads
@@ -2762,7 +2973,7 @@ def record_inbound_message(conn: sqlite3.Connection, sender: str, subject: str, 
     settings = ses_settings(conn)
     fresh_text_early = strip_quoted_reply(payload_text)
     ooo_early = bool(OOO_REPLY_RE.search(fresh_text_early or "") or OOO_REPLY_RE.search(subject or ""))
-    reply_dot = mark_reply_ooo(conn, sender) if ooo_early else mark_reply(conn, sender)
+    reply_dot = mark_reply_ooo(conn, sender, fresh_text_early) if ooo_early else mark_reply(conn, sender)
     if not reply_dot:
         return False
     snippet = re.sub(r"\s+", " ", payload_text).strip()[:400]
@@ -2786,12 +2997,6 @@ def record_inbound_message(conn: sqlite3.Connection, sender: str, subject: str, 
         fire_webhook(settings, "reply_received", {"dot_number": reply_dot, "sender": sender, "classification": cls, "snippet": snippet[:200]})
     except Exception:
         pass
-    if ooo:
-        try:
-            ts_ooo = now_iso()
-            conn.execute("UPDATE outreach_leads SET status='nurture',next_follow_up=date('now','+10 days'),updated_at=? WHERE dot_number=?", (ts_ooo, reply_dot))
-        except Exception:
-            pass
     return True
 
 

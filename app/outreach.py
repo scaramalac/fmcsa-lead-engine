@@ -1402,6 +1402,13 @@ def create_broadcast(payload: dict):
             if not em or "@" not in em or _is_blocked(conn, em):
                 skipped += 1
                 continue
+            try:
+                from app.ses import is_filing_agent
+                if is_filing_agent(conn, em):
+                    skipped += 1
+                    continue
+            except Exception:
+                pass
             prior = conn.execute(
                 "SELECT id FROM send_queue WHERE dot_number=? AND step_order=98 AND template_id=? AND status IN ('pending','processing','sent')",
                 (dot, template_id),

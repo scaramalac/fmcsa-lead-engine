@@ -323,8 +323,9 @@ class TestQ19OOO:
             pending = [r for r in rows if r["status"] == "pending"]
             assert len(cancelled) == 0, "OOO must never cancel sequence steps"
             assert len(pending) >= 1, "steps should remain pending (rescheduled)"
-            lead = conn.execute("SELECT status FROM outreach_leads WHERE dot_number='DOT1'").fetchone()
-            assert lead["status"] == "nurture"
+            lead = conn.execute("SELECT status, paused_until FROM outreach_leads WHERE dot_number='DOT1'").fetchone()
+            assert lead["status"] != "replied", "OOO must not count as a human reply"
+            assert lead["paused_until"], "OOO must pause with paused_until set"
         finally:
             conn.close()
 
