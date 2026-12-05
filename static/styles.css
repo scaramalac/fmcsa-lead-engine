@@ -560,7 +560,7 @@ th, td { padding: 8px 10px; }
 /* mobile: sidebar becomes top horizontal scroll again */
 @media (max-width: 900px) {
   .main-layout { flex-direction: column; }
-  .app-nav { flex-direction: row; width: 100%; flex: none; height: auto; position: static; overflow-x: auto; padding: 8px 10px; gap: 4px; }
+  .app-nav { padding: 8px 10px; }
   .nav-tab { width: auto; }
   .nav-tab::before { display: none; }
   .view-section { padding: 12px 12px 20px; }
@@ -932,8 +932,6 @@ html.dark .gsearch-results { background: #16203a; }
   .inbox-side, .inbox-list { border: none; max-height: none; }
   .inbox-thread { max-height: none; }
   #globalSearch { width: 130px; }
-  .app-nav.nav-open { display: flex !important; position: fixed; bottom: 56px; left: 0; right: 0; background: var(--card, #fff); z-index: 69; flex-direction: column; box-shadow: 0 -8px 30px rgba(0,0,0,.18); max-height: 60vh; overflow-y: auto; }
-  html.dark .app-nav.nav-open { background: #101a30; }
 }
 @media (max-width: 1100px) {
   .inbox-layout { grid-template-columns: 260px 1fr; }
@@ -947,3 +945,10 @@ html.dark .gsearch-results { background: #16203a; }
 html.dark .health-green { background: #14532d; color: #86efac; }
 html.dark .health-amber { background: #453408; color: #fbbf24; }
 html.dark .health-red { background: #4c1d1d; color: #fca5a5; }
+
+/* ── consolidated mobile nav behavior (wins over earlier conflicts) ── */
+@media (max-width: 900px) {
+  .app-nav { z-index: 950 !important; transform: translateX(-100%); }
+  .app-nav.nav-open { transform: translateX(0); position: fixed; top: 0; bottom: 0; left: 0; right: auto; width: 240px; max-height: none; height: 100dvh; }
+  body.nav-open::after { z-index: 940; }
+}
