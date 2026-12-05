@@ -711,6 +711,24 @@
   <aside class="detail-drawer" id="detailDrawer">
     <button class="drawer-close" id="drawerClose">×</button>
     <div id="detailContent" class="detail-content"></div>
+    <div id="onboardBlock" class="drawer-section" style="display:none;padding:10px;border-top:1px solid var(--border,#333)">
+      <h4 style="margin:4px 0">Onboarding</h4>
+      <div class="onboard-checks" style="font-size:13px">
+        <label><input type="checkbox" id="obAgreementSent"/> Agreement sent</label>
+        <label><input type="checkbox" id="obAgreementSigned"/> Agreement signed</label>
+        <label><input type="checkbox" id="obW9"/> W-9 received</label>
+        <label><input type="checkbox" id="obInsurance"/> Insurance certificate</label>
+        <label><input type="checkbox" id="obAuthority"/> Authority verified</label>
+        <label><input type="checkbox" id="obFirstLoad"/> First load</label>
+      </div>
+      <div style="display:flex;gap:8px;margin-top:6px;align-items:center">
+        <input type="date" id="obSignedDate" title="Signed date"/>
+        <input type="number" id="obRevenue" placeholder="Revenue $" step="0.01" style="width:100px"/>
+        <button id="obSaveBtn" class="btn btn-sm">Save</button>
+      </div>
+      <div id="obDocs" style="margin-top:6px;font-size:12px"></div>
+      <input type="file" id="obFileInput" style="margin-top:4px;font-size:12px"/>
+    </div>
   </aside>
 
     </div>

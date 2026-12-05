@@ -48,6 +48,8 @@ async def no_cache_static(request, call_next):
     return response
 app.include_router(outreach_router)
 app.include_router(ses_router)
+from app.onboarding_api import router as onboarding_router
+app.include_router(onboarding_router)
 app.include_router(google_auth_router)
 
 

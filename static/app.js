@@ -256,6 +256,7 @@ function listBadges(items, cls='dark') {
 }
 
 async function openDetail(dot) {
+  loadOnboarding(dot);
   document.body.classList.add('drawer-open');
   els.detailContent.innerHTML = '<div class="empty">Loading lead detail…</div>';
   try {
@@ -3013,3 +3014,43 @@ $('phoneDncAddBtn')?.addEventListener('click', async () => {
   } catch (e) { showError(e.message); }
 });
 loadPhoneDncStats();
+
+async function loadOnboarding(dot) {
+  const block = $('onboardBlock');
+  if (!block) return;
+  block.style.display = 'block';
+  try {
+    const d = await fetchJson('/api/outreach/leads/' + encodeURIComponent(dot) + '/onboarding');
+    const o = d.onboarding || {};
+    const set = (id, v) => { if ($(id)) $(id).checked = !!v; };
+    set('obAgreementSent', o.agreement_sent); set('obAgreementSigned', o.agreement_signed);
+    set('obW9', o.w9_received); set('obInsurance', o.insurance_cert);
+    set('obAuthority', o.authority_verified); set('obFirstLoad', o.first_load);
+    if ($('obSignedDate')) $('obSignedDate').value = o.signed_date || '';
+    if ($('obRevenue')) $('obRevenue').value = o.revenue || '';
+    const docs = $('obDocs');
+    if (docs) docs.innerHTML = (d.documents || []).map(x => '<a href="/api/outreach/leads/' + encodeURIComponent(dot) + '/documents/' + x.id + '">' + x.filename + '</a>').join(' &middot; ');
+    if ($('obSaveBtn') && !$('obSaveBtn')._wired) {
+      $('obSaveBtn')._wired = 1;
+      $('obSaveBtn').onclick = async () => {
+        await postJson('/api/outreach/leads/' + encodeURIComponent(dot) + '/onboarding', {
+          agreement_sent: $('obAgreementSent').checked ? 1 : 0, agreement_signed: $('obAgreementSigned').checked ? 1 : 0,
+          w9_received: $('obW9').checked ? 1 : 0, insurance_cert: $('obInsurance').checked ? 1 : 0,
+          authority_verified: $('obAuthority').checked ? 1 : 0, first_load: $('obFirstLoad').checked ? 1 : 0,
+          signed_date: $('obSignedDate').value, revenue: parseFloat($('obRevenue').value) || 0});
+        showError('Onboarding saved');
+      };
+    }
+    if ($('obFileInput') && !$('obFileInput')._wired) {
+      $('obFileInput')._wired = 1;
+      $('obFileInput').onchange = async () => {
+        const f = $('obFileInput').files[0];
+        if (!f) return;
+        const fd = new FormData();
+        fd.append('file', f);
+        await fetch('/api/outreach/leads/' + encodeURIComponent(dot) + '/documents', {method: 'POST', body: fd, credentials: 'same-origin'});
+        loadOnboarding(dot);
+      };
+    }
+  } catch (e) { console.warn('onboarding load', e); }
+}

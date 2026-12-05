@@ -1,0 +1,124 @@
+"""Section 7: onboarding checklist + documents + cost-per-signed analytics."""
+import os
+from datetime import datetime, timezone
+from fastapi import APIRouter, HTTPException, UploadFile, File
+from fastapi.responses import FileResponse
+
+router = APIRouter()
+DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
+DOCS_DIR = os.path.join(DATA_DIR, "lead_documents")
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat()
+
+def _conn():
+    from app.outreach import connect
+    return connect()
+
+def _rows(conn, sql, params=()):
+    cur = conn.execute(sql, params)
+    cols = [d[0] for d in cur.description]
+    return [dict(zip(cols, r)) for r in cur.fetchall()]
+
+ONBOARD_SQL = "CREATE TABLE IF NOT EXISTS onboarding(id INTEGER PRIMARY KEY AUTOINCREMENT, dot_number TEXT NOT NULL UNIQUE, agreement_sent INTEGER DEFAULT 0, agreement_signed INTEGER DEFAULT 0, w9_received INTEGER DEFAULT 0, insurance_cert INTEGER DEFAULT 0, authority_verified INTEGER DEFAULT 0, first_load INTEGER DEFAULT 0, signed_date TEXT, revenue REAL DEFAULT 0, updated_at TEXT)"
+DOCS_SQL = "CREATE TABLE IF NOT EXISTS lead_documents(id INTEGER PRIMARY KEY AUTOINCREMENT, dot_number TEXT NOT NULL, filename TEXT NOT NULL, stored_path TEXT NOT NULL, uploaded_at TEXT, uploaded_by TEXT)"
+CHECKLIST = ["agreement_sent", "agreement_signed", "w9_received", "insurance_cert", "authority_verified", "first_load"]
+
+def ensure(conn):
+    conn.execute(ONBOARD_SQL)
+    conn.execute(DOCS_SQL)
+    conn.commit()
+
+@router.get("/api/outreach/leads/{dot}/onboarding")
+def get_onboarding(dot: str):
+    conn = _conn()
+    try:
+        ensure(conn)
+        r = conn.execute("SELECT * FROM onboarding WHERE dot_number=?", (dot,)).fetchone()
+        docs = _rows(conn, "SELECT id,filename,uploaded_at,uploaded_by FROM lead_documents WHERE dot_number=?", (dot,))
+        return {"onboarding": dict(r) if r else None, "documents": docs}
+    finally:
+        conn.close()
+
+@router.post("/api/outreach/leads/{dot}/onboarding")
+def save_onboarding(dot: str, payload: dict):
+    conn = _conn()
+    try:
+        ensure(conn)
+        ts = now_iso()
+        vals = {k: int(bool(payload.get(k, 0))) for k in CHECKLIST}
+        vals["signed_date"] = payload.get("signed_date") or None
+        vals["revenue"] = float(payload.get("revenue") or 0)
+        if vals["agreement_signed"] and not vals["signed_date"]:
+            vals["signed_date"] = ts[:10]
+        existing = conn.execute("SELECT id FROM onboarding WHERE dot_number=?", (dot,)).fetchone()
+        if existing:
+            conn.execute("UPDATE onboarding SET agreement_sent=?,agreement_signed=?,w9_received=?,insurance_cert=?,authority_verified=?,first_load=?,signed_date=?,revenue=?,updated_at=? WHERE dot_number=?",
+                (vals["agreement_sent"], vals["agreement_signed"], vals["w9_received"], vals["insurance_cert"], vals["authority_verified"], vals["first_load"], vals["signed_date"], vals["revenue"], ts, dot))
+        else:
+            conn.execute("INSERT INTO onboarding(dot_number,agreement_sent,agreement_signed,w9_received,insurance_cert,authority_verified,first_load,signed_date,revenue,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (dot, vals["agreement_sent"], vals["agreement_signed"], vals["w9_received"], vals["insurance_cert"], vals["authority_verified"], vals["first_load"], vals["signed_date"], vals["revenue"], ts))
+        try:
+            from app.outreach import _audit
+            _audit(conn, "onboarding_update", dot, str({k: v for k, v in vals.items() if v})[:200])
+        except Exception:
+            pass
+        conn.commit()
+        return {"ok": True}
+    finally:
+        conn.close()
+
+@router.post("/api/outreach/leads/{dot}/documents")
+async def upload_document(dot: str, file: UploadFile = File(...)):
+    os.makedirs(DOCS_DIR, exist_ok=True)
+    safe = "".join(c for c in (file.filename or "doc") if c.isalnum() or c in "._- ")[:100]
+    stored = f"{dot}_{int(datetime.now().timestamp())}_{safe}"
+    content = await file.read()
+    if len(content) > 25 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File too large (25MB max)")
+    with open(os.path.join(DOCS_DIR, stored), "wb") as f:
+        f.write(content)
+    conn = _conn()
+    try:
+        ensure(conn)
+        conn.execute("INSERT INTO lead_documents(dot_number,filename,stored_path,uploaded_at) VALUES(?,?,?,?)", (dot, safe, stored, now_iso()))
+        conn.commit()
+        return {"ok": True, "filename": safe}
+    finally:
+        conn.close()
+
+@router.get("/api/outreach/leads/{dot}/documents/{doc_id}")
+def download_document(dot: str, doc_id: int):
+    conn = _conn()
+    try:
+        ensure(conn)
+        r = conn.execute("SELECT * FROM lead_documents WHERE id=? AND dot_number=?", (doc_id, dot)).fetchone()
+        if not r:
+            raise HTTPException(status_code=404, detail="Not found")
+        path = os.path.join(DOCS_DIR, r["stored_path"])
+        if not os.path.exists(path):
+            raise HTTPException(status_code=404, detail="File missing")
+        return FileResponse(path, filename=r["filename"])
+    finally:
+        conn.close()
+
+@router.get("/api/analytics/onboarding")
+def analytics_onboarding():
+    conn = _conn()
+    try:
+        ensure(conn)
+        total = _rows(conn, "SELECT COUNT(*) signed, coalesce(SUM(revenue),0) revenue FROM onboarding WHERE agreement_signed=1")
+        by_status = _rows(conn, "SELECT 'all' st, COUNT(DISTINCT dot_number) signed, coalesce(SUM(revenue),0) revenue FROM onboarding WHERE agreement_signed=1")
+        try:
+            fm = _rows(conn, "SELECT coalesce(l.authority_status,'unknown') st, COUNT(DISTINCT o.dot_number) signed, coalesce(SUM(o.revenue),0) revenue FROM onboarding o LEFT JOIN fmcsa.leads l ON l.dot_number=o.dot_number WHERE o.agreement_signed=1 GROUP BY st")
+            if fm:
+                by_status = fm
+        except Exception:
+            pass
+        emails_sent = conn.execute("SELECT COUNT(*) FROM sent_messages").fetchone()[0]
+        t = total[0] if total else {"signed": 0, "revenue": 0}
+        t["cost_per_signed"] = round(emails_sent / t["signed"], 1) if t["signed"] else None
+        t["emails_sent"] = emails_sent
+        return {"totals": t, "by_status": by_status}
+    finally:
+        conn.close()
