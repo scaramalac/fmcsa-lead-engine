@@ -2738,13 +2738,17 @@ function initHashRouting() {
 
 // ── mobile tab bar ──
 function wireMobileTabbar() {
-  document.querySelectorAll('.mtab').forEach(btn => btn.addEventListener('click', () => {
+  document.querySelectorAll('.mtab').forEach(btn => btn.addEventListener('click', (e) => {
+    e.stopPropagation();
     if (btn.dataset.view === 'more') {
-      document.querySelector('.app-nav')?.classList.toggle('nav-open');
+      const nav = document.querySelector('.app-nav');
+      nav?.classList.toggle('nav-open');
+      document.body.classList.toggle('nav-open', nav?.classList.contains('nav-open'));
       return;
     }
     switchView(btn.dataset.view);
     document.querySelector('.app-nav')?.classList.remove('nav-open');
+    document.body.classList.remove('nav-open');
   }));
 }
 
