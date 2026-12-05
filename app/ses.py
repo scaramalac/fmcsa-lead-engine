@@ -327,6 +327,17 @@ def send_email(client, settings: dict[str, str], recipient: str, subject: str, b
     return f"smtp-{int(time.time() * 1000)}"
 
 
+@router.get("/api/ses/email-counts-status")
+def email_counts_status():
+    conn = connect()
+    try:
+        _ensure_schema(conn)
+        row = conn.execute("SELECT count(*) c, max(rebuilt_at) rb FROM email_carrier_counts").fetchone()
+        return {"count": int(row["c"] or 0), "rebuilt_at": (row["rb"] or "") if row else ""}
+    finally:
+        conn.close()
+
+
 @router.get("/api/ses/settings")
 def read_ses_settings():
     return ses_settings()
@@ -1825,6 +1836,18 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     )
                     conn.commit()
                     item.update({"status": "cancelled", "reason": "blocklisted"})
+                    processed.append(item)
+                    continue
+                if is_filing_agent(conn, claim["recipient"]):
+                    n_shared = shared_carrier_count(conn, claim["recipient"] or "")
+                    ts_fa = now_iso()
+                    conn.execute(
+                        "UPDATE send_queue SET status='cancelled',error='filing agent: shared address',updated_at=? WHERE id=?",
+                        (ts_fa, claim["id"]),
+                    )
+                    conn.execute("INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)", (claim["dot_number"], "filing_agent_skip", "email", f"send-time cancel: shared address ({n_shared} carriers)", ts_fa))
+                    conn.commit()
+                    item.update({"status": "cancelled", "reason": "filing agent shared address"})
                     processed.append(item)
                     continue
                 if not recipient_valid(claim["recipient"]):

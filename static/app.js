@@ -2689,7 +2689,11 @@ async function loadAutomationSettings() {
     if ($('setOooMaxDays')) $('setOooMaxDays').value = m.ooo_max_days || 30;
     if ($('setDupeWindow')) $('setDupeWindow').value = m.duplicate_window_days || 30;
     if ($('setSharedThreshold')) $('setSharedThreshold').value = m.shared_address_threshold || 3;
-  } catch (e) {}
+  } catch (e) {}  try {
+    const ec = await fetchJson('/api/ses/email-counts-status');
+    const el2 = $('emailCountsRebuilt');
+    if (el2) el2.textContent = ec.rebuilt_at ? `Filing-agent index: ${ec.count.toLocaleString()} addresses, rebuilt ${ec.rebuilt_at}` : 'Filing-agent index: not built yet';
+  } catch {}
 }
 
 // ── Global search ──

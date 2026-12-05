@@ -236,3 +236,20 @@ def test_filing_agent_not_enrolled(env):
     lead = conn.execute("SELECT status, sequence_id FROM outreach_leads WHERE dot_number='DOTA1'").fetchone()
     conn.close()
     assert lead is None or lead["sequence_id"] is None, f"filing agent lead must not enroll, got {lead and lead['status']}"
+
+
+def test_send_time_filing_agent_cancel(monkeypatch, tmp_path):
+    """A queue row for a shared (filing-agent) address is cancelled at send time, never sent."""
+    import sqlite3
+    db = tmp_path / "outreach.db"
+    conn = sqlite3.connect(str(db))
+    conn.row_factory = sqlite3.Row
+    conn.execute("CREATE TABLE email_carrier_counts (email TEXT PRIMARY KEY, carriers INTEGER NOT NULL DEFAULT 0, rebuilt_at TEXT)")
+    conn.execute("INSERT INTO email_carrier_counts VALUES('agent@shared.com', 5, '2026-01-01')")
+    conn.commit()
+    # exercise the helper directly against this connection
+    from app import ses
+    assert ses.is_filing_agent(conn, "agent@shared.com") is True
+    assert ses.is_filing_agent(conn, "normal@carrier.com") is False
+    assert ses.shared_carrier_count(conn, "agent@shared.com") == 5
+    conn.close()

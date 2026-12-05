@@ -701,6 +701,27 @@ def run_ingest(months: int = 9, refresh: bool = False, include_authority_only: b
     os.replace(BUILD_DB_PATH, DB_PATH)
     log(f"Wrote {written:,} leads to {DB_PATH}")
     log(f"Fit distribution: {dict(counts)}")
+    # rebuild normalized email -> carrier count table in the outreach db (indexed filing-agent lookups)
+    try:
+        outreach_db = DB_PATH.parent / "outreach.db"
+        if outreach_db.exists():
+            oc = sqlite3.connect(str(outreach_db), timeout=30)
+            oc.execute("CREATE TABLE IF NOT EXISTS email_carrier_counts (email TEXT PRIMARY KEY, carriers INTEGER NOT NULL DEFAULT 0, rebuilt_at TEXT)")
+            try:
+                oc.execute("ATTACH DATABASE ? AS fmcsa", (str(DB_PATH),))
+                oc.execute("DELETE FROM email_carrier_counts")
+                oc.execute(
+                    "INSERT INTO email_carrier_counts(email,carriers,rebuilt_at) "
+                    "SELECT lower(trim(email_address)), count(*), datetime('now') FROM fmcsa.leads "
+                    "WHERE email_address IS NOT NULL AND trim(email_address) != '' GROUP BY lower(trim(email_address))"
+                )
+                oc.commit()
+                n = oc.execute("SELECT count(*) FROM email_carrier_counts").fetchone()[0]
+                log(f"Rebuilt email_carrier_counts: {n:,} rows")
+            finally:
+                oc.close()
+    except Exception as exc:
+        log(f"WARNING: email_carrier_counts rebuild failed: {exc}")
 
 
 if __name__ == "__main__":
