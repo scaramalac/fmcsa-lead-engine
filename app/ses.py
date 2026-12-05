@@ -2127,7 +2127,7 @@ def auto_queue_leads() -> int:
         settings = ses_settings(conn)
         if (settings.get("auto_queue_enabled") or "0") != "1":
             return 0
-        target = max(1, min(int(settings.get("auto_queue_daily") or 50), 500))
+        target = max(1, min(int(settings.get("auto_queue_daily") or 50), 2000))
         today = date.today().isoformat()
         already = int(conn.execute("SELECT count(*) FROM outreach_events WHERE event_type='auto_queued' AND substr(created_at,1,10)=?", (today,)).fetchone()[0] or 0)
         remaining = target - already
