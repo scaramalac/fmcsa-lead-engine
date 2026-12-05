@@ -93,6 +93,14 @@ DEFAULT_SETTINGS = {
     "ooo_pause_days": "10",
     "ooo_max_days": "30",
     "duplicate_window_days": "30",
+    "no_re_prefix_states": "WA",
+    "send_status_active": "1",
+    "send_status_pending": "1",
+    "send_status_withdrawn": "1",
+    "send_status_inactive": "1",
+    "send_status_revoked": "1",
+    "send_status_none": "1",
+    "send_status_other": "1",
     "shared_address_threshold": "3",
 }
 
@@ -1852,13 +1860,30 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     continue
                 try:
                     auth_row = conn.execute("SELECT coalesce(authority_status,'') ast FROM fmcsa.leads WHERE dot_number=?", (claim["dot_number"],)).fetchone()
-                    if auth_row is not None and (auth_row["ast"] or "").strip().lower() not in ("active", ""):
+                    ast_norm = ((auth_row["ast"] if auth_row is not None else "") or "").strip().lower()
+                    ast_key = {"": "none", "active": "active", "pending": "pending", "withdrawn": "withdrawn", "inactive": "inactive", "revoked": "revoked"}.get(ast_norm, "other")
+                    if get_setting(conn, "send_status_" + ast_key, "1") not in ("1", "true", "yes", "on"):
                         ts_ar = now_iso()
-                        conn.execute("UPDATE send_queue SET status='cancelled',error='authority not active',updated_at=? WHERE id=?", (ts_ar, claim["id"]))
+                        conn.execute("UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE id=?", ("authority status disabled: " + (ast_norm or "none"), ts_ar, claim["id"]))
                         conn.commit()
-                        item.update({"status": "cancelled", "reason": "authority not active"})
+                        item.update({"status": "cancelled", "reason": "authority status disabled"})
                         processed.append(item)
                         continue
+                except Exception as exc:
+                    ts_ae = now_iso()
+                    print(f"AUTHORITY CHECK ERROR row {claim['id']}: {exc}", flush=True)
+                    conn.execute("UPDATE send_queue SET status='pending',updated_at=? WHERE id=?", (ts_ae, claim["id"]))
+                    conn.execute("INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)", (claim["dot_number"], "authority_check_error", "email", f"fail-closed defer: {exc}", ts_ae))
+                    conn.commit()
+                    item.update({"status": "deferred", "reason": "authority check error"})
+                    processed.append(item)
+                    continue
+                try:
+                    nore_states = {s.strip().upper() for s in get_setting(conn, "no_re_prefix_states", "WA").split(",") if s.strip()}
+                    if nore_states and (claim["subject"] or "").lower().startswith("re:"):
+                        st_row = conn.execute("SELECT coalesce(phy_state,'') st FROM fmcsa.leads WHERE dot_number=?", (claim["dot_number"],)).fetchone()
+                        if st_row is not None and (st_row["st"] or "").strip().upper() in nore_states:
+                            claim["subject"] = (claim["subject"] or "")[3:].strip() or claim["subject"]
                 except Exception:
                     pass
                 if not recipient_valid(claim["recipient"]):
@@ -3360,9 +3385,13 @@ def track_click(token: str, u: str = ""):
     except Exception:
         target = ""
     from urllib.parse import urlparse
-    allowed_hosts = {"truck-provider.com", "www.truck-provider.com", "truckprovider.com", "www.truckprovider.com"}
+    allowed_hosts = {"truck-provider.com", "www.truck-provider.com", "truckprovider.com", "www.truckprovider.com", "portal.truck-provider.com"}
+    host = ""
     try:
-        host = urlparse(target).netloc.lower().split(":")[0]
+        if "@" in target or "\\" in target:
+            host = ""
+        else:
+            host = (urlparse(target).hostname or "").lower().rstrip(".")
     except Exception:
         host = ""
     if not target.startswith("https://") or host not in allowed_hosts:

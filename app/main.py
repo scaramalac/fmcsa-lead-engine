@@ -90,27 +90,37 @@ async def body_size_guard(request, call_next):
 
 @app.middleware("http")
 async def public_access_guard(request, call_next):
-    token = os.environ.get("PUBLIC_ACCESS_TOKEN")
     open_paths = request.url.path == "/api/ses/events" or request.url.path.startswith("/api/track/open/") or request.url.path.startswith("/api/unsub/") or request.url.path.startswith("/api/click/") or request.url.path.startswith("/auth/") or (request.url.path == "/api/inbound-leads" and request.method == "POST")
-    if not token or open_paths:
+    if open_paths:
         return await call_next(request)
-    if auth_configured() and valid_google_cookie(request):
-        response = await call_next(request)
-        response.headers["Cache-Control"] = "no-cache"
-        return response
-    import hmac as _hmac
-    def _tok_eq(a, b):
-        return bool(a and b) and _hmac.compare_digest(str(a), str(b))
-    valid_query_token = _tok_eq(request.query_params.get("access_token"), token)
-    if _tok_eq(request.cookies.get("fmcsa_access"), token) or valid_query_token:
-        response = await call_next(request)
-        response.headers["Cache-Control"] = "no-cache"
-        if valid_query_token:
-            response.set_cookie("fmcsa_access", token, max_age=30 * 24 * 3600, httponly=True, samesite="lax", secure=True)
-        return response
-    if auth_configured() and not request.url.path.startswith("/api/"):
-        return RedirectResponse("/auth/login", status_code=302)
-    return PlainTextResponse("Missing or invalid access token", status_code=401)
+    if auth_configured():
+        if valid_google_cookie(request):
+            response = await call_next(request)
+            response.headers["Cache-Control"] = "no-cache"
+            return response
+        if not request.url.path.startswith("/api/"):
+            return RedirectResponse("/auth/login", status_code=302)
+        return PlainTextResponse("Login required", status_code=401)
+    return await call_next(request)
+
+
+import logging as _logging
+import re as _re_log
+
+
+class _QueryScrubFilter(_logging.Filter):
+    def filter(self, record):
+        try:
+            msg = record.getMessage()
+            if "?" in msg:
+                record.msg = _re_log.sub(r'((?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS) [^ ?"]+)\?[^ "]*', r"\1", msg)
+                record.args = ()
+        except Exception:
+            pass
+        return True
+
+
+_logging.getLogger("uvicorn.access").addFilter(_QueryScrubFilter())
 
 refresh_state: dict[str, Any] = {"running": False, "started_at": None, "finished_at": None, "returncode": None, "log_tail": ""}
 
