@@ -594,14 +594,14 @@ def send_now(payload: dict[str, Any], request: Request):
                 else:
                     _comp = (lead.get("legal_name") or "your company") if isinstance(lead, dict) else (lead["legal_name"] or "your company")
                     _st = (lead.get("phy_state") or "") if isinstance(lead, dict) else (lead["phy_state"] or "")
-                    def _sc(s):
-                        s = (s or "").strip()
-                        if s.isupper() or s.islower():
-                            return " ".join(w.upper() if w.lower() in ("llc", "inc", "usa") else w.capitalize() for w in s.split())
-                        return s
-                    _comp = _sc(_comp)
-                    _where = (" in " + _st) if _st else ""
-                    extra["ai_first_line"] = "{I came across " + _comp + " in the FMCSA registry" + _where + ".|Saw " + _comp + " just went active" + _where + " — still early days.|Noticed " + _comp + " is brand new" + _where + ".}" + chr(10) + chr(10)
+                    _comp = _sentence_case_company(_comp)
+                    _ast = ""
+                    try:
+                        _arow = conn.execute("SELECT coalesce(authority_status,'') ast FROM fmcsa.leads WHERE dot_number=?", ((lead.get("dot_number") if isinstance(lead, dict) else lead["dot_number"]),)).fetchone()
+                        _ast = (_arow["ast"] if _arow else "") or ""
+                    except Exception:
+                        _ast = ""
+                    extra["ai_first_line"] = status_aware_first_line(_comp, _st, _ast)
             except Exception:
                 pass
             subject = render_text(template["subject"], lead, extra)
@@ -754,14 +754,14 @@ def run_due_sending(payload: dict[str, Any], request: Request):
                 else:
                     _comp = (lead.get("legal_name") or "your company") if isinstance(lead, dict) else (lead["legal_name"] or "your company")
                     _st = (lead.get("phy_state") or "") if isinstance(lead, dict) else (lead["phy_state"] or "")
-                    def _sc(s):
-                        s = (s or "").strip()
-                        if s.isupper() or s.islower():
-                            return " ".join(w.upper() if w.lower() in ("llc", "inc", "usa") else w.capitalize() for w in s.split())
-                        return s
-                    _comp = _sc(_comp)
-                    _where = (" in " + _st) if _st else ""
-                    extra["ai_first_line"] = "{I came across " + _comp + " in the FMCSA registry" + _where + ".|Saw " + _comp + " just went active" + _where + " — still early days.|Noticed " + _comp + " is brand new" + _where + ".}" + chr(10) + chr(10)
+                    _comp = _sentence_case_company(_comp)
+                    _ast = ""
+                    try:
+                        _arow = conn.execute("SELECT coalesce(authority_status,'') ast FROM fmcsa.leads WHERE dot_number=?", ((lead.get("dot_number") if isinstance(lead, dict) else lead["dot_number"]),)).fetchone()
+                        _ast = (_arow["ast"] if _arow else "") or ""
+                    except Exception:
+                        _ast = ""
+                    extra["ai_first_line"] = status_aware_first_line(_comp, _st, _ast)
             except Exception:
                 pass
             subject = render_text(template["subject"], lead, extra)
@@ -881,6 +881,27 @@ def pick_sender_account(conn: sqlite3.Connection, settings: dict[str, str], slac
             best = account
             best_sent = sent
     return best
+
+
+
+def status_aware_first_line(company: str, state: str, authority_status: str) -> str:
+    """Spintax first line that never claims the carrier is brand-new unless they are."""
+    comp = company or "your company"
+    where = (" in " + state) if state else ""
+    st = (authority_status or "").strip().lower()
+    if st in ("active", "pending", ""):
+        return "{I came across " + comp + " in the FMCSA registry" + where + ".|Saw " + comp + " in the newest FMCSA filings" + where + ".|Noticed " + comp + " in the carrier registry" + where + ".}" + chr(10) + chr(10)
+    if st in ("revoked", "suspended", "withdrawn"):
+        return "{I came across " + comp + " in the FMCSA registry" + where + " — looks like there may be a path back to active authority.|Saw " + comp + " in the carrier registry" + where + ".|Noticed " + comp + " in the FMCSA filings" + where + ".}" + chr(10) + chr(10)
+    # inactive / discontinued / cancelled / other
+    return "{I came across " + comp + " in the FMCSA registry" + where + ".|Saw " + comp + " in the carrier registry" + where + " — curious whether you're still in trucking.|Noticed " + comp + " in the FMCSA filings" + where + ".}" + chr(10) + chr(10)
+
+
+def _sentence_case_company(s):
+    s = (s or "").strip()
+    if s.isupper() or s.islower():
+        return " ".join(w.upper() if w.lower() in ("llc", "inc", "usa") else w.capitalize() for w in s.split())
+    return s
 
 
 def enroll_in_sequence(conn: sqlite3.Connection, dot: str, sequence_id: int, keep_status: str = "follow_up") -> None:
@@ -2120,14 +2141,14 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
                 else:
                     _comp = (lead.get("legal_name") or "your company") if isinstance(lead, dict) else (lead["legal_name"] or "your company")
                     _st = (lead.get("phy_state") or "") if isinstance(lead, dict) else (lead["phy_state"] or "")
-                    def _sc(s):
-                        s = (s or "").strip()
-                        if s.isupper() or s.islower():
-                            return " ".join(w.upper() if w.lower() in ("llc", "inc", "usa") else w.capitalize() for w in s.split())
-                        return s
-                    _comp = _sc(_comp)
-                    _where = (" in " + _st) if _st else ""
-                    extra["ai_first_line"] = "{I came across " + _comp + " in the FMCSA registry" + _where + ".|Saw " + _comp + " just went active" + _where + " — still early days.|Noticed " + _comp + " is brand new" + _where + ".}" + chr(10) + chr(10)
+                    _comp = _sentence_case_company(_comp)
+                    _ast = ""
+                    try:
+                        _arow = conn.execute("SELECT coalesce(authority_status,'') ast FROM fmcsa.leads WHERE dot_number=?", ((lead.get("dot_number") if isinstance(lead, dict) else lead["dot_number"]),)).fetchone()
+                        _ast = (_arow["ast"] if _arow else "") or ""
+                    except Exception:
+                        _ast = ""
+                    extra["ai_first_line"] = status_aware_first_line(_comp, _st, _ast)
             except Exception:
                 pass
             if prev_subj:
