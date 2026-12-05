@@ -1305,6 +1305,53 @@ def validate_domain_for_sending(conn, domain: str) -> tuple[bool, str]:
     return valid, reason
 
 
+HOUR_WEIGHTS = {
+    # cold-email engagement curve (B2B): peak 9-11am and 1-3pm local, light tail
+    8: 0.8, 9: 1.25, 10: 1.25, 11: 1.0, 12: 0.7, 13: 1.15, 14: 1.1, 15: 0.9, 16: 0.7, 17: 0.5,
+}
+
+
+def daily_send_budget(conn: sqlite3.Connection, settings: dict[str, str]) -> int:
+    """Total sends the system can do today: global limit vs summed warmup caps, whichever is lower."""
+    global_limit = max(1, min(int(settings.get("daily_limit") or 20), 2000))
+    try:
+        accounts = rows(conn, "SELECT * FROM sender_accounts WHERE enabled=1")
+        caps = sum(effective_daily_cap(dict(a)) for a in accounts) if accounts else global_limit
+    except Exception:
+        caps = global_limit
+    return max(1, min(global_limit, caps or global_limit))
+
+
+def hourly_send_budget(settings: dict[str, str], total_budget: int, sent_today_count: int, now: datetime | None = None) -> int:
+    """Pacing budget for the current hour: engagement-weighted share of the day,
+    with automatic catch-up so late-day hours don't starve remaining volume."""
+    now = now or datetime.now()
+    start = (settings.get("send_window_start") or "08:00").strip()
+    end = (settings.get("send_window_end") or "18:00").strip()
+    try:
+        sh = int(start.split(":")[0])
+        eh = int(end.split(":")[0])
+    except Exception:
+        sh, eh = 8, 18
+    window_hours = [h for h in range(sh, eh + 1)]
+    weights = {h: HOUR_WEIGHTS.get(h, 0.6) for h in window_hours}
+    total_weight = sum(weights.values()) or 1.0
+    base = total_budget * weights.get(now.hour, 0.6) / total_weight
+    remaining = max(0, total_budget - sent_today_count)
+    hours_left = max(1, len([h for h in window_hours if h >= now.hour]))
+    catchup = remaining / hours_left
+    return max(1, int(max(base, min(catchup, base * 3))))
+
+
+def sends_this_hour(conn: sqlite3.Connection) -> int:
+    hour_start = datetime.utcnow().replace(minute=0, second=0, microsecond=0)
+    r = conn.execute(
+        "SELECT count(*) c FROM sent_messages WHERE status='sent' AND created_at>=?",
+        (hour_start.isoformat(timespec="seconds") + "Z",),
+    ).fetchone()
+    return int(r["c"] or 0)
+
+
 def process_send_queue(max_items: int = 1) -> dict[str, Any]:
     if not FMCSA_DB_PATH.exists():
         raise HTTPException(status_code=503, detail="FMCSA database not built")
@@ -1341,8 +1388,15 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
             if crate > 0.0008:
                 print(f"REPUTATION GUARD: rolling 7d complaint rate {crate:.3%} > 0.08% — pausing all sends", flush=True)
                 return {"processed": 0, "items": [], "deferred": f"auto-paused: rolling complaint rate {crate:.2%} exceeds 0.08%"}
+        total_budget = daily_send_budget(conn, settings)
+        already_today = int((today_stat["total"] if today_stat else 0) or 0)
+        hour_budget = hourly_send_budget(settings, total_budget, already_today)
+        if sends_this_hour(conn) >= hour_budget:
+            return {"processed": 0, "items": [], "deferred": f"paced: hourly budget {hour_budget} reached (spreading {total_budget}/day across window)"}
         for _ in range(max(1, min(max_items, 20))):
             ts_now = now_iso()
+            if sends_this_hour(conn) >= hour_budget:
+                break
             claim = conn.execute(
                 """
                 UPDATE send_queue SET status='processing',attempts=attempts+1,updated_at=?

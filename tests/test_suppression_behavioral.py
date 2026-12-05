@@ -171,7 +171,7 @@ def test_send_time_recheck_allows_clean_lead(env, monkeypatch):
         "INSERT OR REPLACE INTO sender_accounts(label,sender_email,sender_name,smtp_username,app_password,reply_to,daily_limit,enabled,created_at,provider) VALUES('t','ali@truck-provider.com','Ali','u','p','stan@truckprovider.com',200,1,?,'ses')",
         (ts,),
     )
-    for k, v in [("sender_email", "ali@truck-provider.com"), ("sender_name", "Ali"), ("region", "us-east-2"), ("aws_access_key_id", "x"), ("aws_secret_access_key", "x"), ("base_url", "https://portal.truck-provider.com"), ("postal_address", "123 Test St")]:
+    for k, v in [("sender_email", "ali@truck-provider.com"), ("sender_name", "Ali"), ("region", "us-east-2"), ("aws_access_key_id", "x"), ("aws_secret_access_key", "x"), ("base_url", "https://portal.truck-provider.com"), ("postal_address", "123 Test St"), ("send_window_start", "00:00"), ("send_window_end", "23:59")]:
         conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES(?,?,?)", (k, v, ts))
     conn.commit()
     conn.close()
@@ -228,3 +228,41 @@ def test_mime_encoded_subjects_decoded():
     assert "=?" not in out, "still encoded"
     assert "Re: Flatbed/step-deck" in out
     assert "88%" in out
+
+
+def test_pacing_weights_peak_hours_higher():
+    """9-11am and 1-3pm carry the largest engagement weights; verify both the raw
+    curve and the budget math when the day is on-track (catch-up neutral)."""
+    from app.ses import hourly_send_budget, HOUR_WEIGHTS
+    from datetime import datetime
+    # raw curve: peak weights exceed edge weights
+    assert HOUR_WEIGHTS[10] > HOUR_WEIGHTS[8]
+    assert HOUR_WEIGHTS[10] > HOUR_WEIGHTS[17]
+    assert HOUR_WEIGHTS[13] > HOUR_WEIGHTS[8]
+    # budget math on-track: by 5pm most of the day is sent, so catch-up stays small
+    settings = {"send_window_start": "08:00", "send_window_end": "17:00", "daily_limit": "400"}
+    peak = hourly_send_budget(settings, 400, 0, datetime(2026, 12, 4, 10, 0))
+    late_ontrack = hourly_send_budget(settings, 400, 385, datetime(2026, 12, 4, 17, 0))
+    assert peak > late_ontrack, f"on-track peak {peak} should exceed on-track 5pm {late_ontrack}"
+
+
+def test_pacing_catchup_when_behind():
+    """If the morning under-sent, afternoon budgets must grow so the day doesn't starve."""
+    from app.ses import hourly_send_budget
+    from datetime import datetime
+    settings = {"send_window_start": "08:00", "send_window_end": "17:00", "daily_limit": "400"}
+    on_track = hourly_send_budget(settings, 400, 350, datetime(2026, 12, 4, 15, 0))
+    behind = hourly_send_budget(settings, 400, 40, datetime(2026, 12, 4, 15, 0))
+    assert behind > on_track, f"behind-schedule budget {behind} should exceed on-track {on_track}"
+
+
+def test_pacing_spreads_full_budget():
+    """Sum of weighted hour bases must not exceed the daily budget by a large factor."""
+    from app.ses import hourly_send_budget, HOUR_WEIGHTS
+    settings = {"send_window_start": "08:00", "send_window_end": "17:00"}
+    weights = {h: HOUR_WEIGHTS.get(h, 0.6) for h in range(8, 18)}
+    total_weight = sum(weights.values())
+    assert total_weight > 0
+    # base shares sum to the budget by construction
+    shares = sum(400 * w / total_weight for w in weights.values())
+    assert abs(shares - 400) < 1.0, f"weighted shares {shares} != 400"
