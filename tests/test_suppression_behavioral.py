@@ -306,3 +306,85 @@ class TestIndependentSuppression:
             assert env["ses"].is_blocked(conn, "other@example.com") is False
         finally:
             conn.close()
+
+
+class TestQ19OOO:
+    def test_ooo_does_not_cancel_sequence(self, env):
+        """fail-before: OOO cancelled all pending steps; pass-after: rescheduled not cancelled"""
+        seed_send(env)
+        conn = env["db"]()
+        try:
+            conn.execute("CREATE TABLE IF NOT EXISTS replies (id INTEGER PRIMARY KEY AUTOINCREMENT, dot_number TEXT, sender TEXT, subject TEXT, snippet TEXT, account_email TEXT, classification TEXT, body TEXT, inbound_msg_id TEXT, created_at TEXT)") if not conn.execute("SELECT count(*) FROM sqlite_master WHERE name='replies'").fetchone()[0] else None
+            conn.commit()
+            env["ses"].record_inbound_message(conn, "carrier@example.com", "RE: subj", "I am out of the office until Monday with limited access to email.", "<ooo-t1>", "stan@test.com")
+            conn.commit()
+            rows = conn.execute("SELECT status, error FROM send_queue WHERE recipient='carrier@example.com'").fetchall()
+            cancelled = [r for r in rows if r["status"] == "cancelled"]
+            pending = [r for r in rows if r["status"] == "pending"]
+            assert len(cancelled) == 0, "OOO must never cancel sequence steps"
+            assert len(pending) >= 1, "steps should remain pending (rescheduled)"
+            lead = conn.execute("SELECT status FROM outreach_leads WHERE dot_number='DOT1'").fetchone()
+            assert lead["status"] == "nurture"
+        finally:
+            conn.close()
+
+    def test_real_reply_still_cancels(self, env):
+        """control: genuine human reply still cancels"""
+        seed_send(env)
+        conn = env["db"]()
+        try:
+            env["ses"].record_inbound_message(conn, "carrier@example.com", "RE: subj", "Yes I am interested, tell me more about the terms and rates.", "<real-t1>", "stan@test.com")
+            conn.commit()
+            rows = conn.execute("SELECT status FROM send_queue WHERE recipient='carrier@example.com'").fetchall()
+            cancelled = [r for r in rows if r["status"] == "cancelled"]
+            assert len(cancelled) >= 1, "genuine replies must still stop the sequence"
+        finally:
+            conn.close()
+
+
+class TestQ20CrossLeadDedupe:
+    def test_same_email_two_leads_sent_once(self, env, monkeypatch):
+        """fail-before: 2 sends to same human; pass-after: exactly 1"""
+        conn = env["db"]()
+        ts = "2026-12-04 10:00:00"
+        conn.execute(
+            "INSERT OR REPLACE INTO sender_accounts(label,sender_email,sender_name,smtp_username,app_password,reply_to,daily_limit,enabled,created_at,provider) VALUES('t','ali@truck-provider.com','Ali','u','p','stan@truckprovider.com',200,1,?,'ses')",
+            (ts,),
+        )
+        for k, v in [("sender_email", "ali@truck-provider.com"), ("sender_name", "Ali"), ("region", "us-east-2"), ("aws_access_key_id", "x"), ("aws_secret_access_key", "x"), ("base_url", "https://portal.truck-provider.com"), ("postal_address", "123 Test St"), ("send_window_start", "00:00"), ("send_window_end", "23:59")]:
+            conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES(?,?,?)", (k, v, ts))
+        # the shared human needs an fmcsa lead record per dot
+        fconn = sqlite3.connect(str(env["odb"]).replace("outreach.db", "fmcsa.db"))
+        for dot in ("DOTA", "DOTB"):
+            fconn.execute("INSERT INTO leads(dot_number,email_address,legal_name,phy_state,power_units) VALUES(?,?,?,?,1)", (dot, "same-human@gmail.com", "QA Dup", "TX"))
+        fconn.commit()
+        fconn.close()
+        for dot in ("DOTA", "DOTB"):
+            conn.execute(
+                "INSERT INTO outreach_leads(dot_number,status,assigned_campaign,notes,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                (dot, "queued", "main", "", ts, ts),
+            )
+            conn.execute(
+                "INSERT INTO send_queue(dot_number,recipient,subject,body,status,scheduled_at,created_at,updated_at,step_order,sequence_id) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (dot, "same-human@gmail.com", "s", "b", "pending", "2020-01-01 00:00:00", ts, ts, 1, 7),
+            )
+        conn.commit()
+        conn.close()
+
+        calls = []
+        class FakeSes:
+            def send_email(self, **kw):
+                calls.append(kw)
+                return {"MessageId": "fake"}
+        monkeypatch.setattr(env["ses"], "ses_client", lambda settings: FakeSes())
+        monkeypatch.setattr(env["ses"], "hourly_send_budget", lambda *a, **k: 100)
+        monkeypatch.setattr(env["ses"], "sends_this_hour", lambda conn: 0)
+        env["ses"].process_send_queue(max_items=5)
+
+        conn = env["db"]()
+        rows = conn.execute("SELECT status, error FROM send_queue WHERE recipient='same-human@gmail.com'").fetchall()
+        sent = len([r for r in rows if r["status"] == "sent"])
+        cancelled_dupes = len([r for r in rows if r["status"] == "cancelled" and "duplicate" in (r["error"] or "")])
+        conn.close()
+        assert sent == 1, f"exactly one copy must send, got sent={sent} rows={[(r['status'], r['error']) for r in rows]}"
+        assert cancelled_dupes == 1, f"the other lead's copy must cancel as duplicate, got {cancelled_dupes}"

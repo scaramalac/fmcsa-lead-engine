@@ -1021,6 +1021,28 @@ def mark_reply(conn: sqlite3.Connection, sender: str) -> str:
     return dot
 
 
+def mark_reply_ooo(conn: sqlite3.Connection, sender: str) -> str:
+    """OOO variant: acknowledge the reply but RESCHEDULE the sequence instead of killing it."""
+    match = conn.execute(
+        "SELECT * FROM sent_messages WHERE lower(recipient)=lower(?) AND status='sent' ORDER BY id DESC LIMIT 1",
+        (sender,),
+    ).fetchone()
+    if not match:
+        return ""
+    ts = now_iso()
+    dot = match["dot_number"]
+    conn.execute("UPDATE sent_messages SET replied_at=? WHERE id=? AND replied_at IS NULL", (ts, match["id"]))
+    existing = conn.execute("SELECT dot_number FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
+    if existing:
+        conn.execute("UPDATE outreach_leads SET status='nurture',next_follow_up=date('now','+10 days'),updated_at=? WHERE dot_number=?", (ts, dot))
+    conn.execute(
+        "UPDATE send_queue SET scheduled_at=datetime('now','+10 days'),error='ooo: resumed after 10 days',updated_at=? WHERE dot_number=? AND status='pending'",
+        (ts, dot),
+    )
+    record_event(conn, dot, "ooo_auto", "email", match["template_id"], match["sequence_id"], f"Out-of-office from {sender} — sequence paused 10 days, not cancelled")
+    return dot
+
+
 def mark_bounce(conn: sqlite3.Connection, recipient: str) -> bool:
     match = conn.execute(
         "SELECT * FROM sent_messages WHERE lower(recipient)=lower(?) AND status='sent' ORDER BY id DESC LIMIT 1",
@@ -1099,7 +1121,9 @@ def imap_poll_once() -> dict[str, Any]:
                                     hit = True
                                     break
                         elif sender and sender != username.lower() and "auto-reply" not in subject and "automatic reply" not in subject and "out of office" not in subject:
-                            reply_dot = mark_reply(conn, sender)
+                            fresh_text_early = strip_quoted_reply(payload_text)
+                            ooo_early = bool(OOO_REPLY_RE.search(fresh_text_early or "") or OOO_REPLY_RE.search(subject or ""))
+                            reply_dot = mark_reply_ooo(conn, sender) if ooo_early else mark_reply(conn, sender)
                             if reply_dot:
                                 result["replies"] += 1
                                 snippet = re.sub(r"\s+", " ", payload_text).strip()[:400]
@@ -1474,6 +1498,24 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                 )
                 conn.commit()
                 item.update({"status": "suppressed", "note": "recipient suppressed after enqueue — send aborted"})
+                processed.append(item)
+                continue
+            dupe = conn.execute(
+                """
+                SELECT count(*) c FROM sent_messages
+                WHERE lower(recipient)=lower(?) AND status='sent'
+                  AND coalesce(sequence_id,-1)=coalesce(?, -1) AND coalesce(step_order,-1)=coalesce(?, -1)
+                  AND dot_number != ?
+                """,
+                (rcpt, claim["sequence_id"], claim["step_order"], claim["dot_number"]),
+            ).fetchone()
+            if dupe and int(dupe["c"] or 0) > 0:
+                conn.execute(
+                    "UPDATE send_queue SET status='cancelled',error='duplicate: same recipient+step already sent via another lead record',updated_at=? WHERE id=?",
+                    (now_iso(), claim["id"]),
+                )
+                conn.commit()
+                item.update({"status": "cancelled", "reason": "cross-lead duplicate recipient"})
                 processed.append(item)
                 continue
             if sent_today(conn) >= daily_limit:
@@ -2718,7 +2760,9 @@ def record_inbound_message(conn: sqlite3.Connection, sender: str, subject: str, 
     if not sender:
         return False
     settings = ses_settings(conn)
-    reply_dot = mark_reply(conn, sender)
+    fresh_text_early = strip_quoted_reply(payload_text)
+    ooo_early = bool(OOO_REPLY_RE.search(fresh_text_early or "") or OOO_REPLY_RE.search(subject or ""))
+    reply_dot = mark_reply_ooo(conn, sender) if ooo_early else mark_reply(conn, sender)
     if not reply_dot:
         return False
     snippet = re.sub(r"\s+", " ", payload_text).strip()[:400]
