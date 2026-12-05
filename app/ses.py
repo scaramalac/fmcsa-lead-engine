@@ -92,6 +92,8 @@ SETTING_KEYS = {
     "alert_sms_number",
     "alert_email_enabled",
     "alert_sms_enabled",
+    "excluded_states",
+    "wa_strict_subjects",
 }
 
 DEFAULT_SETTINGS = {
@@ -141,6 +143,8 @@ DEFAULT_SETTINGS = {
     "alert_sms_number": "",
     "alert_email_enabled": "1",
     "alert_sms_enabled": "1",
+    "excluded_states": "",
+    "wa_strict_subjects": "1",
     "shared_address_threshold": "3",
 }
 
@@ -1509,7 +1513,8 @@ def imap_poll_once() -> dict[str, Any]:
                                     record_event(conn, reply_dot, "negative_reply_auto", "email", None, None, f"Negative keywords in reply from {sender}")
                                     if OPTOUT_REPLY_RE.search(payload_text or "") or OPTOUT_REPLY_RE.search(subject or ""):
                                         if "@" in sender:
-                                            suppress_domain(conn, sender.split("@")[-1], "reply opt-out")
+                                            suppress_email(conn, sender, "reply opt-out keywords")
+                                            record_event(conn, reply_dot, "optout_reply_suppressed", "email", None, None, f"Auto-suppressed {sender} — stop/unsubscribe keywords in reply")
                         conn.commit()
                     except Exception as exc:
                         result["errors"].append(f"message: {str(exc)[:120]}")
@@ -1957,11 +1962,42 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     processed.append(item)
                     continue
                 try:
+                    excl = {s.strip().upper() for s in get_setting(conn, "excluded_states", "").split(",") if s.strip()}
+                    if excl:
+                        xs_row = conn.execute("SELECT coalesce(phy_state,'') st FROM fmcsa.leads WHERE dot_number=?", (claim["dot_number"],)).fetchone()
+                        if xs_row is not None and (xs_row["st"] or "").strip().upper() in excl:
+                            ts_xs = now_iso()
+                            conn.execute("UPDATE send_queue SET status='cancelled',error='excluded state',updated_at=? WHERE id=?", (ts_xs, claim["id"]))
+                            conn.execute("INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)", (claim["dot_number"], "excluded_state_skip", "email", "send-time cancel: excluded state", ts_xs))
+                            conn.commit()
+                            item.update({"status": "cancelled", "reason": "excluded state"})
+                            processed.append(item)
+                            continue
+                except Exception as exc:
+                    print(f"EXCLUDED STATE CHECK ERROR row {claim['id']}: {exc}", flush=True)
+                    conn.execute("UPDATE send_queue SET status='pending',updated_at=? WHERE id=?", (now_iso(), claim["id"]))
+                    conn.commit()
+                    item.update({"status": "deferred", "reason": "state check error"})
+                    processed.append(item)
+                    continue
+                try:
                     nore_states = {s.strip().upper() for s in get_setting(conn, "no_re_prefix_states", "WA").split(",") if s.strip()}
-                    if nore_states and (claim["subject"] or "").lower().startswith("re:"):
-                        st_row = conn.execute("SELECT coalesce(phy_state,'') st FROM fmcsa.leads WHERE dot_number=?", (claim["dot_number"],)).fetchone()
-                        if st_row is not None and (st_row["st"] or "").strip().upper() in nore_states:
-                            claim["subject"] = (claim["subject"] or "")[3:].strip() or claim["subject"]
+                    st_row = conn.execute("SELECT coalesce(phy_state,'') st FROM fmcsa.leads WHERE dot_number=?", (claim["dot_number"],)).fetchone()
+                    lead_state = ((st_row["st"] if st_row else "") or "").strip().upper()
+                    if nore_states and (claim["subject"] or "").lower().startswith("re:") and lead_state in nore_states:
+                        claim["subject"] = (claim["subject"] or "")[3:].strip() or claim["subject"]
+                    if lead_state == "WA" and get_setting(conn, "wa_strict_subjects", "1") in ("1", "true", "on"):
+                        import re as _re2
+                        subj = claim["subject"] or ""
+                        deceptive = _re2.search(r"^\s*(re|fwd?)\s*:|following up on our|as (we )?discussed|per our (conversation|call)", subj, _re2.I)
+                        if deceptive:
+                            ts_wa = now_iso()
+                            conn.execute("UPDATE send_queue SET status='cancelled',error='WA deceptive subject blocked',updated_at=? WHERE id=?", (ts_wa, claim["id"]))
+                            conn.execute("INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)", (claim["dot_number"], "wa_subject_block", "email", f"blocked deceptive subject: {subj[:80]}", ts_wa))
+                            conn.commit()
+                            item.update({"status": "cancelled", "reason": "WA deceptive subject"})
+                            processed.append(item)
+                            continue
                 except Exception:
                     pass
                 if not recipient_valid(claim["recipient"]):
@@ -2368,19 +2404,26 @@ def auto_queue_leads() -> int:
                 status_sql = "coalesce(l.authority_status,'') = ''"
             else:
                 status_sql = "lower(coalesce(l.authority_status,'')) NOT IN ('active','pending','inactive','withdrawn','revoked','suspended','')"
+            excl_states = {s.strip().upper() for s in get_setting(conn, "excluded_states", "").split(",") if s.strip()}
+            excl_sql = ""
+            excl_params: list = []
+            if excl_states:
+                excl_sql = "AND upper(coalesce(l.phy_state,'')) NOT IN (" + ",".join("?" for _ in excl_states) + ")"
+                excl_params = sorted(excl_states)
             candidates = rows(
                 conn,
                 f"""
                 SELECT l.dot_number, l.email_address, l.authority_status FROM fmcsa.leads l
                 WHERE l.has_email=1 AND l.power_units = 1
                   AND l.fit_category IN ('high_confidence','qualified')
+                  {excl_sql}
                   AND {status_sql}
                   AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
                   AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)
                   AND coalesce((SELECT carriers FROM email_carrier_counts ecc WHERE ecc.email=lower(trim(l.email_address))), 1) < ?
                 ORDER BY l.qualifying_date DESC LIMIT ?
                 """,
-                (shared_threshold, budget * 3),
+                (excl_params + [shared_threshold, budget * 3]) if excl_params else (shared_threshold, budget * 3),
             )
             for lead in candidates:
                 if added >= remaining or consumed[share_key] >= round(remaining * shares.get(share_key, 0) / total_share):

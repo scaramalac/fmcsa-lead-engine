@@ -2741,6 +2741,8 @@ async function loadAutomationSettings() {
     if ($('setSharedThreshold')) $('setSharedThreshold').value = m.shared_address_threshold || 3;
     if ($('setAllowedUsers')) $('setAllowedUsers').value = m.allowed_users || 'stan@truckprovider.com';
     if ($('setNoReStates')) $('setNoReStates').value = m.no_re_prefix_states || 'WA';
+    if ($('setExcludedStates')) $('setExcludedStates').value = m.excluded_states || '';
+    if ($('setWaStrict')) $('setWaStrict').value = m.wa_strict_subjects || '1';
     const ssm = {ssActive:'send_status_active', ssPending:'send_status_pending', ssWithdrawn:'send_status_withdrawn', ssInactive:'send_status_inactive', ssRevoked:'send_status_revoked', ssNone:'send_status_none', ssOther:'send_status_other'};
     Object.entries(ssm).forEach(([id, key]) => { const el = $(id); if (el) el.checked = (m[key] || '1') === '1'; });
     if ($('aqShareActive')) $('aqShareActive').value = m.aq_share_active || 70;
@@ -2899,6 +2901,8 @@ function wireAutomation() {
         shared_address_threshold: $('setSharedThreshold').value,
         allowed_users: $('setAllowedUsers').value,
         no_re_prefix_states: $('setNoReStates').value,
+        excluded_states: $('setExcludedStates').value,
+        wa_strict_subjects: $('setWaStrict').value,
         send_status_active: $('ssActive').checked ? '1' : '0',
         send_status_pending: $('ssPending').checked ? '1' : '0',
         send_status_withdrawn: $('ssWithdrawn').checked ? '1' : '0',

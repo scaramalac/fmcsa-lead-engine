@@ -902,9 +902,33 @@ def save_template(payload: dict[str, Any]):
             )
             template_id = cur.lastrowid
         conn.commit()
-        return dict(conn.execute("SELECT * FROM templates WHERE id=?", (template_id,)).fetchone())
+        out = dict(conn.execute("SELECT * FROM templates WHERE id=?", (template_id,)).fetchone())
+        out["warnings"] = subject_warnings(payload.get("subject") or "", payload.get("body") or "")
+        return out
     finally:
         conn.close()
+
+
+DECEPTIVE_SUBJECT_PATTERNS = [
+    (r"^\s*re\s*:", "starts with 'Re:' — implies a prior conversation that never happened"),
+    (r"^\s*fwd?\s*:", "starts with 'Fwd:' — implies forwarded prior correspondence"),
+    (r"following up on our (call|conversation|chat)", "references a call/conversation that never happened"),
+    (r"as (we )?discussed", "references a discussion that never happened"),
+    (r"per our (conversation|call)", "references a conversation that never happened"),
+    (r"great (talking|speaking) (to|with) you", "implies prior contact that never happened"),
+]
+
+
+def subject_warnings(subject: str, body: str = "") -> list[str]:
+    import re as _re
+    warnings = []
+    s = (subject or "").strip()
+    for pattern, why in DECEPTIVE_SUBJECT_PATTERNS:
+        if _re.search(pattern, s, _re.I):
+            warnings.append(f"Subject {why}. First-touch cold email with this subject violates CAN-SPAM deception rules — and it is a criminal statute in Washington state.")
+    if s and "re:" not in s.lower()[:5] and not s.lower().startswith("re:"):
+        pass
+    return warnings
 
 
 @router.delete("/api/templates/{template_id}")
