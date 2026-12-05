@@ -94,6 +94,41 @@ def get_setting(conn: sqlite3.Connection, key: str) -> str:
     return row["value"] if row else DEFAULT_SETTINGS.get(key, "")
 
 
+def _fernet():
+    import os
+    key = os.environ.get("SENDER_SECRET_KEY") or ""
+    if not key:
+        return None
+    try:
+        from cryptography.fernet import Fernet
+        return Fernet(key.encode() if isinstance(key, str) else key)
+    except Exception:
+        return None
+
+
+def enc_password(pw: str) -> str:
+    pw = pw or ""
+    if not pw or pw.startswith("fernet:"):
+        return pw
+    f = _fernet()
+    if not f:
+        return pw
+    return "fernet:" + f.encrypt(pw.encode()).decode()
+
+
+def dec_password(pw: str) -> str:
+    pw = pw or ""
+    if not pw.startswith("fernet:"):
+        return pw
+    f = _fernet()
+    if not f:
+        return ""
+    try:
+        return f.decrypt(pw[len("fernet:"):].encode()).decode()
+    except Exception:
+        return ""
+
+
 def ses_settings(conn: sqlite3.Connection | None = None) -> dict[str, str]:
     own = conn is None
     conn = conn or connect()
@@ -208,7 +243,7 @@ def send_email(client, settings: dict[str, str], recipient: str, subject: str, b
         sender_email = account["sender_email"]
         sender_name = account["sender_name"] or sender_name
         username = (account["smtp_username"] or account["sender_email"]).strip()
-        password = (account["app_password"] or "").replace(" ", "")
+        password = dec_password(account["app_password"] or "").replace(" ", "")
         reply_to = account["reply_to"] or reply_to
     addr = (settings.get("postal_address") or "").strip()
     if addr and "[Add your postal address]" not in addr and addr not in body:
@@ -1016,7 +1051,7 @@ def imap_poll_once() -> dict[str, Any]:
         for account in rows(conn, "SELECT * FROM sender_accounts ORDER BY id"):
             if (account["provider"] or "smtp").strip().lower() == "ses":
                 continue
-            password = (account["app_password"] or "").replace(" ", "")
+            password = dec_password(account["app_password"] or "").replace(" ", "")
             username = (account["smtp_username"] or account["sender_email"]).strip()
             if not password:
                 continue
@@ -2570,11 +2605,11 @@ def upsert_sender_account(payload: dict[str, Any]):
             if warmup:
                 conn.execute("UPDATE sender_accounts SET ramp_start=? WHERE id=? AND (ramp_start IS NULL OR ramp_start='')", (ts[:10], int(account_id)))
             if (payload.get("app_password") or "").strip():
-                conn.execute("UPDATE sender_accounts SET app_password=? WHERE id=?", ((payload["app_password"]).replace(" ", ""), int(account_id)))
+                conn.execute("UPDATE sender_accounts SET app_password=? WHERE id=?", (enc_password((payload["app_password"]).replace(" ", "")), int(account_id)))
         else:
             conn.execute(
                 "INSERT INTO sender_accounts(label,sender_email,sender_name,smtp_username,app_password,reply_to,daily_limit,enabled,warmup_enabled,ramp_start,smtp_host,smtp_port,imap_host,imap_port,provider,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (payload.get("label") or "", email, payload.get("sender_name") or "", payload.get("smtp_username") or email, (payload.get("app_password") or "").replace(" ", ""), payload.get("reply_to") or "", int(payload.get("daily_limit") or 40), 1, warmup, ts[:10], (payload.get("smtp_host") or "").strip(), int(payload.get("smtp_port") or 0), (payload.get("imap_host") or "").strip(), int(payload.get("imap_port") or 0), (payload.get("provider") or "smtp").strip().lower(), ts),
+                (payload.get("label") or "", email, payload.get("sender_name") or "", payload.get("smtp_username") or email, enc_password((payload.get("app_password") or "").replace(" ", "")), payload.get("reply_to") or "", int(payload.get("daily_limit") or 40), 1, warmup, ts[:10], (payload.get("smtp_host") or "").strip(), int(payload.get("smtp_port") or 0), (payload.get("imap_host") or "").strip(), int(payload.get("imap_port") or 0), (payload.get("provider") or "smtp").strip().lower(), ts),
             )
         conn.commit()
         return {"ok": True}
