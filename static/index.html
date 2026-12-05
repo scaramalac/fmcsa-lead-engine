@@ -662,6 +662,15 @@
             </div>
 
           <div style="margin-top:16px;border-top:1px solid var(--border,#333);padding-top:12px">
+            <label class="filter-label"><strong>Phone do-not-call list</strong> — separate from the email blocklist</label>
+            <p class="help-text">Numbers here never appear in the Call list or warm leads. Paste one per line to bulk-add (also accepts the national registry flat-file format when you register). Numbers scrubbed 31+ days ago are flagged.</p>
+            <textarea id="phoneDncText" rows="3" placeholder="2125551234&#10;3125559876" style="width:100%"></textarea>
+            <div style="display:flex;gap:10px;margin-top:6px;align-items:center">
+              <button id="phoneDncAddBtn" class="button secondary" type="button">Add numbers</button>
+              <span id="phoneDncStats" class="muted" style="font-size:12px"></span>
+            </div>
+          </div>
+          <div style="margin-top:16px;border-top:1px solid var(--border,#333);padding-top:12px">
             <label class="filter-label"><strong>Alerts</strong> — email and text when something breaks</label>
             <div class="form-grid" style="margin-top:6px">
               <div><label class="filter-label">SMS number for alerts (E.164, e.g. +1…)</label><input id="alertSmsNumber" type="tel" placeholder="+12135551234" /></div>

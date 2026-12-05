@@ -1709,9 +1709,11 @@ function renderCallListActive() {
         <div class="cl-score">score ${r.score}</div>
       </div>
       <a class="cl-phone" href="tel:${esc(phone)}">${esc(phone || 'no phone on file')}</a>
+      ${r.local ? `<div class="cl-stats" style="color:${r.local.callable_now ? 'var(--green,#2a2)' : 'var(--red,#c22)'}">Carrier local time: ${esc(r.local.local_time)} ${esc(r.local.tz)} — ${r.local.callable_now ? 'within calling hours' : 'outside 8am-9pm local'}</div>` : ''}
       <div class="cl-stats">${r.opens} email open${r.opens === 1 ? '' : 's'} · ${r.total_sends} sent${r.last_open ? ' · last open ' + esc(String(r.last_open).slice(0, 16).replace('T', ' ')) : ''}${r.last_reply_at ? ' · <strong>REPLIED ' + esc(String(r.last_reply_at).slice(0, 10)) + '</strong>' : ''}</div>
       ${first ? `<div class="cl-script">Opener: "Hi ${esc(first)}, this is Stan from Truck Provider — you opened a couple of my emails about flatbed dispatch. Got two minutes?"</div>` : ''}
       <textarea id="callNotes" rows="2" placeholder="Notes from the call…"></textarea>
+      <div style="display:flex;gap:8px;align-items:center;margin-top:4px"><label class="filter-label" style="margin:0">Next call date</label><input type="date" id="nextCallDate" /></div>
       <div class="cl-outcomes">
         <button class="button secondary cl-outcome" data-outcome="no_answer">No answer</button>
         <button class="button secondary cl-outcome" data-outcome="left_voicemail">Voicemail</button>
@@ -1729,6 +1731,8 @@ function renderCallListActive() {
         dot_number: r.dot_number,
         outcome: btn.dataset.outcome,
         notes: ($('callNotes')?.value || '').trim(),
+        next_call_date: $('nextCallDate')?.value || '',
+        phone: phone || '',
       });
       showToast(btn.dataset.outcome === 'talked_interested' ? 'Logged — moved to positive. Follow up fast!' : 'Call logged');
       callListRows = callListRows.filter(x => String(x.dot_number) !== String(r.dot_number));
@@ -2985,3 +2989,23 @@ async function loadStatusCounts() {
   } catch (e) {}
 }
 loadStatusCounts();
+
+// ── Phone DNC ──
+async function loadPhoneDncStats() {
+  const el = $('phoneDncStats');
+  if (!el) return;
+  try {
+    const d = await fetchJson('/api/phone-dnc');
+    el.textContent = `${d.total} numbers on list` + (d.stale_count ? ` — ${d.stale_count} scrubbed 31+ days ago (rescrub needed)` : '');
+    el.style.color = d.stale_count ? 'var(--amber,#b80)' : '';
+  } catch (e) {}
+}
+$('phoneDncAddBtn')?.addEventListener('click', async () => {
+  try {
+    const r = await postJson('/api/phone-dnc', {text: $('phoneDncText').value});
+    showToast(`Added ${r.added} numbers`);
+    $('phoneDncText').value = '';
+    loadPhoneDncStats();
+  } catch (e) { showError(e.message); }
+});
+loadPhoneDncStats();

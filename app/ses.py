@@ -4477,6 +4477,14 @@ def warm_leads(limit: int = 100):
             """,
             (min(limit, 300),),
         )
+        try:
+            from app.outreach import is_phone_blocked, carrier_local_time, ensure_phone_dnc
+            ensure_phone_dnc(conn)
+            data = [r for r in data if not (is_phone_blocked(conn, r.get("phone") or "") or is_phone_blocked(conn, r.get("cell") or ""))]
+            for r in data:
+                r["local"] = carrier_local_time(r.get("state") or "")
+        except Exception:
+            pass
         return {"rows": data, "total": len(data)}
     finally:
         conn.close()

@@ -1308,6 +1308,109 @@ def complete_task(task_id: int):
         conn.close()
 
 
+def ensure_phone_dnc(conn) -> None:
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS phone_dnc (id INTEGER PRIMARY KEY AUTOINCREMENT, number TEXT NOT NULL UNIQUE, source TEXT NOT NULL DEFAULT 'manual', scrub_date TEXT, created_at TEXT)"
+    )
+    conn.commit()
+
+
+def norm_phone(p: str) -> str:
+    digits = "".join(c for c in (p or "") if c.isdigit())
+    if len(digits) == 11 and digits.startswith("1"):
+        digits = digits[1:]
+    return digits
+
+
+def is_phone_blocked(conn, phone: str) -> bool:
+    digits = norm_phone(phone)
+    if len(digits) < 10:
+        return False
+    try:
+        ensure_phone_dnc(conn)
+        row = conn.execute("SELECT id FROM phone_dnc WHERE number=?", (digits,)).fetchone()
+        return row is not None
+    except Exception:
+        return False
+
+
+US_STATE_TZ = {
+    "AL":"CT","AK":"AKT","AZ":"MT","AR":"CT","CA":"PT","CO":"MT","CT":"ET","DE":"ET","FL":"ET","GA":"ET",
+    "HI":"HT","ID":"MT","IL":"CT","IN":"ET","IA":"CT","KS":"CT","KY":"ET","LA":"CT","ME":"ET","MD":"ET",
+    "MA":"ET","MI":"ET","MN":"CT","MS":"CT","MO":"CT","MT":"MT","NE":"CT","NV":"PT","NH":"ET","NJ":"ET",
+    "NM":"MT","NY":"ET","NC":"ET","ND":"CT","OH":"ET","OK":"CT","OR":"PT","PA":"ET","RI":"ET","SC":"ET",
+    "SD":"CT","TN":"CT","TX":"CT","UT":"MT","VT":"ET","VA":"ET","WA":"PT","WV":"ET","WI":"CT","WY":"MT","DC":"ET",
+}
+TZ_OFFSETS = {"ET": -5, "CT": -6, "MT": -7, "PT": -8, "AKT": -9, "HT": -10}
+
+
+def carrier_local_time(state: str):
+    """Approximate local time info for a US state (standard time, no DST nuance)."""
+    from datetime import timezone
+    tz = US_STATE_TZ.get((state or "").upper(), "CT")
+    offset = TZ_OFFSETS[tz]
+    now_local = datetime.utcnow() + timedelta(hours=offset)
+    callable_now = 8 <= now_local.hour < 21
+    return {"tz": tz, "local_time": now_local.strftime("%H:%M"), "callable_now": callable_now}
+
+
+@router.post("/api/phone-dnc")
+def add_phone_dnc(payload: dict):
+    """Add numbers manually or bulk-paste/upload. Numbers normalize to 10 digits."""
+    text = (payload.get("text") or "").strip()
+    single = norm_phone(payload.get("number") or "")
+    conn = connect()
+    added = 0
+    try:
+        ensure_phone_dnc(conn)
+        ts = now_iso()
+        scrub = (payload.get("scrub_date") or ts[:10])
+        source = (payload.get("source") or "manual")[:60]
+        items = []
+        if single:
+            items.append(single)
+        import re as _re
+        for line in _re.split(r"[\n,;]+", text):
+            d = norm_phone(line)
+            if len(d) == 10:
+                items.append(d)
+        for d in set(items):
+            try:
+                conn.execute("INSERT INTO phone_dnc(number,source,scrub_date,created_at) VALUES(?,?,?,?)", (d, source, scrub, ts))
+                added += 1
+            except sqlite3.IntegrityError:
+                pass
+        conn.commit()
+        return {"ok": True, "added": added}
+    finally:
+        conn.close()
+
+
+@router.get("/api/phone-dnc")
+def list_phone_dnc():
+    conn = connect()
+    try:
+        ensure_phone_dnc(conn)
+        rows_out = rows(conn, "SELECT * FROM phone_dnc ORDER BY id DESC LIMIT 500")
+        total = conn.execute("SELECT count(*) FROM phone_dnc").fetchone()[0]
+        stale = conn.execute("SELECT count(*) FROM phone_dnc WHERE scrub_date IS NOT NULL AND scrub_date <= date('now','-31 days')").fetchone()[0]
+        return {"rows": rows_out, "total": total, "stale_count": stale}
+    finally:
+        conn.close()
+
+
+@router.delete("/api/phone-dnc/{number}")
+def remove_phone_dnc(number: str):
+    conn = connect()
+    try:
+        ensure_phone_dnc(conn)
+        conn.execute("DELETE FROM phone_dnc WHERE number=?", (norm_phone(number),))
+        conn.commit()
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
 @router.get("/api/outreach/call-list")
 def call_list():
     """Power-dial list: positive replies and warm openers who haven't replied, scored and sorted."""
@@ -1343,9 +1446,16 @@ def call_list():
             LIMIT 200
             """,
         )
+        ensure_phone_dnc(conn)
+        filtered = []
         for r in rows_out:
             r["score"] = (100 if r.get("last_reply_at") else 0) + int(r.get("opens") or 0) * 2 + int(r.get("clicks") or 0) * 5
-        return {"rows": rows_out, "count": len(rows_out)}
+            phone_blocked = is_phone_blocked(conn, r.get("phone") or "") or is_phone_blocked(conn, r.get("cell_phone") or "")
+            if phone_blocked:
+                continue
+            r["local"] = carrier_local_time(r.get("state") or "")
+            filtered.append(r)
+        return {"rows": filtered, "count": len(filtered)}
     finally:
         conn.close()
 
@@ -1359,6 +1469,7 @@ def log_call(payload: dict):
         raise HTTPException(status_code=422, detail="dot_number and valid outcome required")
     conn = connect()
     try:
+        ensure_phone_dnc(conn)
         ts = now_iso()
         label = outcome.replace("_", " ")
         conn.execute(
@@ -1373,8 +1484,14 @@ def log_call(payload: dict):
         new_status = status_map.get(outcome)
         if new_status:
             conn.execute("UPDATE outreach_leads SET status=?,updated_at=? WHERE dot_number=?", (new_status, ts, dot))
+        if outcome == "wrong_number":
+            conn.execute(
+                "INSERT OR IGNORE INTO phone_dnc(number,source,scrub_date,created_at) VALUES(?,?,?,?)",
+                (norm_phone(payload.get("phone") or ""), "wrong_number", ts[:10], ts),
+            ) if payload.get("phone") else None
         if outcome in ("no_answer", "left_voicemail", "talked_callback"):
-            due = (datetime.utcnow() + timedelta(days=1 if outcome != "talked_callback" else 2)).strftime("%Y-%m-%d")
+            custom_due = (payload.get("next_call_date") or "").strip()
+            due = custom_due if custom_due and len(custom_due) == 10 else (datetime.utcnow() + timedelta(days=1 if outcome != "talked_callback" else 2)).strftime("%Y-%m-%d")
             conn.execute(
                 "INSERT INTO tasks(dot_number,due_date,note,created_at) VALUES(?,?,?,?)",
                 (dot, due, f"Call back — last attempt: {label}" + (f" — {notes}" if notes else ""), ts),
