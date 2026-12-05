@@ -209,7 +209,7 @@ def build_filters(
         params.append(f"%{freight}%")
     if q:
         like = f"%{q.strip()}%"
-        where.append("(legal_name LIKE ? OR dba_name LIKE ? OR dot_number LIKE ? OR docket_number LIKE ? OR email_address LIKE ? OR phone LIKE ? OR cell_phone LIKE ? OR company_officer LIKE ?)")
+        where.append("(leads.legal_name LIKE ? OR leads.dba_name LIKE ? OR leads.dot_number LIKE ? OR leads.docket_number LIKE ? OR leads.email_address LIKE ? OR leads.phone LIKE ? OR leads.cell_phone LIKE ? OR leads.company_officer LIKE ?)")
         params.extend([like] * 8)
     if pipeline == "in_outreach":
         where.append("EXISTS (SELECT 1 FROM outreachdb.outreach_leads ol WHERE ol.dot_number = leads.dot_number)")
@@ -222,8 +222,8 @@ def build_filters(
 
 
 SORTS = {
-    "newest": "qualifying_date DESC, dot_number DESC",
-    "oldest": "qualifying_date ASC, dot_number ASC",
+    "newest": "qualifying_date DESC, leads.dot_number DESC",
+    "oldest": "qualifying_date ASC, leads.dot_number ASC",
     "fleet_asc": "power_units ASC, qualifying_date DESC",
     "fleet_desc": "power_units DESC, qualifying_date DESC",
     "name": "legal_name ASC",
@@ -309,7 +309,7 @@ def api_lead_detail(dot_number: str):
     try:
         row = conn.execute(
             """
-            SELECT leads.*, ol.status outreach_status, ol.assigned_campaign, ol.next_follow_up, ol.last_contacted_at, ol.notes outreach_notes, ol.sequence_id, ol.current_step
+            SELECT leads.*, ol.status outreach_status, ol.assigned_campaign, ol.next_follow_up, ol.last_contacted_at, ol.notes outreach_notes, ol.sequence_id, ol.current_step, ol.paused_until, ol.duplicate_of
             FROM leads LEFT JOIN outreachdb.outreach_leads ol ON ol.dot_number = leads.dot_number
             WHERE leads.dot_number = ?
             """,

@@ -1229,6 +1229,17 @@ def create_task(payload: dict[str, Any]):
         conn.close()
 
 
+@router.delete("/api/outreach/tasks/{task_id}")
+def delete_task(task_id: int):
+    conn = connect()
+    try:
+        conn.execute("DELETE FROM tasks WHERE id=?", (task_id,))
+        conn.commit()
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
 @router.post("/api/outreach/tasks/{task_id}/done")
 def complete_task(task_id: int):
     conn = connect()

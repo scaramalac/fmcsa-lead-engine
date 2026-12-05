@@ -64,6 +64,10 @@ SETTING_KEYS = {
     "auto_queue_daily",
     "notify_email",
     "webhook_url",
+    "ooo_pause_days",
+    "ooo_max_days",
+    "duplicate_window_days",
+    "shared_address_threshold",
 }
 
 DEFAULT_SETTINGS = {
@@ -86,6 +90,10 @@ DEFAULT_SETTINGS = {
     "imap_enabled": "1",
     "sending_paused": "0",
     "spintax_enabled": "1",
+    "ooo_pause_days": "10",
+    "ooo_max_days": "30",
+    "duplicate_window_days": "30",
+    "shared_address_threshold": "3",
 }
 
 

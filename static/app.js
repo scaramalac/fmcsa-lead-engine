@@ -1730,19 +1730,25 @@ function renderCallListActive() {
   });
 }
 
-function switchView(viewId) {
+const VIEW_HASHES = {dashboardView:'dashboard', inboxView:'inbox', calllistView:'calls', tasksView:'tasks', pipelineView:'pipeline', leadsView:'leads', outreachView:'queue', inboundView:'inbound', templatesView:'templates', broadcastsView:'broadcasts', analyticsView:'analytics', settingsView:'settings', activityView:'activity'};
+const HASH_VIEWS = Object.fromEntries(Object.entries(VIEW_HASHES).map(([k, v]) => [v, k]));
+function switchView(viewId, skipHash) {
   document.querySelectorAll('.modal').forEach(m => m.classList.add('hidden'));
   document.querySelectorAll('.view-section').forEach(v => v.classList.toggle('hidden', v.id !== viewId));
   document.querySelectorAll('.nav-tab').forEach(t => t.classList.toggle('active', t.dataset.view === viewId));
+  document.querySelectorAll('.mtab').forEach(t => t.classList.toggle('active', t.dataset.view === viewId));
+  if (!skipHash && VIEW_HASHES[viewId] && location.hash !== '#' + VIEW_HASHES[viewId]) {
+    history.pushState(null, '', '#' + VIEW_HASHES[viewId]);
+  }
   const sg = $('statsGrid');
-  if (sg) sg.style.display = viewId === 'dashboardView' ? '' : 'none';
+  if (sg) sg.style.display = '';
   if (viewId === 'inboundView') {
     loadInboundLeads().catch(e => showToast(e.message));
   }
   if (viewId === 'outreachView') {
     ensureCrmMeta().then(() => { loadOutreachQueue(); renderHotPipeline(); }).catch(e => showToast(e.message));
+    loadSesMessages();
     loadDueTasksStrip().catch(() => {});
-    loadWarmLeads().catch(() => {});
     loadTodayPreview().catch(() => {});
     fetch('/api/outreach/queue-summary').then(r => r.json()).then(s => {
       const el = $('queueSummary');
@@ -1753,25 +1759,31 @@ function switchView(viewId) {
         (s.by_status.replied ? `<span class="qs-pill"><strong>${s.by_status.replied}</strong> replied</span>` : '') +
         `<span class="qs-pill qs-dead" title="Finished all 45 days of funnel steps without replying — no further automatic contact"><strong>${s.by_status.nurture || 0}</strong> cycle complete</span>`;
     }).catch(() => {});
-    loadBroadcastPanel().catch(() => {});
   } else if (viewId === 'templatesView') {
     ensureCrmMeta().then(() => {
       renderTemplateList(els.templateId.value || null);
       renderSequenceList(els.sequenceId.value || null);
     }).catch(e => showToast(e.message));
     refreshTemplateStats().then(() => renderTemplateList(els.templateId.value || null)).catch(() => {});
-  } else if (viewId === 'sendingView') {
+  } else if (viewId === 'sendingView' || viewId === 'settingsView') {
     loadSesStatus(false).catch(() => {});
-    loadSesMessages();
     loadSenderAccounts();
-    loadSesAnalytics();
-    loadSesReplies();
     loadSesDomains();
+    loadAutomationSettings().catch(() => {});
+  } else if (viewId === 'analyticsView') {
+    loadSesAnalytics();
+  } else if (viewId === 'inboxView') {
+    loadInbox().catch(e => showError(e.message));
+  } else if (viewId === 'tasksView') {
+    loadTasksTab().catch(() => {});
+  } else if (viewId === 'broadcastsView') {
+    loadBroadcastPanel().catch(() => {});
   } else if (viewId === 'activityView') {
     loadActivity().catch(() => {});
   } else if (viewId === 'dashboardView') {
     loadDashboard().catch(() => {});
     loadWarmupStrip().catch(() => {});
+    loadSendHealth().catch(() => {});
   } else if (viewId === 'pipelineView') {
     loadPipeline().catch(() => {});
   } else if (viewId === 'calllistView') {
@@ -2393,6 +2405,429 @@ function wireCrmEvents() {
   if (els.addSesDomainBtn) els.addSesDomainBtn.addEventListener('click', addSesDomain);
   els.pollInboxBtn.addEventListener('click', pollInboxNow);
 }
+
+
+// ── Inbox tab (mail-client layout) ──
+let inboxRows = [];
+let inboxSelected = null;
+let inboxFilter = 'needs';
+let inboxSearch = '';
+
+function inboxMatches(r, f) {
+  const cls = (r.classification || '').toLowerCase();
+  const isAuto = cls.includes('out_of_office') || cls.includes('ooo');
+  if (f === 'needs') return !cls && !isAuto;
+  if (f === 'positive') return cls.includes('positive');
+  if (f === 'negative') return cls.includes('negative') || cls === 'not_interested';
+  if (f === 'out_of_office') return cls.includes('out_of_office') || cls === 'ooo';
+  if (f === 'wrong_person') return cls === 'wrong_person';
+  if (f === '') return true;
+  return replyMatchesFilter(r, f);
+}
+
+
+async function loadSendHealth() {
+  const el = $('dashSendHealth');
+  if (!el) return;
+  try {
+    const [prog, stats] = await Promise.all([
+      fetchJson('/api/ses/send-progress'),
+      fetchJson('/api/ses/period-stats?period=today'),
+    ]);
+    const planned = Math.max(prog.sent_today || 0, prog.combined_cap || 0);
+    const pct = planned ? Math.min(100, Math.round(((prog.sent_today || 0) / planned) * 100)) : 0;
+    const sent = stats.sent || prog.sent_today || 0;
+    const bnc = stats.bounces || 0;
+    const cmp = stats.complaints || 0;
+    const bncRate = sent ? (bnc / sent * 100) : 0;
+    const cmpRate = sent ? (cmp / sent * 100) : 0;
+    const bncCls = bncRate >= 3 ? 'health-red' : bncRate >= 2 ? 'health-amber' : 'health-green';
+    const cmpCls = cmpRate >= 0.08 ? 'health-red' : cmpRate >= 0.05 ? 'health-amber' : 'health-green';
+    el.innerHTML = `
+      <div class="health-row"><span>${prog.sent_today || 0} sent today of ${planned} planned</span><div class="sp-track" style="flex:1"><div class="sp-fill" style="width:${pct}%"></div></div></div>
+      <div class="health-row"><span class="health-pill ${bncCls}">Bounce rate ${bncRate.toFixed(1)}%${bncRate >= 3 ? ' — near 5% limit, review list quality' : ''}</span><span class="health-pill ${cmpCls}">Complaint rate ${cmpRate.toFixed(2)}%${cmpRate >= 0.08 ? ' — at limit' : ''}</span><span class="muted">${prog.pending_in_queue ? prog.pending_in_queue.toLocaleString() + ' in queue' : ''} · ${prog.window_open ? 'window open' : 'window closed'}</span></div>`;
+  } catch (e) {
+    el.innerHTML = '<div class="dash-empty">Sending health unavailable.</div>';
+  }
+}
+
+async function loadInbox() {
+  const list = $('inboxList');
+  if (!list) return;
+  const data = await fetchJson('/api/ses/replies?limit=200');
+  inboxRows = (data.rows || []).filter(r => {
+    const cls = (r.classification || '').toLowerCase();
+    return true;
+  });
+  // counts
+  const counts = {needs: 0, positive: 0, out_of_office: 0, wrong_person: 0, negative: 0, all: inboxRows.length};
+  inboxRows.forEach(r => {
+    if (inboxMatches(r, 'needs')) counts.needs++;
+    if (inboxMatches(r, 'positive')) counts.positive++;
+    if (inboxMatches(r, 'out_of_office')) counts.out_of_office++;
+    if (inboxMatches(r, 'wrong_person')) counts.wrong_person++;
+    if (inboxMatches(r, 'negative')) counts.negative++;
+  });
+  document.querySelectorAll('#inboxFilters .fc').forEach(el => { el.textContent = counts[el.dataset.fc] ? '(' + counts[el.dataset.fc] + ')' : ''; });
+  const ic = $('inboxCount');
+  if (ic) ic.textContent = counts.needs || '';
+
+  let rows = inboxRows.filter(r => inboxMatches(r, inboxFilter));
+  if (inboxSearch) {
+    const q = inboxSearch.toLowerCase();
+    rows = rows.filter(r => ((r.sender || '') + (r.subject || '') + (r.snippet || '') + (r.company_name || '')).toLowerCase().includes(q));
+  }
+  // needs-reply: oldest waiting first
+  if (inboxFilter === 'needs') rows.sort((a, b) => (a.created_at || '').localeCompare(b.created_at || ''));
+  else rows.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+
+  if (!rows.length) {
+    list.innerHTML = '<div class="empty">Nothing here.</div>';
+    $('inboxThread').innerHTML = '<div class="empty">Select a conversation.</div>';
+    return;
+  }
+  const now = Date.now();
+  list.innerHTML = rows.map(r => {
+    const age = r.created_at ? Math.max(0, now - new Date(r.created_at.replace(' ', 'T')).getTime()) : 0;
+    const ageH = Math.floor(age / 3600000);
+    const ageTxt = inboxFilter === 'needs' ? `<span class="inbox-wait" title="waiting">${ageH >= 24 ? Math.floor(ageH / 24) + 'd' + (ageH % 24) + 'h' : ageH + 'h'} waiting</span>` : '';
+    const clsBadge = r.classification ? `<span class="inbox-cls cls-${esc((r.classification || '').replace(/[^a-z_]/g, ''))}">${esc(r.classification)}</span>` : '';
+    return `<div class="inbox-item${inboxSelected === r.id ? ' sel' : ''}" data-id="${r.id}">
+      <div class="inbox-item-top"><strong>${esc(r.company_name || r.sender)}</strong>${ageTxt}</div>
+      <div class="inbox-item-sub">${esc((r.snippet || '').slice(0, 70))}</div>
+      <div class="inbox-item-meta">${esc(fmtCT(r.created_at, true))} ${clsBadge}</div>
+    </div>`;
+  }).join('');
+  list.querySelectorAll('.inbox-item').forEach(el => el.addEventListener('click', () => selectInboxThread(Number(el.dataset.id))));
+  if (!inboxSelected || !rows.find(r => r.id === inboxSelected)) {
+    selectInboxThread(rows[0].id, true);
+  }
+}
+
+async function selectInboxThread(id, skipListRefresh) {
+  inboxSelected = id;
+  document.querySelectorAll('.inbox-item').forEach(el => el.classList.toggle('sel', Number(el.dataset.id) === id));
+  const r = inboxRows.find(x => x.id === id);
+  if (!r) return;
+  const thread = $('inboxThread');
+  const cls = (r.classification || '').toLowerCase();
+  const isOoo = cls.includes('out_of_office') || cls === 'ooo';
+  let convo = [];
+  try {
+    const c = await fetchJson(`/api/ses/replies/${id}/conversation`);
+    convo = c.messages || [];
+  } catch (e) {}
+  const convoHtml = convo.length ? convo.map(m => `
+    <div class="thread-msg ${m.direction === 'out' ? 'thread-out' : 'thread-in'}">
+      <div class="thread-meta">${m.direction === 'out' ? 'You' : esc(m.sender || r.sender)} · ${esc(fmtCT(m.created_at, true) || '')}</div>
+      <div class="thread-body">${esc((m.body || m.snippet || '').slice(0, 2000))}</div>
+    </div>`).join('') : `<div class="thread-msg thread-in"><div class="thread-meta">${esc(r.sender)} · ${esc(fmtCT(r.created_at, true))}</div><div class="thread-body">${esc(r.body || r.snippet || '')}</div></div>`;
+
+  const oooBar = isOoo ? `<div class="ooo-bar">Out of office — funnel paused${r.paused_until ? ' until <strong>' + esc(String(r.paused_until).slice(0, 10)) + '</strong>' : ''}. <button class="button secondary small" id="oooResumeBtn" type="button">Resume now</button> <button class="button secondary small danger" id="oooStopBtn" type="button">Stop funnel</button></div>` : '';
+
+  thread.innerHTML = `
+    <div class="thread-head"><strong>${esc(r.subject || '(no subject)')}</strong><div class="muted">${esc(r.sender)}${r.company_name ? ' · ' + esc(r.company_name) : ''}</div></div>
+    ${oooBar}
+    <div class="thread-scroll">${convoHtml}</div>
+    <div class="thread-actions">
+      <button class="button secondary inbox-cls-btn" data-cls="positive">Positive</button>
+      <button class="button secondary inbox-cls-btn" data-cls="negative">Negative</button>
+      <button class="button secondary inbox-cls-btn" data-cls="not_interested">Not interested</button>
+      <button class="button secondary inbox-cls-btn" data-cls="wrong_person">Wrong person</button>
+      <button class="button secondary" id="threadDraftBtn" type="button">AI draft</button>
+      ${r.dot_number ? `<button class="button secondary" id="threadTaskBtn" type="button">+ Task</button>` : ''}
+      ${r.dot_number ? `<button class="button secondary" id="threadOpenLeadBtn" type="button">Open lead</button>` : ''}
+      <button class="button secondary danger" id="threadDncBtn" type="button">Do not contact</button>
+    </div>
+    <div class="thread-reply">
+      <textarea id="threadReplyBox" rows="4" placeholder="Write a reply… (or generate an AI draft)"></textarea>
+      <div style="display:flex;gap:8px;margin-top:6px"><button class="button primary" id="threadSendBtn" type="button">Send reply</button><span id="threadSendStatus" class="muted" style="align-self:center"></span></div>
+    </div>`;
+
+  thread.querySelectorAll('.inbox-cls-btn').forEach(btn => btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    try {
+      const result = await postJson('/api/ses/replies/classify', {reply_id: id, classification: btn.dataset.cls});
+      showToast(result.enrolled_sequence_name ? `Classified — enrolled in "${result.enrolled_sequence_name}"` : 'Classified');
+      await loadInbox();
+    } catch (e) { showError(e.message); btn.disabled = false; }
+  }));
+  $('threadDraftBtn')?.addEventListener('click', async () => {
+    $('threadDraftBtn').disabled = true;
+    try {
+      const d = await postJson(`/api/ses/replies/${id}/draft`, {});
+      $('threadReplyBox').value = d.draft || '';
+    } catch (e) { showError(e.message); }
+    finally { $('threadDraftBtn').disabled = false; }
+  });
+  $('threadSendBtn')?.addEventListener('click', async () => {
+    const body = $('threadReplyBox').value.trim();
+    if (!body) return showError('Write something first');
+    $('threadSendBtn').disabled = true;
+    try {
+      await postJson('/api/ses/reply', {reply_id: id, body});
+      $('threadSendStatus').textContent = 'Sent.';
+      $('threadReplyBox').value = '';
+      showToast('Reply sent');
+    } catch (e) { showError(e.message); }
+    finally { $('threadSendBtn').disabled = false; }
+  });
+  $('threadOpenLeadBtn')?.addEventListener('click', () => r.dot_number && openDetail(r.dot_number));
+  $('threadTaskBtn')?.addEventListener('click', async () => {
+    const note = prompt('Task note:', 'Follow up on reply');
+    if (!note) return;
+    try {
+      await postJson('/api/outreach/tasks', {dot_number: r.dot_number, note, due_date: new Date().toISOString().slice(0, 10)});
+      showToast('Task added');
+    } catch (e) { showError(e.message); }
+  });
+  $('threadDncBtn')?.addEventListener('click', async () => {
+    if (!r.dot_number) return showError('No lead record linked');
+    if (!await appConfirm('Mark do-not-contact? All sending stops immediately.')) return;
+    try {
+      await postJson('/api/outreach/leads/' + encodeURIComponent(r.dot_number), {status: 'do_not_contact'});
+      showToast('Marked do-not-contact');
+      await loadInbox();
+    } catch (e) { showError(e.message); }
+  });
+  $('oooResumeBtn')?.addEventListener('click', async () => {
+    try {
+      await postJson('/api/outreach/leads/' + encodeURIComponent(r.dot_number), {paused_until: '', next_follow_up: new Date().toISOString().slice(0, 10)});
+      showToast('Resumed — steps back in the queue');
+    } catch (e) { showError(e.message); }
+  });
+  $('oooStopBtn')?.addEventListener('click', async () => {
+    if (!await appConfirm('Stop this funnel? Remaining steps are cancelled.')) return;
+    try {
+      await postJson('/api/outreach/leads/' + encodeURIComponent(r.dot_number), {status: 'nurture', paused_until: ''});
+      showToast('Funnel stopped');
+      await loadInbox();
+    } catch (e) { showError(e.message); }
+  });
+
+  // side panel: lead details
+  const side = $('inboxSide');
+  if (r.dot_number) {
+    side.innerHTML = '<div class="empty">Loading lead…</div>';
+    try {
+      const lead = await fetchJson('/api/leads/' + encodeURIComponent(r.dot_number));
+      side.innerHTML = `
+        <div class="side-block"><strong>${esc(lead.legal_name || r.company_name || r.sender)}</strong><div class="muted">DOT ${esc(r.dot_number)}</div></div>
+        <div class="side-row"><span>Phone</span><a href="tel:${esc(lead.phone || lead.cell_phone || '')}">${esc(fmtPhone(lead.phone || lead.cell_phone || '') || '—')}</a></div>
+        <div class="side-row"><span>State</span>${esc(lead.phy_state || '—')}</div>
+        <div class="side-row"><span>Trucks</span>${esc(String(lead.power_units || '—'))}</div>
+        <div class="side-row"><span>Stage</span>${esc(lead.outreach_status || 'not in outreach')}</div>
+        ${lead.duplicate_of ? `<div class="side-row"><span class="dup-badge">Duplicate of DOT ${esc(lead.duplicate_of)}</span></div>` : ''}
+        ${lead.paused_until ? `<div class="side-row"><span class="paused-badge">Paused until ${esc(String(lead.paused_until).slice(0, 10))} — out of office</span></div>` : ''}
+        <div class="side-row"><span>Opens</span>${r.opens || 0} of ${r.sends || 0} sent</div>`;
+    } catch (e) {
+      side.innerHTML = '<div class="empty">Lead details unavailable.</div>';
+    }
+  } else {
+    side.innerHTML = '<div class="empty">Not linked to a lead record.</div>';
+  }
+}
+
+// in-app confirm dialog replacing window.confirm
+function appConfirm(message) {
+  return new Promise(resolve => {
+    let m = $('appConfirmModal');
+    if (!m) {
+      m = document.createElement('div');
+      m.id = 'appConfirmModal';
+      m.className = 'modal';
+      m.innerHTML = '<div class="modal-card" style="max-width:420px"><div class="modal-head"><h3 id="appConfirmMsg"></h3></div><div style="display:flex;gap:10px;justify-content:flex-end;margin-top:14px"><button class="button secondary" id="appConfirmNo" type="button">Cancel</button><button class="button primary" id="appConfirmYes" type="button">Confirm</button></div></div>';
+      document.body.appendChild(m);
+    }
+    $('appConfirmMsg').textContent = message;
+    m.classList.remove('hidden');
+    $('appConfirmYes').onclick = () => { m.classList.add('hidden'); resolve(true); };
+    $('appConfirmNo').onclick = () => { m.classList.add('hidden'); resolve(false); };
+  });
+}
+
+// ── Tasks tab ──
+async function loadTasksTab() {
+  const body = $('tasksBody');
+  if (!body) return;
+  const data = await fetchJson('/api/outreach/tasks');
+  const rows = data.rows || [];
+  const tc = $('tasksCount');
+  if (tc) tc.textContent = rows.length || '';
+  if (!rows.length) {
+    body.innerHTML = '<tr><td colspan="4" class="empty">No open tasks.</td></tr>';
+    return;
+  }
+  const today = new Date().toISOString().slice(0, 10);
+  body.innerHTML = rows.map(t => `<tr class="${t.due_date && t.due_date < today ? 'task-row-overdue' : ''}">
+    <td>${esc(t.note)}</td>
+    <td><a href="#" class="task-lead-link" data-dot="${esc(t.dot_number)}">${esc(t.company || t.legal_name || t.dot_number)}</a></td>
+    <td>${esc(t.due_date || '—')}</td>
+    <td><button class="button secondary small task-done-btn" data-id="${t.id}" type="button">Done</button> <button class="button ghost small task-del-btn" data-id="${t.id}" type="button">Delete</button></td>
+  </tr>`).join('');
+  body.querySelectorAll('.task-done-btn').forEach(btn => btn.addEventListener('click', async () => {
+    try {
+      await postJson('/api/outreach/tasks/' + btn.dataset.id + '/done', {});
+      showToast('Task done');
+      loadTasksTab();
+    } catch (e) { showError(e.message); }
+  }));
+  body.querySelectorAll('.task-del-btn').forEach(btn => btn.addEventListener('click', async () => {
+    try {
+      await fetchJson('/api/outreach/tasks/' + btn.dataset.id, {method: 'DELETE'});
+      loadTasksTab();
+    } catch (e) { showError(e.message); }
+  }));
+  body.querySelectorAll('.task-lead-link').forEach(a => a.addEventListener('click', e => {
+    e.preventDefault();
+    if (a.dataset.dot) openDetail(a.dataset.dot);
+  }));
+}
+
+// ── Automation settings ──
+async function loadAutomationSettings() {
+  try {
+    const s = await fetchJson('/api/ses/settings');
+    const m = s.settings || s;
+    if ($('setOooPauseDays')) $('setOooPauseDays').value = m.ooo_pause_days || 10;
+    if ($('setOooMaxDays')) $('setOooMaxDays').value = m.ooo_max_days || 30;
+    if ($('setDupeWindow')) $('setDupeWindow').value = m.duplicate_window_days || 30;
+    if ($('setSharedThreshold')) $('setSharedThreshold').value = m.shared_address_threshold || 3;
+  } catch (e) {}
+}
+
+// ── Global search ──
+function wireGlobalSearch() {
+  const inp = $('globalSearch');
+  const box = $('globalSearchResults');
+  if (!inp || !box) return;
+  let timer = null;
+  inp.addEventListener('input', () => {
+    clearTimeout(timer);
+    const q = inp.value.trim();
+    if (q.length < 2) { box.classList.add('hidden'); return; }
+    timer = setTimeout(async () => {
+      try {
+        const d = await fetchJson('/api/leads?q=' + encodeURIComponent(q) + '&page_size=8&fit=all&months=0');
+        const rows = d.rows || [];
+        if (!rows.length) { box.innerHTML = '<div class="gs-empty">No matches</div>'; box.classList.remove('hidden'); return; }
+        box.innerHTML = rows.map(l => `<div class="gs-row" data-dot="${esc(l.dot_number)}"><strong>${esc(l.legal_name || l.company_officer || l.dot_number)}</strong><span class="muted">DOT ${esc(l.dot_number)}${l.phy_state ? ' · ' + esc(l.phy_state) : ''}${l.email_address ? ' · ' + esc(l.email_address) : ''}</span></div>`).join('');
+        box.classList.remove('hidden');
+        box.querySelectorAll('.gs-row').forEach(el => el.addEventListener('click', () => {
+          box.classList.add('hidden');
+          inp.value = '';
+          openDetail(el.dataset.dot);
+        }));
+      } catch (e) {}
+    }, 300);
+  });
+  document.addEventListener('click', e => {
+    if (!box.contains(e.target) && e.target !== inp) box.classList.add('hidden');
+  });
+}
+
+// ── hash routing init ──
+function initHashRouting() {
+  const h = (location.hash || '').replace('#', '');
+  if (h && HASH_VIEWS[h]) switchView(HASH_VIEWS[h], true);
+  window.addEventListener('hashchange', () => {
+    const hh = (location.hash || '').replace('#', '');
+    if (hh && HASH_VIEWS[hh]) switchView(HASH_VIEWS[hh], true);
+  });
+}
+
+// ── mobile tab bar ──
+function wireMobileTabbar() {
+  document.querySelectorAll('.mtab').forEach(btn => btn.addEventListener('click', () => {
+    if (btn.dataset.view === 'more') {
+      document.querySelector('.app-nav')?.classList.toggle('nav-open');
+      return;
+    }
+    switchView(btn.dataset.view);
+    document.querySelector('.app-nav')?.classList.remove('nav-open');
+  }));
+}
+
+// ── inbox wiring ──
+function wireInbox() {
+  document.querySelectorAll('.inbox-filter').forEach(btn => btn.addEventListener('click', () => {
+    document.querySelectorAll('.inbox-filter').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    inboxFilter = btn.dataset.filter;
+    inboxSelected = null;
+    loadInbox().catch(() => {});
+  }));
+  $('inboxSearch')?.addEventListener('input', e => {
+    inboxSearch = e.target.value.trim();
+    loadInbox().catch(() => {});
+  });
+  $('kbdHelpBtn')?.addEventListener('click', () => $('kbdHelp')?.classList.toggle('hidden'));
+  $('pollInboxBtn2')?.addEventListener('click', async () => {
+    $('pollInboxBtn2').disabled = true;
+    try {
+      const result = await postJson('/api/ses/poll-inbox', {});
+      showToast(`Inbox check: ${result.replies || 0} replies, ${result.bounces || 0} bounces`);
+      await loadInbox();
+    } catch (e) { showError(e.message); }
+    finally { $('pollInboxBtn2').disabled = false; }
+  });
+  // keyboard shortcuts
+  document.addEventListener('keydown', e => {
+    if (!document.getElementById('inboxView') || document.getElementById('inboxView').classList.contains('hidden')) return;
+    if (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT') return;
+    const rows = inboxRows.filter(r => inboxMatches(r, inboxFilter));
+    if (!rows.length) return;
+    const idx = rows.findIndex(r => r.id === inboxSelected);
+    if (e.key === 'j' && idx < rows.length - 1) selectInboxThread(rows[idx + 1].id);
+    if (e.key === 'k' && idx > 0) selectInboxThread(rows[idx - 1].id);
+    if (e.key === 'p' && inboxSelected) postJson('/api/ses/replies/classify', {reply_id: inboxSelected, classification: 'positive'}).then(() => loadInbox()).catch(() => {});
+    if (e.key === 'n' && inboxSelected) postJson('/api/ses/replies/classify', {reply_id: inboxSelected, classification: 'negative'}).then(() => loadInbox()).catch(() => {});
+    if (e.key === 'x' && inboxSelected) postJson('/api/ses/replies/classify', {reply_id: inboxSelected, classification: 'not_interested'}).then(() => loadInbox()).catch(() => {});
+    if (e.key === 'd' && inboxSelected) $('threadDraftBtn')?.click();
+    if (e.key === 'r') $('threadReplyBox')?.focus();
+  });
+}
+
+// ── tasks wiring ──
+function wireTasks() {
+  $('reloadTasksBtn')?.addEventListener('click', () => loadTasksTab().catch(() => {}));
+  $('addTaskBtn')?.addEventListener('click', async () => {
+    const note = $('newTaskNote').value.trim();
+    const dot = $('newTaskDot').value.trim();
+    const dt = $('newTaskDate').value;
+    if (!note) return showError('Task needs a note');
+    try {
+      await postJson('/api/outreach/tasks', {dot_number: dot, note, due_date: dt || new Date().toISOString().slice(0, 10)});
+      $('newTaskNote').value = '';
+      showToast('Task added');
+      loadTasksTab();
+    } catch (e) { showError(e.message); }
+  });
+}
+
+// ── automation settings wiring ──
+function wireAutomation() {
+  $('saveAutomationBtn')?.addEventListener('click', async () => {
+    try {
+      await postJson('/api/ses/settings', {
+        ooo_pause_days: $('setOooPauseDays').value,
+        ooo_max_days: $('setOooMaxDays').value,
+        duplicate_window_days: $('setDupeWindow').value,
+        shared_address_threshold: $('setSharedThreshold').value,
+      });
+      $('automationSaved').textContent = 'Saved ✓';
+      setTimeout(() => { if ($('automationSaved')) $('automationSaved').textContent = ''; }, 3000);
+    } catch (e) { showError(e.message); if ($('automationSaved')) $('automationSaved').textContent = 'Save failed'; }
+  });
+  $('anaPeriod')?.addEventListener('change', () => loadSesAnalytics());
+}
+
+wireGlobalSearch();
+wireMobileTabbar();
+wireInbox();
+wireTasks();
+wireAutomation();
+initHashRouting();
 
 wireEvents();
 wireCrmEvents();

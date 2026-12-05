@@ -17,48 +17,44 @@
         <h1>FMCSA Lead Engine</h1>
         <p class="subtitle">Daily FMCSA census + authority history. Universe: active authorized-for-hire carriers with 1–10 power units.</p>
       </div>
-      <div class="top-actions"><button id="themeToggle" title="Toggle dark mode" type="button">🌙</button>
+      <div class="top-actions">
+        <div class="gsearch-wrap"><input id="globalSearch" type="search" placeholder="Search company, DOT, MC, email, phone…" autocomplete="off" /><div id="globalSearchResults" class="gsearch-results hidden"></div></div>
+        <button id="themeToggle" title="Toggle dark mode" type="button">🌙</button>
         <div class="notif-wrap"><button id="notifBell" class="notif-bell" type="button" aria-label="Notifications">🔔<span id="notifBadge" class="notif-badge hidden"></span></button><div id="notifPanel" class="notif-panel hidden"></div></div>
-        <select id="exportScope" aria-label="CSV export scope">
-          <option value="filtered">Export: all filtered</option>
-          <option value="page">Export: current page</option>
-          <option value="selected">Export: selected leads</option>
-        </select>
-        <button id="exportBtn" class="button secondary">Export CSV</button>
-        <button id="refreshBtn" class="button primary">Refresh FMCSA data</button>
       </div>
     </header>
 
     <div class="main-layout">
     <nav class="app-nav" aria-label="Workspace navigation">
+      <div class="nav-group">Daily work</div>
       <button class="nav-tab active" data-view="dashboardView"><span class="nav-ico">▦</span>Dashboard</button>
+      <button class="nav-tab" data-view="inboxView"><span class="nav-ico">✉</span>Inbox <span id="inboxCount" class="nav-count"></span></button>
+      <button class="nav-tab" data-view="calllistView"><span class="nav-ico">☎</span>Call list <span id="callListCount" class="nav-count"></span></button>
+      <button class="nav-tab" data-view="tasksView"><span class="nav-ico">✓</span>Tasks <span id="tasksCount" class="nav-count"></span></button>
+      <button class="nav-tab" data-view="pipelineView"><span class="nav-ico">⧉</span>Pipeline</button>
+      <div class="nav-group">Prospecting</div>
       <button class="nav-tab" data-view="leadsView"><span class="nav-ico">⌕</span>Lead search</button>
       <button class="nav-tab" data-view="outreachView"><span class="nav-ico">⇥</span>Outreach queue <span id="queueCount" class="nav-count"></span></button>
       <button class="nav-tab" data-view="inboundView"><span class="nav-ico">⇤</span>Inbound leads <span id="inboundCount" class="nav-count"></span></button>
-      <button class="nav-tab" data-view="calllistView"><span class="nav-ico">☎</span>Call list <span id="callListCount" class="nav-count"></span></button>
-      <button class="nav-tab" data-view="pipelineView"><span class="nav-ico">⧉</span>Pipeline</button>
+      <div class="nav-group">Campaigns</div>
       <button class="nav-tab" data-view="templatesView"><span class="nav-ico">✉</span>Templates & funnels</button>
-      <button class="nav-tab" data-view="sendingView"><span class="nav-ico">⚡</span>Email sending</button>
+      <button class="nav-tab" data-view="broadcastsView"><span class="nav-ico">⇉</span>Broadcasts</button>
+      <button class="nav-tab" data-view="analyticsView"><span class="nav-ico">∿</span>Analytics</button>
+      <div class="nav-group">System</div>
+      <button class="nav-tab" data-view="settingsView"><span class="nav-ico">⚙</span>Settings</button>
       <button class="nav-tab" data-view="activityView"><span class="nav-ico">≡</span>Activity</button>
     </nav>
     <div class="content-col">
 
-    <section class="stats-grid" id="statsGrid">
-      <div class="stat-card skeleton"></div>
-      <div class="stat-card skeleton"></div>
-      <div class="stat-card skeleton"></div>
-      <div class="stat-card skeleton"></div>
-    </section>
-
     <section class="view-section" id="dashboardView">
       <div class="dash-grid">
-        <div class="crm-panel dash-card-wide">
-          <div class="section-header"><div><h2 id="dashGreeting">Morning briefing</h2><p id="dashDateLine"></p></div><div class="section-actions"><select id="dashPeriod"><option value="today" selected>Today</option><option value="yesterday">Yesterday</option><option value="last7">Last 7 days</option><option value="week">This week</option><option value="month">This month</option><option value="all">All time</option></select></div></div>
-          <div class="ana-strip" id="dashStats" style="padding:6px 18px 18px"></div>
+        <div class="crm-panel">
+          <div class="section-header"><div><h2>Replies waiting for you</h2><p>Carriers who wrote back — speed-to-lead closes deals.</p></div></div>
+          <div id="dashReplies" class="dash-list">Loading…</div>
         </div>
         <div class="crm-panel">
-          <div class="section-header"><div><h2>Needs your attention</h2><p>Replies awaiting classification — each one is a carrier who wrote back.</p></div></div>
-          <div id="dashReplies" class="dash-list">Loading…</div>
+          <div class="section-header"><div><h2>Inbound applications</h2><p>Fresh sign-ups from truck-provider.com.</p></div></div>
+          <div id="dashInbound" class="dash-list">Loading…</div>
         </div>
         <div class="crm-panel">
           <div class="section-header"><div><h2>Warm leads to call</h2><p>Opened your emails, never replied — highest-value manual calls.</p></div></div>
@@ -68,14 +64,25 @@
           <div class="section-header"><div><h2>Tasks due</h2><p>Your follow-up reminders.</p></div></div>
           <div id="dashTasks" class="dash-list">Loading…</div>
         </div>
-        <div class="crm-panel">
-          <div class="section-header"><div><h2>Inbound applications</h2><p>Fresh sign-ups from truck-provider.com.</p></div></div>
-          <div id="dashInbound" class="dash-list">Loading…</div>
+        <div class="crm-panel dash-card-wide">
+          <div class="section-header"><div><h2>Sending health</h2><p>Today's progress, bounce and complaint rates.</p></div></div>
+          <div id="dashSendHealth" class="dash-list">Loading…</div>
+        </div>
+        <div class="crm-panel dash-card-wide">
+          <div class="section-header"><div><h2 id="dashGreeting">Results</h2><p id="dashDateLine"></p></div><div class="section-actions"><select id="dashPeriod"><option value="today" selected>Today</option><option value="yesterday">Yesterday</option><option value="last7">Last 7 days</option><option value="week">This week</option><option value="month">This month</option><option value="all">All time</option></select></div></div>
+          <div class="ana-strip" id="dashStats" style="padding:6px 18px 18px"></div>
         </div>
       </div>
     </section>
 
-    <main class="workspace view-section hidden" id="leadsView">
+    <section class="view-section hidden" id="leadsView">
+      <section class="stats-grid" id="statsGrid" style="margin-bottom:14px">
+        <div class="stat-card skeleton"></div>
+        <div class="stat-card skeleton"></div>
+        <div class="stat-card skeleton"></div>
+        <div class="stat-card skeleton"></div>
+      </section>
+<main class="workspace">
       <aside class="filters-panel">
         <div class="panel-title">Lead filters</div>
         <div class="saved-filters"><select id="savedFilterSelect"><option value="">Saved filters…</option></select><button id="saveFilterBtn" class="button ghost" type="button" title="Save current filters">Save</button></div>
@@ -203,7 +210,14 @@
             <div class="results-count" id="resultsCount">Loading leads…</div>
             <div class="results-note" id="resultsNote"></div>
           </div>
-          <div class="page-size-wrap">
+          <div class="page-size-wrap" style="display:flex;gap:8px;align-items:center">
+            <select id="exportScope" aria-label="CSV export scope" style="padding:6px 8px;font-size:12.5px">
+              <option value="filtered">Export: all filtered</option>
+              <option value="page">Export: current page</option>
+              <option value="selected">Export: selected leads</option>
+            </select>
+            <button id="exportBtn" class="button secondary">Export CSV</button>
+            <button id="refreshBtn" class="button secondary">Refresh FMCSA data</button>
             <label for="pageSize">Rows</label>
             <select id="pageSize">
               <option>25</option>
@@ -251,24 +265,9 @@
         </div>
       </section>
     </main>
+    </section>
 
     <section class="view-section hidden crm-panel" id="outreachView">
-      <div class="broadcast-panel" id="broadcastPanel">
-        <div class="bc-head"><strong>Broadcast</strong> — one-time email to a segment (goes through normal warmup/rotation, max 1,000 per send)</div>
-        <div class="bc-row">
-          <select id="bcAudience">
-            <option value="warm_openers">Warm openers (opened, not replied)</option>
-            <option value="positive">Positive pipeline</option>
-            <option value="follow_up">Mid-funnel (follow-up)</option>
-            <option value="queued">All queued leads</option>
-            <option value="tag">By tag…</option>
-          </select>
-          <input id="bcTag" placeholder="tag" style="display:none" />
-          <select id="bcTemplate"></select>
-          <button id="bcSendBtn" class="button primary" type="button">Send broadcast</button>
-        </div>
-        <div id="bcHistory" class="bc-history"></div>
-      </div>
       <div class="section-header">
         <div>
           <h2>Outreach queue</h2>
@@ -298,16 +297,27 @@
         </div>
       </div>
       <div id="hotPipeline" class="hot-pipeline"></div>
+      <details class="due-funnel-details"><summary>Manual sending controls — normally automatic</details><div class="crm-card">
+          <div class="card-heading"><h3>Due funnel sending</h3></div>
+          <div class="editor-form">
+            <label class="filter-label">Batch size</label>
+            <input id="sesRunLimit" type="number" min="1" max="100" value="10" />
+            <div class="form-actions ses-actions">
+              <button id="dryRunSesBtn" class="button secondary">Preview due sends</button>
+              <button id="runSesBtn" class="button primary">Send due emails</button>
+              <button id="pollSesBtn" class="button secondary">Poll bounces</button>
+            </div>
+            <div id="sesRunOutput" class="template-preview">No sending run yet.</div>
+          </div>
+          <div class="editor-form">
+            <label class="filter-label">Recent SES messages</label>
+            <div id="sesMessages" class="template-preview">Loading…</div>
+          </div>
+        </div></details>
       <div class="queue-summary" id="queueSummary"></div>
       <div id="todayPreview" class="today-preview" style="display:none"></div>
       <div id="dueTasksStrip" class="due-tasks-strip" style="display:none"></div>
-      <div class="warm-leads-box" id="warmLeadsBox" style="display:none">
-        <div class="warm-head">Warm leads — opened your emails but never replied. <strong>Call these first, they know who you are.</strong> <a href="/api/ses/warm-leads.csv" class="button secondary" style="float:right;padding:4px 12px;font-size:12px;text-decoration:none">Download call list CSV</a></div>
-        <div class="table-wrap"><table>
-          <thead><tr><th>Company</th><th>Phone</th><th>State</th><th>Total opens</th><th>Emails sent</th><th>Last open</th></tr></thead>
-          <tbody id="warmLeadsBody"></tbody>
-        </table></div>
-      </div>
+      <div class="warm-leads-box" id="warmLeadsBox" style="display:none"><div class="warm-head">Warm leads moved to the <strong>Call list</strong> tab — <a href="#calllist" data-goto-view="calllistView">open call list</a> · <a href="/api/ses/warm-leads.csv">download CSV</a></div></div>
       <div class="bulk-bar hidden" id="queueBulkBar">
         <span id="queueBulkCount" class="bulk-count">0 selected</span>
         <button id="bulkContacted" class="button secondary small">Mark contacted</button>
@@ -434,12 +444,87 @@
       </div>
     </section>
 
-    <section class="view-section hidden crm-panel" id="sendingView">
-      <div class="section-header">
-        <div>
-          <h2>Email sending</h2>
-          <p>Configure AWS SES or Google Workspace sending, test delivery, and process due email funnel steps. Credentials stay in server environment variables and are never stored here.</p>
+    
+<section class="view-section hidden" id="inboxView">
+      <div class="crm-panel inbox-panel">
+        <div class="section-header">
+          <div><h2>Inbox</h2><p>Carrier replies across all sender inboxes. Sequences pause automatically when a reply arrives.</p></div>
+          <div class="section-actions"><button id="pollInboxBtn2" class="button secondary" type="button">Check inbox now</button><button id="kbdHelpBtn" class="button ghost" type="button" title="Keyboard shortcuts">?</button></div>
         </div>
+        <div class="inbox-filters" id="inboxFilters">
+          <button class="inbox-filter active" data-filter="needs">Needs reply <span class="fc" data-fc="needs"></span></button>
+          <button class="inbox-filter" data-filter="positive">Positive <span class="fc" data-fc="positive"></span></button>
+          <button class="inbox-filter" data-filter="out_of_office">Out of office <span class="fc" data-fc="out_of_office"></span></button>
+          <button class="inbox-filter" data-filter="wrong_person">Wrong person <span class="fc" data-fc="wrong_person"></span></button>
+          <button class="inbox-filter" data-filter="negative">Negative <span class="fc" data-fc="negative"></span></button>
+          <button class="inbox-filter" data-filter="">All <span class="fc" data-fc="all"></span></button>
+          <input id="inboxSearch" type="search" placeholder="Search replies…" />
+        </div>
+        <div class="inbox-layout">
+          <div class="inbox-list" id="inboxList"><div class="empty">Loading…</div></div>
+          <div class="inbox-thread" id="inboxThread"><div class="empty">Select a conversation.</div></div>
+          <div class="inbox-side" id="inboxSide"><div class="empty">Lead details appear here.</div></div>
+        </div>
+        <div id="kbdHelp" class="kbd-help hidden">Keyboard: <b>j/k</b> move · <b>p</b> positive · <b>n</b> negative · <b>x</b> not interested · <b>d</b> AI draft · <b>r</b> reply · <b>e</b> expand</div>
+      </div>
+    </section>
+<section class="hidden" id="legacyReplyHost"><div class="crm-card">
+          <div class="card-heading"><h3>Reply inbox</h3><select id="replyFilter" style="width:170px;padding:6px 8px;font-size:12.5px"><option value="">All replies</option><option value="needs" selected>Needs classification</option><option value="positive">Positive</option><option value="negative">Negative</option><option value="not_interested">Not interested</option><option value="out_of_office">Out of office</option></select></div>
+          <div class="kbd-hint">Keyboard: <b>j/k</b> move · <b>p</b> positive · <b>n</b> negative · <b>x</b> not interested · <b>d</b> AI draft · <b>r</b> reply · <b>e</b> expand</div>
+          <div id="sesReplies" class="reply-list">Loading…</div>
+          <p class="help-text">Replies detected from sender inboxes. Sequences pause automatically when a reply arrives. Classify each reply: positive/negative enrolls the lead into the branch funnel configured on their sequence; not interested stops all contact.</p>
+        </div></section>
+<section class="view-section hidden crm-panel" id="tasksView">
+      <div class="section-header">
+        <div><h2>Tasks</h2><p>Follow-up reminders across all leads.</p></div>
+        <div class="section-actions"><button id="reloadTasksBtn" class="button secondary">Reload</button></div>
+      </div>
+      <div class="task-add-row">
+        <input id="newTaskNote" placeholder="Task — e.g. Call about rates" style="flex:2" />
+        <input id="newTaskDot" placeholder="DOT number" style="flex:1" />
+        <input id="newTaskDate" type="date" />
+        <button id="addTaskBtn" class="button primary" type="button">Add task</button>
+      </div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Task</th><th>Lead</th><th>Due</th><th></th></tr></thead>
+        <tbody id="tasksBody"><tr><td colspan="4" class="empty">Loading…</td></tr></tbody>
+      </table></div>
+    </section>
+<section class="view-section hidden crm-panel" id="broadcastsView">
+      <div class="section-header">
+        <div><h2>Broadcasts</h2><p>One-time emails to a segment — goes through normal warmup/rotation and pacing.</p></div>
+      </div>
+            <div class="broadcast-panel" id="broadcastPanel">
+        <div class="bc-head"><strong>Broadcast</strong> — one-time email to a segment (goes through normal warmup/rotation, max 1,000 per send)</div>
+        <div class="bc-row">
+          <select id="bcAudience">
+            <option value="warm_openers">Warm openers (opened, not replied)</option>
+            <option value="positive">Positive pipeline</option>
+            <option value="follow_up">Mid-funnel (follow-up)</option>
+            <option value="queued">All queued leads</option>
+            <option value="tag">By tag…</option>
+          </select>
+          <input id="bcTag" placeholder="tag" style="display:none" />
+          <select id="bcTemplate"></select>
+          <button id="bcSendBtn" class="button primary" type="button">Send broadcast</button>
+        </div>
+        <div id="bcHistory" class="bc-history"></div>
+      </div>
+
+    </section>
+<section class="view-section hidden crm-panel" id="analyticsView">
+      <div class="section-header">
+        <div><h2>Analytics</h2><p>What is working — templates, timing, states, deliverability.</p></div>
+        <div class="section-actions"><select id="anaPeriod"><option value="last7">Last 7 days</option><option value="today">Today</option><option value="week">This week</option><option value="month" selected>This month</option><option value="all">All time</option></select></div>
+      </div>
+      <div class="crm-card">
+          <div class="card-heading"><h3>Campaign analytics</h3></div>
+          <div id="sesAnalytics" class="ana-wrap">Loading…</div>
+        </div>
+    </section>
+<section class="view-section hidden crm-panel" id="settingsView">
+      <div class="section-header">
+        <div><h2>Settings</h2><p>Sender configuration, accounts, domains, blocklist and send schedule. Each section saves independently.</p></div>
         <div class="section-actions"><button id="checkSesBtn" class="button secondary">Check AWS status</button></div>
       </div>
       <div id="sesStatusCards" class="ses-status-grid"></div>
@@ -472,23 +557,6 @@
           <p class="help-text">Sending runs through Amazon SES with automatic rotation across all enabled sender identities below — no provider configuration needed here. Actual per-sender volume is set on each account in Sender accounts; the global cap above is the fleet-wide ceiling.</p>
         </div>
         <div class="crm-card">
-          <div class="card-heading"><h3>Due funnel sending</h3></div>
-          <div class="editor-form">
-            <label class="filter-label">Batch size</label>
-            <input id="sesRunLimit" type="number" min="1" max="100" value="10" />
-            <div class="form-actions ses-actions">
-              <button id="dryRunSesBtn" class="button secondary">Preview due sends</button>
-              <button id="runSesBtn" class="button primary">Send due emails</button>
-              <button id="pollSesBtn" class="button secondary">Poll bounces</button>
-            </div>
-            <div id="sesRunOutput" class="template-preview">No sending run yet.</div>
-          </div>
-          <div class="editor-form">
-            <label class="filter-label">Recent SES messages</label>
-            <div id="sesMessages" class="template-preview">Loading…</div>
-          </div>
-        </div>
-        <div class="crm-card">
           <div class="card-heading"><h3>Sender accounts — inbox rotation</h3></div>
           <div id="senderAccountsList" class="template-preview">Loading…</div>
           <div class="editor-form outreach-form">
@@ -511,10 +579,6 @@
           <p class="help-text">Rotation picks the least-used account for each send. Keep 20–40/day per inbox for cold outreach; scale by adding inboxes, not by raising limits. Replies and bounces are detected automatically every 5 minutes — replies stop the sequence for that lead, bounces remove the recipient from all queues. New accounts default to warmup ramp: 8 emails/day, +4 per day until the limit. Sending auto-pauses if today's bounce rate passes 8%.</p>
         </div>
         <div class="crm-card">
-          <div class="card-heading"><h3>Campaign analytics</h3></div>
-          <div id="sesAnalytics" class="ana-wrap">Loading…</div>
-        </div>
-        <div class="crm-card">
           <div class="card-heading"><h3>SES sending domains</h3></div>
           <div class="editor-form outreach-form">
             <div><label class="filter-label">Domain to verify</label><input id="sesDomainInput" placeholder="truckprovider.net" /></div>
@@ -533,10 +597,15 @@
           <p class="help-text">Blocked entries never receive email again — enforced at enqueue and send time across all funnels. Emails also cancel anything already queued.</p>
         </div>
         <div class="crm-card">
-          <div class="card-heading"><h3>Reply inbox</h3><select id="replyFilter" style="width:170px;padding:6px 8px;font-size:12.5px"><option value="">All replies</option><option value="needs" selected>Needs classification</option><option value="positive">Positive</option><option value="negative">Negative</option><option value="not_interested">Not interested</option><option value="out_of_office">Out of office</option></select></div>
-          <div class="kbd-hint">Keyboard: <b>j/k</b> move · <b>p</b> positive · <b>n</b> negative · <b>x</b> not interested · <b>d</b> AI draft · <b>r</b> reply · <b>e</b> expand</div>
-          <div id="sesReplies" class="reply-list">Loading…</div>
-          <p class="help-text">Replies detected from sender inboxes. Sequences pause automatically when a reply arrives. Classify each reply: positive/negative enrolls the lead into the branch funnel configured on their sequence; not interested stops all contact.</p>
+          <div class="card-heading"><h3>Outreach automation</h3></div>
+          <div class="editor-form outreach-form">
+            <div><label class="filter-label">Out-of-office pause (days, no return date found)</label><input id="setOooPauseDays" type="number" min="1" max="60" value="10" /></div>
+            <div><label class="filter-label">Out-of-office max pause (days cap)</label><input id="setOooMaxDays" type="number" min="5" max="90" value="30" /></div>
+            <div><label class="filter-label">Duplicate window (days, same template+address)</label><input id="setDupeWindow" type="number" min="1" max="120" value="30" /></div>
+            <div><label class="filter-label">Shared-address threshold (filing agents)</label><input id="setSharedThreshold" type="number" min="2" max="20" value="3" /></div>
+          </div>
+          <div class="form-actions ses-actions"><button id="saveAutomationBtn" class="button primary">Save automation settings</button><span id="automationSaved" class="muted" style="margin-left:10px"></span></div>
+          <p class="help-text">Out-of-office replies pause the funnel instead of cancelling it, resuming after the carrier's return date. Addresses shared by this many carrier records are treated as filing agents and never auto-emailed.</p>
         </div>
       </div>
     </section>
@@ -573,6 +642,13 @@
       </div>
     </div>
 
+  <nav class="mobile-tabbar" id="mobileTabbar">
+    <button data-view="dashboardView" class="mtab active"><span>▦</span>Home</button>
+    <button data-view="inboxView" class="mtab"><span>✉</span>Inbox</button>
+    <button data-view="calllistView" class="mtab"><span>☎</span>Calls</button>
+    <button data-view="pipelineView" class="mtab"><span>⧉</span>Pipeline</button>
+    <button data-view="more" class="mtab" id="mtabMore"><span>≡</span>More</button>
+  </nav>
   <div class="toast" id="toast"></div>
   <script src="/static/app.js"></script>
 
