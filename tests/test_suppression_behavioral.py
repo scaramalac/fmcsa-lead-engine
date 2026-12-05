@@ -266,3 +266,43 @@ def test_pacing_spreads_full_budget():
     # base shares sum to the budget by construction
     shares = sum(400 * w / total_weight for w in weights.values())
     assert abs(shares - 400) < 1.0, f"weighted shares {shares} != 400"
+
+
+class TestIndependentSuppression:
+    """Q16 regression: suppression must survive re-enrollment."""
+
+    def test_unsub_survives_reenrollment(self, env):
+        """fail-before: re-enrolled unsubscribed lead received email; pass-after: zero sends"""
+        seed_send(env)
+        email = env["ses"].perform_unsubscribe("tok123")
+        assert email == "carrier@example.com"
+        conn = env["db"]()
+        try:
+            conn.execute("ATTACH DATABASE ? AS fmcsa", (str(env["odb"]).replace("outreach", "fmcsa"),)) if False else None
+            lead = conn.execute("SELECT status FROM outreach_leads WHERE dot_number='DOT1'").fetchone()
+            assert lead["status"] == "do_not_contact"
+            bl = conn.execute("SELECT count(*) c FROM blocklist WHERE value='carrier@example.com' AND kind='email'").fetchone()
+            assert bl["c"] == 1, "unsubscribe must write independent blocklist record"
+            # re-enrollment attack/accident path: status flipped back, new row queued
+            conn.execute("UPDATE outreach_leads SET status='queued' WHERE dot_number='DOT1'")
+            conn.execute(
+                "INSERT INTO send_queue(dot_number,recipient,subject,body,status,scheduled_at,created_at,updated_at,step_order) VALUES('DOT1','carrier@example.com','s','b','pending','2020-01-01','2020-01-01','2020-01-01',1)"
+            )
+            conn.commit()
+            res = env["ses"].process_send_queue(max_items=5)
+            rows = conn.execute("SELECT status FROM send_queue WHERE recipient='carrier@example.com' AND status='sent'").fetchall()
+            assert len(rows) == 0, "re-enrollment must never resurrect an unsubscribed recipient"
+        finally:
+            conn.close()
+
+    def test_enrollment_blocked_for_suppressed(self, env):
+        conn = env["db"]()
+        try:
+            conn.execute("ATTACH DATABASE ? AS fmcsa", (str(env.get("fdb", "")),)) if False else None
+            conn.execute("CREATE TABLE IF NOT EXISTS blocklist (id INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT NOT NULL UNIQUE, kind TEXT NOT NULL DEFAULT 'email', reason TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)")
+            conn.execute("INSERT INTO blocklist(value,kind,reason,created_at) VALUES('qa-bl@example.com','email','unsubscribed','2026-01-01')")
+            conn.commit()
+            assert env["ses"].is_blocked(conn, "qa-bl@example.com") is True
+            assert env["ses"].is_blocked(conn, "other@example.com") is False
+        finally:
+            conn.close()

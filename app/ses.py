@@ -1359,6 +1359,7 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
     processed: list[dict[str, Any]] = []
     try:
         conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        conn.execute("CREATE TABLE IF NOT EXISTS blocklist (id INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT NOT NULL UNIQUE, kind TEXT NOT NULL DEFAULT 'email', reason TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)")
         stale = conn.execute(
             "UPDATE send_queue SET status='pending',error='recovered after worker restart',updated_at=? WHERE status='processing' AND updated_at < datetime('now','-30 minutes')",
             (now_iso(),),
@@ -1427,7 +1428,10 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                 """,
                 ("%@" + dom,),
             ).fetchone() if dom and dom not in FREE_MAILERS else {"c": 0}
-            suppressed_now = (lead_state and lead_state["status"] in ("do_not_contact", "not_interested", "unsubscribed")) or (dom_unsub and int(dom_unsub["c"] or 0) > 0)
+            bl_hit = conn.execute(
+                "SELECT count(*) c FROM blocklist WHERE lower(value)=lower(?) AND kind='email'", (rcpt,)
+            ).fetchone() if rcpt else {"c": 0}
+            suppressed_now = (lead_state and lead_state["status"] in ("do_not_contact", "not_interested", "unsubscribed")) or (dom_unsub and int(dom_unsub["c"] or 0) > 0) or (bl_hit and int(bl_hit["c"] or 0) > 0)
             if suppressed_now:
                 conn.execute(
                     "UPDATE send_queue SET status='cancelled',error='suppressed at send time',updated_at=? WHERE id=?",
@@ -2799,6 +2803,11 @@ def poll_sqs_messages(settings: dict[str, str], conn: sqlite3.Connection, max_ba
 
 
 def suppress_email(conn: sqlite3.Connection, email: str, reason: str) -> int:
+    conn.execute("CREATE TABLE IF NOT EXISTS blocklist (id INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT NOT NULL UNIQUE, kind TEXT NOT NULL DEFAULT 'email', reason TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)")
+    conn.execute(
+        "INSERT OR IGNORE INTO blocklist(value,kind,reason,created_at) VALUES(?,?,?,?)",
+        ((email or "").strip().lower(), "email", reason, now_iso()),
+    )
     matches = rows(conn, "SELECT dot_number FROM fmcsa.leads WHERE lower(email_address)=lower(?)", (email,))
     ts = now_iso()
     changed = 0
