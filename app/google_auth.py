@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 import time
 import urllib.parse
 import urllib.request
@@ -12,6 +13,8 @@ from typing import Optional
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
+
+from app import authx
 
 router = APIRouter()
 
@@ -24,41 +27,76 @@ def auth_configured() -> bool:
 
 
 def _session_secret() -> bytes:
-    return (os.environ.get("GOOGLE_SESSION_SECRET") or "insecure-dev-secret").encode()
+    secret = os.environ.get("GOOGLE_SESSION_SECRET") or ""
+    if not secret:
+        raise RuntimeError("GOOGLE_SESSION_SECRET is not set — refusing to sign or verify sessions")
+    return secret.encode()
 
 
-def sign_session(email: str, expiry: int) -> str:
-    payload = base64.urlsafe_b64encode(email.lower().encode()).decode().rstrip("=")
+def sign_session(email: str, session_id: str, expiry: int) -> str:
+    payload = base64.urlsafe_b64encode(f"{email.lower()}:{session_id}".encode()).decode().rstrip("=")
     body = f"{payload}|{expiry}"
     sig = hmac.new(_session_secret(), body.encode(), hashlib.sha256).hexdigest()
     return f"{body}|{sig}"
 
 
-def valid_google_cookie(request: Request) -> bool:
-    raw = request.cookies.get("fmcsa_google") or ""
-    parts = raw.split("|")
+def decode_cookie(raw: str) -> tuple[str, str, int] | None:
+    parts = (raw or "").split("|")
     if len(parts) != 3:
-        return False
+        return None
     payload, expiry_s, sig = parts
     body = f"{payload}|{expiry_s}"
-    expected = hmac.new(_session_secret(), body.encode(), hashlib.sha256).hexdigest()
+    try:
+        expected = hmac.new(_session_secret(), body.encode(), hashlib.sha256).hexdigest()
+    except RuntimeError:
+        return None
     if not hmac.compare_digest(sig, expected):
-        return False
+        return None
     try:
         if int(expiry_s) < int(time.time()):
-            return False
-        email = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)).decode()
+            return None
+        decoded = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)).decode()
+        email, session_id = decoded.split(":", 1)
+        return email.lower(), session_id, int(expiry_s)
     except Exception:
-        return False
-    return email.lower().endswith("@" + ALLOWED_DOMAIN)
+        return None
+
+
+def valid_google_cookie(request: Request) -> bool:
+    return current_identity(request) is not None
+
+
+def current_identity(request: Request) -> tuple[str, str] | None:
+    decoded = decode_cookie(request.cookies.get("fmcsa_google") or "")
+    if not decoded:
+        return None
+    email, session_id, _exp = decoded
+    if not email.endswith("@" + ALLOWED_DOMAIN):
+        return None
+    try:
+        conn = authx.connect()
+        try:
+            if email not in authx.allowed_emails(conn):
+                return None
+            if not authx.session_valid(conn, session_id, email):
+                return None
+        finally:
+            conn.close()
+    except Exception:
+        return None
+    return email, session_id
+
+
+def current_email(request: Request) -> str:
+    ident = current_identity(request)
+    return ident[0] if ident else ""
 
 
 @router.get("/auth/login")
 def auth_login():
     if not auth_configured():
         return HTMLResponse("Google sign-in is not configured on this server.", status_code=500)
-    import secrets as _secrets
-    state = _secrets.token_urlsafe(24)
+    state = secrets.token_urlsafe(24)
     params = {
         "client_id": os.environ["GOOGLE_OAUTH_CLIENT_ID"],
         "redirect_uri": f"{AUTH_BASE}/auth/callback",
@@ -105,15 +143,47 @@ def auth_callback(request: Request, code: str = "", error: str = "", state: str 
     hd = claims.get("hd") or ""
     if hd != ALLOWED_DOMAIN or not email.endswith("@" + ALLOWED_DOMAIN) or claims.get("email_verified") is not True:
         return HTMLResponse(f"Access denied: {email or 'unknown'} is not a verified @{ALLOWED_DOMAIN} workspace account.", status_code=403)
-    expiry = int(time.time()) + 30 * 24 * 3600
+    conn = authx.connect()
+    try:
+        if email not in authx.allowed_emails(conn):
+            authx.audit(conn, email, "login_denied", "not on allowed_users list", request.client.host if request.client else "")
+            return HTMLResponse(f"Access denied: {email} is not on the portal's allowed-users list.", status_code=403)
+        expiry = int(time.time()) + 30 * 24 * 3600
+        session_id = secrets.token_urlsafe(24)
+        authx.create_session(conn, session_id, email, expiry)
+        authx.audit(conn, email, "login", "", request.client.host if request.client else "")
+    finally:
+        conn.close()
     response = RedirectResponse("/", status_code=302)
-    response.set_cookie("fmcsa_google", sign_session(email, expiry), max_age=30 * 24 * 3600, httponly=True, samesite="lax", secure=True)
+    response.set_cookie("fmcsa_google", sign_session(email, session_id, expiry), max_age=30 * 24 * 3600, httponly=True, samesite="lax", secure=True)
     return response
 
 
 @router.get("/auth/logout")
-def auth_logout():
+def auth_logout(request: Request):
+    ident = current_identity(request)
+    if ident:
+        conn = authx.connect()
+        try:
+            authx.revoke_session(conn, ident[1])
+            authx.audit(conn, ident[0], "logout", "", request.client.host if request.client else "")
+        finally:
+            conn.close()
     response = RedirectResponse("/auth/login", status_code=302)
     response.delete_cookie("fmcsa_google")
     response.delete_cookie("fmcsa_access")
     return response
+
+
+@router.post("/auth/signout-everywhere")
+def signout_everywhere(request: Request):
+    ident = current_identity(request)
+    if not ident:
+        return HTMLResponse("Login required", status_code=401)
+    conn = authx.connect()
+    try:
+        n = authx.revoke_other_sessions(conn, ident[0], ident[1])
+        authx.audit(conn, ident[0], "signout_everywhere", f"revoked {n} other sessions", request.client.host if request.client else "")
+    finally:
+        conn.close()
+    return {"ok": True, "revoked": n}

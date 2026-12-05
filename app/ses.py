@@ -68,6 +68,15 @@ SETTING_KEYS = {
     "ooo_max_days",
     "duplicate_window_days",
     "shared_address_threshold",
+    "allowed_users",
+    "no_re_prefix_states",
+    "send_status_active",
+    "send_status_pending",
+    "send_status_withdrawn",
+    "send_status_inactive",
+    "send_status_revoked",
+    "send_status_none",
+    "send_status_other",
 }
 
 DEFAULT_SETTINGS = {
@@ -94,6 +103,7 @@ DEFAULT_SETTINGS = {
     "ooo_max_days": "30",
     "duplicate_window_days": "30",
     "no_re_prefix_states": "WA",
+    "allowed_users": "stan@truckprovider.com",
     "send_status_active": "1",
     "send_status_pending": "1",
     "send_status_withdrawn": "1",
@@ -352,8 +362,19 @@ def read_ses_settings():
 
 
 @router.post("/api/ses/settings")
-def write_ses_settings(payload: dict[str, Any]):
-    return save_settings(payload)
+def write_ses_settings(request: Request, payload: dict[str, Any]):
+    out = save_settings(payload)
+    try:
+        from app import authx
+        from app.google_auth import current_email
+        conn = connect()
+        try:
+            authx.audit(conn, current_email(request), "settings_change", ",".join(sorted(k for k in payload if k in SETTING_KEYS))[:500], request.client.host if request.client else "")
+        finally:
+            conn.close()
+    except Exception:
+        pass
+    return out
 
 
 @router.post("/api/ses/webhook-token")
@@ -888,7 +909,7 @@ GEMINI_MODEL = "gemini-3-flash-preview"
 def llm_generate(conn, prompt: str, temperature: float = 0.3, num_predict: int = 200) -> str:
     """Shared LLM call: prefers Gemini when a key is configured, falls back to local Ollama."""
     import urllib.request as ulr
-    gemini_key = os.environ.get("GEMINI_API_KEY", "") or get_setting(conn, "gemini_api_key") or ""
+    gemini_key = os.environ.get("GEMINI_API_KEY", "") or ""
     if gemini_key:
         try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
@@ -1471,7 +1492,7 @@ def is_blocked(conn: sqlite3.Connection, email: str) -> bool:
 
 
 @router.post("/api/blocklist")
-def add_blocklist(payload: dict[str, Any]):
+def add_blocklist(request: Request, payload: dict[str, Any]):
     text = (payload.get("text") or "").strip()
     if not text:
         raise HTTPException(status_code=422, detail="paste emails or domains, one per line")
@@ -1497,6 +1518,12 @@ def add_blocklist(payload: dict[str, Any]):
             except sqlite3.IntegrityError:
                 pass
         conn.commit()
+        try:
+            from app import authx
+            from app.google_auth import current_email
+            authx.audit(conn, current_email(request), "blocklist_add", f"added {added} entries", request.client.host if request.client else "")
+        except Exception:
+            pass
     finally:
         conn.close()
     return {"ok": True, "added": added}

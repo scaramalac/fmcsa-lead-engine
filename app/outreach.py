@@ -558,16 +558,31 @@ def outreach_meta():
         conn.close()
 
 
+def _audit(request, conn, action, detail=""):
+    try:
+        from app import authx
+        from app.google_auth import current_email
+        authx.audit(conn, current_email(request), action, detail, request.client.host if request.client else "")
+    except Exception:
+        pass
+
 @router.post("/api/outreach/leads/{dot_number}")
-def save_outreach_lead(dot_number: str, payload: dict[str, Any]):
-    return upsert_outreach(dot_number, payload, payload.get("event_type"))
+def save_outreach_lead(dot_number: str, request: Request, payload: dict[str, Any]):
+    out = upsert_outreach(dot_number, payload, payload.get("event_type"))
+    conn = connect()
+    try:
+        _audit(request, conn, "lead_status_override", f"dot {dot_number}: {payload.get('status') or 'update'}")
+    finally:
+        conn.close()
+    return out
 
 
 @router.delete("/api/outreach/leads/{dot_number}")
-def remove_outreach_lead(dot_number: str):
+def remove_outreach_lead(dot_number: str, request: Request):
     conn = connect()
     try:
         conn.execute("DELETE FROM outreach_leads WHERE dot_number=?", (dot_number,))
+        _audit(request, conn, "lead_delete", f"dot {dot_number}")
         conn.execute(
             "INSERT INTO outreach_events(dot_number,event_type,notes,created_at) VALUES(?,?,?,?)",
             (dot_number, "removed_from_outreach", "", now_iso()),
@@ -579,7 +594,7 @@ def remove_outreach_lead(dot_number: str):
 
 
 @router.post("/api/outreach/bulk")
-def bulk_save_outreach(payload: dict[str, Any]):
+def bulk_save_outreach(request: Request, payload: dict[str, Any]):
     dots = [str(x) for x in (payload.get("dot_numbers") or []) if str(x).strip()]
     if not dots:
         raise HTTPException(status_code=400, detail="dot_numbers is required")
@@ -593,6 +608,11 @@ def bulk_save_outreach(payload: dict[str, Any]):
     }
     for dot in dots:
         upsert_outreach(dot, base, base["event_type"])
+    conn = connect()
+    try:
+        _audit(request, conn, "bulk_assign", f"{len(dots)} leads, campaign {base['assigned_campaign']}, seq {base.get('sequence_id')}")
+    finally:
+        conn.close()
     return {"ok": True, "updated": len(dots)}
 
 
@@ -768,7 +788,7 @@ def upsert_signed_carrier(payload: dict[str, Any] = Body(...)):
 
 
 @router.post("/api/outreach/bulk-status")
-def bulk_status(payload: dict[str, Any]):
+def bulk_status(request: Request, payload: dict[str, Any]):
     dots = payload.get("dot_numbers") or []
     new_status = (payload.get("status") or "").strip()
     valid = {"queued", "contacted", "follow_up", "interested", "negotiating", "positive", "signed", "active", "not_interested", "nurture", "do_not_contact", "closed"}
@@ -791,6 +811,7 @@ def bulk_status(payload: dict[str, Any]):
             if new_status in {"do_not_contact", "not_interested", "closed"}:
                 conn.execute("UPDATE send_queue SET status='cancelled',error='pipeline status change',updated_at=? WHERE dot_number=? AND status='pending'", (ts, str(dot)))
         conn.commit()
+        _audit(request, conn, "bulk_status", f"{updated} leads -> {new_status}")
     finally:
         conn.close()
     return {"ok": True, "updated": updated}
@@ -1382,7 +1403,7 @@ def _is_blocked(conn, email: str) -> bool:
 
 
 @router.post("/api/outreach/broadcast")
-def create_broadcast(payload: dict):
+def create_broadcast(request: Request, payload: dict):
     """One-time send to an audience segment. Enqueues into the normal send queue (step_order 98)
     so warmup caps, rotation, blocklist, and validation all apply."""
     template_id = int(payload.get("template_id") or 0)
@@ -1471,6 +1492,7 @@ def create_broadcast(payload: dict):
             ("", "broadcast_created", "email", f"Broadcast to {audience}: {queued} queued, {skipped} skipped (template {template_id})", ts),
         )
         conn.commit()
+        _audit(request, conn, "broadcast_send", f"template {template_id}, audience {audience}, queued {queued}")
         return {"ok": True, "queued": queued, "skipped": skipped, "audience": audience}
     finally:
         conn.close()

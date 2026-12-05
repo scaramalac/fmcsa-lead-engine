@@ -1803,7 +1803,30 @@ function runSpamCheck() {
 
 
 
+async function loadAudit() {
+  const box = $('auditFeed');
+  if (!box) return;
+  const action = $('auditFilter')?.value || '';
+  try {
+    const data = await fetchJson('/api/audit-log?limit=200' + (action ? '&action=' + encodeURIComponent(action) : ''));
+    const sel = $('auditFilter');
+    if (sel && sel.options.length <= 1) {
+      (data.actions || []).forEach(a => {
+        const o = document.createElement('option');
+        o.value = a; o.textContent = a;
+        sel.appendChild(o);
+      });
+      sel.addEventListener('change', () => loadAudit().catch(() => {}));
+    }
+    box.innerHTML = (data.rows || []).map(r =>
+      `<div class="activity-row"><span class="activity-time">${esc(fmtCT(r.created_at, true) + ' CT')}</span><span class="activity-dot">◈</span><span class="activity-notes"><strong>${esc(r.action)}</strong> — ${esc(r.email || 'unknown')}${r.detail ? ' · ' + esc((r.detail || '').slice(0,150)) : ''}</span></div>`
+    ).join('') || '<div class="empty">No audit entries yet.</div>';
+  } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+
 async function loadActivity() {
+  loadAudit().catch(() => {});
   const box = $('activityFeed');
   if (!box) return;
   box.innerHTML = '<div class="empty">Loading…</div>';
@@ -2336,6 +2359,12 @@ function wireCrmEvents() {
 
   $('queueSort')?.addEventListener('change', () => loadOutreachQueue().catch(e => showToast(e.message)));
   $('reloadActivityBtn')?.addEventListener('click', () => loadActivity().catch(e => showToast(e.message)));
+  $('signoutEverywhereBtn')?.addEventListener('click', async () => {
+    try {
+      const r = await postJson('/auth/signout-everywhere', {});
+      showToast(`Signed out ${r.revoked} other session(s)`);
+    } catch (e) { showToast(e.message, true); }
+  });
   $('templateBody')?.addEventListener('input', () => runSpamCheck());
   $('templateSubject')?.addEventListener('input', () => runSpamCheck());
   $('saveFilterBtn')?.addEventListener('click', saveCurrentFilter);
@@ -2683,6 +2712,10 @@ async function loadAutomationSettings() {
     if ($('setOooMaxDays')) $('setOooMaxDays').value = m.ooo_max_days || 30;
     if ($('setDupeWindow')) $('setDupeWindow').value = m.duplicate_window_days || 30;
     if ($('setSharedThreshold')) $('setSharedThreshold').value = m.shared_address_threshold || 3;
+    if ($('setAllowedUsers')) $('setAllowedUsers').value = m.allowed_users || 'stan@truckprovider.com';
+    if ($('setNoReStates')) $('setNoReStates').value = m.no_re_prefix_states || 'WA';
+    const ssm = {ssActive:'send_status_active', ssPending:'send_status_pending', ssWithdrawn:'send_status_withdrawn', ssInactive:'send_status_inactive', ssRevoked:'send_status_revoked', ssNone:'send_status_none', ssOther:'send_status_other'};
+    Object.entries(ssm).forEach(([id, key]) => { const el = $(id); if (el) el.checked = (m[key] || '1') === '1'; });
   } catch (e) {}  try {
     const ec = await fetchJson('/api/ses/email-counts-status');
     const el2 = $('emailCountsRebuilt');
@@ -2812,6 +2845,15 @@ function wireAutomation() {
         ooo_max_days: $('setOooMaxDays').value,
         duplicate_window_days: $('setDupeWindow').value,
         shared_address_threshold: $('setSharedThreshold').value,
+        allowed_users: $('setAllowedUsers').value,
+        no_re_prefix_states: $('setNoReStates').value,
+        send_status_active: $('ssActive').checked ? '1' : '0',
+        send_status_pending: $('ssPending').checked ? '1' : '0',
+        send_status_withdrawn: $('ssWithdrawn').checked ? '1' : '0',
+        send_status_inactive: $('ssInactive').checked ? '1' : '0',
+        send_status_revoked: $('ssRevoked').checked ? '1' : '0',
+        send_status_none: $('ssNone').checked ? '1' : '0',
+        send_status_other: $('ssOther').checked ? '1' : '0',
       });
       $('automationSaved').textContent = 'Saved ✓';
       setTimeout(() => { if ($('automationSaved')) $('automationSaved').textContent = ''; }, 3000);

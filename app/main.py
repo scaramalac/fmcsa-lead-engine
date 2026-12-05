@@ -51,6 +51,12 @@ app.include_router(ses_router)
 app.include_router(google_auth_router)
 
 
+def enforce_secret_policy():
+    import os as _os
+    if auth_configured() and not (_os.environ.get("GOOGLE_SESSION_SECRET") or ""):
+        raise RuntimeError("GOOGLE_SESSION_SECRET is required when Google OAuth is configured; refusing to start")
+
+
 def run_startup_migrations():
     """Run every idempotent schema migration at boot so no column depends on first enrollment."""
     try:
@@ -73,6 +79,7 @@ def run_startup_migrations():
 
 @app.on_event("startup")
 async def start_background_workers():
+    enforce_secret_policy()
     run_startup_migrations()
     start_staggered_sender(app)
 
@@ -449,7 +456,36 @@ def export_csv(
         writer.writerow({k: ("'" + str(flat.get(k, ""))) if str(flat.get(k, ""))[:1] in ("=", "+", "-", "@", "\t", "\r") else flat.get(k, "") for k in fields})
     output.seek(0)
     filename = f"fmcsa-leads-{scope}-{date.today().isoformat()}.csv"
+    try:
+        from app import authx
+        import sqlite3 as _sq
+        aconn = _sq.connect(str(OUTREACH_DB_PATH), timeout=15)
+        aconn.row_factory = _sq.Row
+        try:
+            authx.audit(aconn, "", "export_csv", f"scope {scope}, {len(rows)} rows")
+        finally:
+            aconn.close()
+    except Exception:
+        pass
     return StreamingResponse(iter([output.getvalue()]), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@app.get("/api/audit-log")
+def audit_log_api(action: str = "", limit: int = 200):
+    from app import authx
+    import sqlite3 as _sq
+    conn = _sq.connect(str(OUTREACH_DB_PATH), timeout=15)
+    conn.row_factory = _sq.Row
+    try:
+        authx.ensure_auth_schema(conn)
+        if action:
+            rows = conn.execute("SELECT * FROM audit_log WHERE action=? ORDER BY id DESC LIMIT ?", (action, min(limit, 1000))).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (min(limit, 1000),)).fetchall()
+        actions = [r[0] for r in conn.execute("SELECT DISTINCT action FROM audit_log ORDER BY action").fetchall()]
+        return {"rows": [dict(r) for r in rows], "actions": actions}
+    finally:
+        conn.close()
 
 
 def refresh_worker():

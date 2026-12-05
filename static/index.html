@@ -604,7 +604,24 @@
             <div><label class="filter-label">Duplicate window (days, same template+address)</label><input id="setDupeWindow" type="number" min="1" max="120" value="30" /></div>
             <div><label class="filter-label">Shared-address threshold (filing agents)</label><input id="setSharedThreshold" type="number" min="2" max="20" value="3" /></div>
           </div>
-          <div class="form-actions ses-actions"><div id="emailCountsRebuilt" class="muted" style="font-size:12px;margin:6px 0"></div><button id="saveAutomationBtn" class="button primary">Save automation settings</button><span id="automationSaved" class="muted" style="margin-left:10px"></span></div>
+          <div class="form-grid" style="margin-top:12px">
+            <div><label class="filter-label">Allowed portal users (comma-separated emails)</label><input id="setAllowedUsers" type="text" value="stan@truckprovider.com" /></div>
+            <div><label class="filter-label">No "Re:" prefix states (comma-separated)</label><input id="setNoReStates" type="text" value="WA" /></div>
+          </div>
+          <div style="margin-top:12px">
+            <label class="filter-label">Send to carriers by authority status</label>
+            <div id="statusSwitches" style="display:flex;flex-wrap:wrap;gap:14px;margin-top:6px">
+              <label><input type="checkbox" id="ssActive" checked /> Active</label>
+              <label><input type="checkbox" id="ssPending" checked /> Pending</label>
+              <label><input type="checkbox" id="ssWithdrawn" checked /> Withdrawn</label>
+              <label><input type="checkbox" id="ssInactive" checked /> Inactive</label>
+              <label><input type="checkbox" id="ssRevoked" checked /> Revoked</label>
+              <label><input type="checkbox" id="ssNone" checked /> None</label>
+              <label><input type="checkbox" id="ssOther" checked /> Other</label>
+            </div>
+
+          <div class="form-actions ses-actions"><div id="emailCountsRebuilt" class="muted" style="font-size:12px;margin:6px 0"></div>
+        <div style="margin-top:14px"><button id="signoutEverywhereBtn" class="button secondary" type="button">Sign out everywhere else</button> <span class="help-text">Invalidates every other logged-in session on all devices.</span></div><button id="saveAutomationBtn" class="button primary">Save automation settings</button><span id="automationSaved" class="muted" style="margin-left:10px"></span></div>
           <p class="help-text">Out-of-office replies pause the funnel instead of cancelling it, resuming after the carrier's return date. Addresses shared by this many carrier records are treated as filing agents and never auto-emailed.</p>
         </div>
       </div>
@@ -618,6 +635,14 @@
         <div class="section-actions"><button id="reloadActivityBtn" class="button secondary">Reload</button></div>
       </div>
       <div id="activityFeed"><div class="empty">Loading…</div></div>
+      <div class="section-header" style="margin-top:28px">
+        <div>
+          <h2>Audit log</h2>
+          <p>Who did what — logins, exports, settings changes, blocklist edits, bulk actions, broadcasts, deletions.</p>
+        </div>
+        <div class="section-actions"><select id="auditFilter" class="input" style="width:auto"><option value="">All actions</option></select></div>
+      </div>
+      <div id="auditFeed"><div class="empty">Loading…</div></div>
     </section>
   </div>
 
