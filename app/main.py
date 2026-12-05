@@ -188,6 +188,9 @@ def build_filters(
     days: int | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
+    usdot_status: str | None = None,
+    auth_status: str | None = None,
+    status_changed_days: int | None = None,
 ) -> tuple[list[str], list[Any]]:
     where = ["1=1"]
     params: list[Any] = []
@@ -235,6 +238,21 @@ def build_filters(
         where.append("coalesce(authority_status,'') != 'Active'")
     elif authority == "missing":
         where.append("coalesce(authority_status,'') = ''")
+    def _multi(raw):
+        vals = [v.strip() for v in (raw or "").split(",") if v.strip()]
+        return vals[:12]
+    usdot_vals = _multi(usdot_status)
+    if usdot_vals:
+        where.append("coalesce(usdot_status,'') IN (" + ",".join("?" for _ in usdot_vals) + ")")
+        params.extend(usdot_vals)
+    auth_vals = _multi(auth_status)
+    if auth_vals:
+        where.append("coalesce(authority_status,'') IN (" + ",".join("?" for _ in auth_vals) + ")")
+        params.extend(auth_vals)
+    if status_changed_days and status_changed_days > 0:
+        sc_cutoff = (date.today() - timedelta(days=min(status_changed_days, 3650))).isoformat()
+        where.append("EXISTS (SELECT 1 FROM status_history sh WHERE sh.dot_number=leads.dot_number AND sh.changed_at >= ?)")
+        params.append(sc_cutoff)
     if contact == "email":
         where.append("has_email = 1")
     elif contact == "phone":
@@ -278,6 +296,7 @@ def query_leads(args: dict[str, Any], paginate: bool = True) -> tuple[list[dict[
         args.get("months"), args.get("fleet_min"), args.get("fleet_max"), args.get("state"),
         args.get("fit"), args.get("contact"), args.get("authority"), args.get("freight"), args.get("q"), args.get("country"), args.get("source"), args.get("pipeline"),
         args.get("days"), args.get("date_from"), args.get("date_to"),
+        args.get("usdot_status"), args.get("auth_status"), args.get("status_changed_days"),
     )
     dot_numbers = [str(x) for x in (args.get("dot_numbers") or []) if str(x).strip()][:500]
     if dot_numbers:
@@ -330,6 +349,9 @@ def api_leads(
     days: int | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
+    usdot_status: str | None = None,
+    auth_status: str | None = None,
+    status_changed_days: int | None = None,
     page: int = Query(1),
     page_size: int = Query(50),
 ):
@@ -358,7 +380,17 @@ def api_lead_detail(dot_number: str):
         ).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Lead not found")
-        return lead_dict(row)
+        out = lead_dict(row)
+        try:
+            cols = [r[1] for r in conn.execute("PRAGMA table_info(status_history)").fetchall()]
+            if cols:
+                hist = conn.execute("SELECT field, old_value, new_value, changed_at FROM status_history WHERE dot_number=? ORDER BY changed_at DESC LIMIT 50", (dot_number,)).fetchall()
+                out["status_history"] = [dict(h) for h in hist]
+            else:
+                out["status_history"] = []
+        except Exception:
+            out["status_history"] = []
+        return out
     finally:
         conn.close()
 

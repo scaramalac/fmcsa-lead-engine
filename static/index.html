@@ -82,6 +82,7 @@
         <div class="stat-card skeleton"></div>
         <div class="stat-card skeleton"></div>
       </section>
+      <div id="statusCountsStrip" style="margin:0 0 14px;font-size:12px" class="muted"></div>
 <main class="workspace">
       <aside class="filters-panel">
         <div class="panel-title">Lead filters</div>
@@ -180,6 +181,28 @@
           <option value="not_active">Not active</option>
           <option value="missing">Missing authority</option>
         </select>
+
+        <label class="filter-label" for="usdotStatusFilter">USDOT status (multi)</label>
+        <select id="usdotStatusFilter" multiple size="3" style="min-width:130px">
+          <option value="Active">Active</option>
+          <option value="Inactive">Inactive</option>
+          <option value="Pending">Pending</option>
+        </select>
+
+        <label class="filter-label" for="authStatusFilter">Authority status (multi)</label>
+        <select id="authStatusFilter" multiple size="4" style="min-width:130px">
+          <option value="Active">Active</option>
+          <option value="Pending">Pending</option>
+          <option value="Inactive">Inactive</option>
+          <option value="Revoked">Revoked</option>
+          <option value="Suspended">Suspended</option>
+          <option value="Withdrawn">Withdrawn</option>
+          <option value="Discontinued">Discontinued</option>
+          <option value="Cancelled">Cancelled</option>
+        </select>
+
+        <label class="filter-label" for="statusChangedDays">Status changed in last N days</label>
+        <input id="statusChangedDays" type="number" min="0" max="3650" placeholder="off" style="width:80px" />
 
         <label class="filter-label" for="sourceFilter">Recency basis</label>
         <select id="sourceFilter">
@@ -521,6 +544,10 @@
           <div class="card-heading"><h3>Campaign analytics</h3></div>
           <div id="sesAnalytics" class="ana-wrap">Loading…</div>
         </div>
+        <div class="crm-card">
+          <div class="card-heading"><h3>Performance by authority status</h3></div>
+          <div id="statusAnalytics" class="ana-wrap">Loading…</div>
+        </div>
     </section>
 <section class="view-section hidden crm-panel" id="settingsView">
       <div class="section-header">
@@ -607,6 +634,20 @@
           <div class="form-grid" style="margin-top:12px">
             <div><label class="filter-label">Allowed portal users (comma-separated emails)</label><input id="setAllowedUsers" type="text" value="stan@truckprovider.com" /></div>
             <div><label class="filter-label">No "Re:" prefix states (comma-separated)</label><input id="setNoReStates" type="text" value="WA" /></div>
+          </div>
+          <div style="margin-top:12px">
+            <label class="filter-label">Auto-queue daily share per status (%)</label>
+            <div style="display:flex;flex-wrap:wrap;gap:12px;margin-top:6px">
+              <label>Active <input type="number" id="aqShareActive" min="0" max="100" value="70" style="width:64px" /></label>
+              <label>Pending <input type="number" id="aqSharePending" min="0" max="100" value="15" style="width:64px" /></label>
+              <label>Inactive <input type="number" id="aqShareInactive" min="0" max="100" value="10" style="width:64px" /></label>
+              <label>Other <input type="number" id="aqShareOther" min="0" max="100" value="5" style="width:64px" /></label>
+            </div>
+          </div>
+          <div style="margin-top:12px">
+            <label class="filter-label">Funnel per authority status (blank = default funnel)</label>
+            <div id="seqMapGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px;margin-top:6px"></div>
+            <label style="display:block;margin-top:8px"><input type="checkbox" id="switchFunnelOnChange" /> Switch funnel automatically when a lead's authority status changes</label>
           </div>
           <div style="margin-top:12px">
             <label class="filter-label">Send to carriers by authority status</label>

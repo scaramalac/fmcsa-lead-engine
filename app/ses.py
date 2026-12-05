@@ -77,6 +77,18 @@ SETTING_KEYS = {
     "send_status_revoked",
     "send_status_none",
     "send_status_other",
+    "aq_share_active",
+    "aq_share_pending",
+    "aq_share_inactive",
+    "aq_share_other",
+    "seq_for_status_active",
+    "seq_for_status_pending",
+    "seq_for_status_inactive",
+    "seq_for_status_revoked",
+    "seq_for_status_withdrawn",
+    "seq_for_status_none",
+    "seq_for_status_other",
+    "switch_funnel_on_status_change",
 }
 
 DEFAULT_SETTINGS = {
@@ -111,6 +123,18 @@ DEFAULT_SETTINGS = {
     "send_status_revoked": "1",
     "send_status_none": "1",
     "send_status_other": "1",
+    "aq_share_active": "70",
+    "aq_share_pending": "15",
+    "aq_share_inactive": "10",
+    "aq_share_other": "5",
+    "seq_for_status_active": "",
+    "seq_for_status_pending": "",
+    "seq_for_status_inactive": "",
+    "seq_for_status_revoked": "",
+    "seq_for_status_withdrawn": "",
+    "seq_for_status_none": "",
+    "seq_for_status_other": "",
+    "switch_funnel_on_status_change": "0",
     "shared_address_threshold": "3",
 }
 
@@ -2244,6 +2268,11 @@ def check_blacklists_endpoint():
 
 
 
+def _status_key(raw: str) -> str:
+    s = (raw or "").strip().lower()
+    return {"": "none", "active": "active", "pending": "pending", "withdrawn": "withdrawn", "inactive": "inactive", "revoked": "revoked", "suspended": "suspended"}.get(s, "other")
+
+
 def auto_queue_leads() -> int:
     conn = connect()
     added = 0
@@ -2260,54 +2289,96 @@ def auto_queue_leads() -> int:
         remaining = target - already
         if remaining <= 0:
             return 0
-        seq = conn.execute("SELECT id FROM sequences WHERE active=1 ORDER BY id LIMIT 1").fetchone()
-        if not seq:
+        default_seq = conn.execute("SELECT id FROM sequences WHERE active=1 ORDER BY id LIMIT 1").fetchone()
+        if not default_seq:
             return 0
         _ensure_schema(conn)
         if not _email_counts_ready(conn):
             rebuild_email_counts(conn)
-        seq_id = seq["id"]
-        cutoff = (date.today() - timedelta(days=270)).isoformat()
         shared_threshold = max(2, int(get_setting(conn, "shared_address_threshold") or 3))
-        leads = rows(
-            conn,
-            """
-            SELECT l.dot_number FROM fmcsa.leads l
-            WHERE l.has_email=1 AND l.power_units = 1
-              AND l.qualifying_date >= ?
-              AND l.fit_category IN ('high_confidence','qualified')
-              AND coalesce(l.authority_status,'') = 'Active'
-              AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
-              AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)
-              AND coalesce((SELECT carriers FROM email_carrier_counts ecc WHERE ecc.email=lower(trim(l.email_address))), 1) < ?
-            ORDER BY l.qualifying_date DESC LIMIT ?
-            """,
-            (cutoff, shared_threshold, remaining * 3),
-        )
+        # per-status share allocation of the daily target; newest-first within each status
+        share_keys = ["active", "pending", "inactive", "other"]
+        shares = {}
+        for k in share_keys:
+            try:
+                shares[k] = max(0, int(get_setting(conn, "aq_share_" + k) or 0))
+            except Exception:
+                shares[k] = 0
+        total_share = sum(shares.values()) or 1
+        seq_cache: dict[str, int] = {}
+
+        def seq_for(key: str) -> int:
+            if key not in seq_cache:
+                mapped = (get_setting(conn, "seq_for_status_" + key) or "").strip()
+                sid = 0
+                if mapped.isdigit():
+                    row = conn.execute("SELECT id FROM sequences WHERE id=? AND active=1", (int(mapped),)).fetchone()
+                    if row:
+                        sid = int(row["id"])
+                seq_cache[key] = sid or int(default_seq["id"])
+            return seq_cache[key]
+
+        def enabled(key: str) -> bool:
+            # shares collapse everything non-active/pending/inactive into 'other' for allocation,
+            # but the on/off switch uses the finer-grained status key
+            return get_setting(conn, "send_status_" + key, "1") in ("1", "true", "yes", "on")
+
         ts = now_iso()
-        for lead in leads:
+        consumed = {"active": 0, "pending": 0, "inactive": 0, "other": 0}
+        fine_keys = ["active", "pending", "inactive", "withdrawn", "revoked", "suspended", "none", "other"]
+        for fine in fine_keys:
             if added >= remaining:
                 break
-            dot = lead["dot_number"]
-            em = conn.execute("SELECT email_address FROM fmcsa.leads WHERE dot_number=?", (dot,)).fetchone()
-            if em and is_blocked(conn, em["email_address"] or ""):
+            if not enabled(fine):
                 continue
-            if em and (em["email_address"] or "").strip():
-                prior = conn.execute("SELECT id FROM sent_messages WHERE lower(recipient)=lower(?) AND status='sent' LIMIT 1", (em["email_address"].strip(),)).fetchone()
+            share_key = fine if fine in ("active", "pending", "inactive") else "other"
+            budget = round(remaining * shares.get(share_key, 0) / total_share) - consumed[share_key]
+            if budget <= 0:
+                continue
+            if fine in ("active", "pending", "inactive", "withdrawn", "revoked", "suspended"):
+                status_sql = f"lower(coalesce(l.authority_status,'')) = '{fine}'"
+            elif fine == "none":
+                status_sql = "coalesce(l.authority_status,'') = ''"
+            else:
+                status_sql = "lower(coalesce(l.authority_status,'')) NOT IN ('active','pending','inactive','withdrawn','revoked','suspended','')"
+            candidates = rows(
+                conn,
+                f"""
+                SELECT l.dot_number, l.email_address, l.authority_status FROM fmcsa.leads l
+                WHERE l.has_email=1 AND l.power_units = 1
+                  AND l.fit_category IN ('high_confidence','qualified')
+                  AND {status_sql}
+                  AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
+                  AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)
+                  AND coalesce((SELECT carriers FROM email_carrier_counts ecc WHERE ecc.email=lower(trim(l.email_address))), 1) < ?
+                ORDER BY l.qualifying_date DESC LIMIT ?
+                """,
+                (shared_threshold, budget * 3),
+            )
+            for lead in candidates:
+                if added >= remaining or consumed[share_key] >= round(remaining * shares.get(share_key, 0) / total_share):
+                    break
+                dot = lead["dot_number"]
+                em = (lead["email_address"] or "").strip()
+                if not em or is_blocked(conn, em):
+                    continue
+                prior = conn.execute("SELECT id FROM sent_messages WHERE lower(recipient)=lower(?) AND status='sent' LIMIT 1", (em,)).fetchone()
                 if prior:
                     continue
-            conn.execute(
-                "INSERT INTO outreach_leads(dot_number,status,assigned_campaign,sequence_id,current_step,notes,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
-                (dot, "queued", "auto", seq_id, 0, "auto-queued", ts, ts),
-            )
-            conn.execute(
-                "INSERT INTO outreach_events(dot_number,event_type,channel,sequence_id,notes,created_at) VALUES(?,?,?,?,?,?)",
-                (dot, "auto_queued", "email", seq_id, "auto-pipeline replenishment", ts),
-            )
-            added += 1
+                skey = _status_key(lead["authority_status"] if "authority_status" in lead.keys() else "")
+                conn.execute(
+                    "INSERT INTO outreach_leads(dot_number,status,assigned_campaign,sequence_id,current_step,notes,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                    (dot, "queued", "auto", seq_for(skey), 0, "auto-queued", ts, ts),
+                )
+                conn.execute(
+                    "INSERT INTO outreach_events(dot_number,event_type,channel,sequence_id,notes,created_at) VALUES(?,?,?,?,?,?)",
+                    (dot, "auto_queued", "email", seq_for(skey), f"auto-pipeline replenishment ({skey})", ts),
+                )
+                added += 1
+                consumed[share_key] += 1
         conn.commit()
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"AUTOQUEUE ERROR: {exc}", flush=True)
     finally:
         conn.close()
     return added
@@ -2860,6 +2931,10 @@ async def staggered_sender_loop() -> None:
             except Exception:
                 pass
             try:
+                await asyncio.to_thread(maybe_status_sweep)
+            except Exception:
+                pass
+            try:
                 def _stall():
                     c = connect()
                     try:
@@ -2883,6 +2958,75 @@ async def staggered_sender_loop() -> None:
             except Exception:
                 pass
         await asyncio.sleep(15)
+
+
+_last_status_sweep = 0.0
+
+
+def maybe_status_sweep() -> None:
+    global _last_status_sweep
+    if time.time() - _last_status_sweep < 3600:
+        return
+    _last_status_sweep = time.time()
+    status_change_funnel_sweep()
+
+
+def status_change_funnel_sweep() -> int:
+    """If switch_funnel_on_status_change is on, move enrolled leads whose authority status changed
+    into the funnel mapped for their new status (from step 1). Always records the change event."""
+    conn = connect()
+    moved = 0
+    try:
+        if not FMCSA_DB_PATH.exists():
+            return 0
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        tbl = conn.execute("SELECT name FROM fmcsa.sqlite_master WHERE type='table' AND name='status_history'").fetchone()
+        if not tbl:
+            return 0
+        switch_on = get_setting(conn, "switch_funnel_on_status_change", "0") in ("1", "true", "yes", "on")
+        rows_out = conn.execute(
+            """SELECT sh.dot_number, sh.new_value, sh.changed_at, ol.sequence_id FROM fmcsa.status_history sh
+               JOIN outreach_leads ol ON ol.dot_number = sh.dot_number
+               WHERE sh.field='authority_status' AND sh.changed_at >= datetime('now','-2 days')
+                 AND ol.status NOT IN ('signed','active','not_interested','do_not_contact','closed')
+               ORDER BY sh.changed_at DESC LIMIT 500"""
+        ).fetchall()
+        ts = now_iso()
+        seen = set()
+        for r in rows_out:
+            dot = r["dot_number"]
+            if dot in seen:
+                continue
+            seen.add(dot)
+            new_key = _status_key(r["new_value"])
+            conn.execute(
+                "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
+                (dot, "authority_status_changed", "email", f"authority status -> {r['new_value'] or '(blank)'}", ts),
+            )
+            if not switch_on:
+                continue
+            mapped = (get_setting(conn, "seq_for_status_" + new_key) or "").strip()
+            if not mapped.isdigit():
+                continue
+            sid = int(mapped)
+            if int(r["sequence_id"] or 0) == sid:
+                continue
+            seq = conn.execute("SELECT id FROM sequences WHERE id=? AND active=1", (sid,)).fetchone()
+            if not seq:
+                continue
+            conn.execute("UPDATE outreach_leads SET sequence_id=?, current_step=0, updated_at=? WHERE dot_number=?", (sid, ts, dot))
+            conn.execute("UPDATE send_queue SET status='cancelled',error='funnel switch on status change',updated_at=? WHERE dot_number=? AND status='pending'", (ts, dot))
+            conn.execute(
+                "INSERT INTO outreach_events(dot_number,event_type,channel,sequence_id,notes,created_at) VALUES(?,?,?,?,?,?)",
+                (dot, "funnel_switched", "email", sid, f"moved to funnel {sid} after status -> {new_key}", ts),
+            )
+            moved += 1
+        conn.commit()
+    except Exception as exc:
+        print(f"STATUS CHANGE SWEEP ERROR: {exc}", flush=True)
+    finally:
+        conn.close()
+    return moved
 
 
 def start_staggered_sender(app) -> None:
@@ -3055,6 +3199,47 @@ def enforce_domain_health(conn: sqlite3.Connection) -> list[str]:
     return paused
 
 
+def enforce_status_health(conn: sqlite3.Connection) -> list[str]:
+    """Per-authority-status bounce auto-pause: flips send_status_<key> off when that status's
+    3-day bounce rate exceeds the same 3% threshold used for domains. Alerts via ses_events."""
+    paused: list[str] = []
+    try:
+        if not FMCSA_DB_PATH.exists():
+            return paused
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        stats = conn.execute(
+            """SELECT lower(coalesce(l.authority_status,'')) st, count(*) total,
+                      sum(case when sm.bounced_at is not null then 1 else 0 end) bnc,
+                      sum(case when sm.complained_at is not null then 1 else 0 end) cmp
+               FROM sent_messages sm JOIN fmcsa.leads l ON l.dot_number = sm.dot_number
+               WHERE sm.status='sent' AND sm.created_at >= datetime('now','-3 days')
+               GROUP BY lower(coalesce(l.authority_status,''))"""
+        ).fetchall()
+        for row in stats:
+            total = int(row["total"] or 0)
+            if total < 20:
+                continue
+            bnc = int(row["bnc"] or 0)
+            cmp_ = int(row["cmp"] or 0)
+            key = _status_key(row["st"])
+            brate = bnc / total
+            crate = cmp_ / total
+            if brate > 0.03 or crate > 0.001:
+                cur = conn.execute(
+                    "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value='0',updated_at=excluded.updated_at",
+                    ("send_status_" + key, "0", now_iso()),
+                )
+                conn.execute(
+                    "INSERT INTO ses_events(event_type,payload,created_at) VALUES(?,?,?)",
+                    ("status_auto_pause", json.dumps({"status": key, "sends": total, "bounces": bnc, "complaints": cmp_, "bounce_rate": round(brate, 4), "complaint_rate": round(crate, 5)}), now_iso()),
+                )
+                conn.commit()
+                paused.append(key)
+    except Exception as exc:
+        print(f"STATUS HEALTH ERROR: {exc}", flush=True)
+    return paused
+
+
 def process_ses_payload(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, Any]:
     event_type = payload.get("Type") or payload.get("notificationType") or payload.get("eventType") or "unknown"
     conn.execute("INSERT INTO ses_events(event_type,payload,created_at) VALUES(?,?,?)", (event_type, json.dumps(payload)[:20000], now_iso()))
@@ -3084,7 +3269,8 @@ def process_ses_payload(conn: sqlite3.Connection, payload: dict[str, Any]) -> di
                 ts_evt = now_iso()
                 conn.execute("UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE lower(recipient)=lower(?) AND status='pending'", (f"SES {notification_type}", ts_evt, email))
                 conn.execute("UPDATE sent_messages SET bounced_at=? WHERE lower(recipient)=lower(?) AND status='sent' AND bounced_at IS NULL", (ts_evt, email))
-    paused_domains = enforce_domain_health(conn) if permanent else []
+    paused_domains = enforce_domain_health(conn)
+    paused_statuses = enforce_status_health(conn) if permanent else []
     return {
         "event_type": event_type,
         "notification_type": notification_type,
@@ -4230,5 +4416,74 @@ def warm_leads(limit: int = 100):
             (min(limit, 300),),
         )
         return {"rows": data, "total": len(data)}
+    finally:
+        conn.close()
+
+
+@router.get("/api/ses/analytics-by-status")
+def analytics_by_status(days: int = 30):
+    conn = connect()
+    try:
+        if not FMCSA_DB_PATH.exists():
+            return {"rows": []}
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        cutoff = f"-{max(1, min(int(days), 365))} days"
+        rows_out = []
+        pos_by_status: dict[str, int] = {}
+        try:
+            for pr in conn.execute(
+                """SELECT lower(coalesce(l.authority_status,'')) st, count(*) c
+                   FROM replies rp JOIN fmcsa.leads l ON l.dot_number = rp.dot_number
+                   WHERE rp.classification IN ('positive','positive-auto') AND rp.created_at >= datetime('now', ?)
+                   GROUP BY lower(coalesce(l.authority_status,''))""",
+                (cutoff,),
+            ).fetchall():
+                pos_by_status[_status_key(pr["st"])] = int(pr["c"] or 0)
+        except Exception:
+            pass
+        for r in conn.execute(
+            """SELECT lower(coalesce(l.authority_status,'')) st,
+                      count(*) sends,
+                      sum(case when sm.bounced_at is not null then 1 else 0 end) bounces,
+                      sum(case when sm.complained_at is not null then 1 else 0 end) complaints,
+                      sum(case when sm.replied_at is not null then 1 else 0 end) replies
+               FROM sent_messages sm JOIN fmcsa.leads l ON l.dot_number = sm.dot_number
+               WHERE sm.status='sent' AND sm.created_at >= datetime('now', ?)
+               GROUP BY lower(coalesce(l.authority_status,''))""",
+            (cutoff,),
+        ).fetchall():
+            sends = int(r["sends"] or 0)
+            sk = _status_key(r["st"])
+            rows_out.append({
+                "status": sk,
+                "sends": sends,
+                "bounces": int(r["bounces"] or 0),
+                "complaints": int(r["complaints"] or 0),
+                "replies": int(r["replies"] or 0),
+                "positive": pos_by_status.get(sk, 0),
+                "bounce_rate": round(100.0 * int(r["bounces"] or 0) / sends, 2) if sends else 0.0,
+                "reply_rate": round(100.0 * int(r["replies"] or 0) / sends, 2) if sends else 0.0,
+            })
+        rows_out.sort(key=lambda x: -x["sends"])
+        return {"rows": rows_out, "days": int(days)}
+    finally:
+        conn.close()
+
+
+@router.get("/api/ses/status-counts")
+def status_counts():
+    """Registry counts per status for the lead-search registry cards."""
+    conn = connect()
+    try:
+        if not FMCSA_DB_PATH.exists():
+            return {"authority": [], "usdot": []}
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        auth = [{"status": r[0] or "(blank)", "count": r[1], "with_email": r[2]} for r in conn.execute(
+            "SELECT coalesce(authority_status,''), count(*), sum(case when has_email=1 then 1 else 0 end) FROM fmcsa.leads GROUP BY coalesce(authority_status,'') ORDER BY 2 DESC"
+        ).fetchall()]
+        usdot = [{"status": r[0] or "(blank)", "count": r[1], "with_email": r[2]} for r in conn.execute(
+            "SELECT coalesce(usdot_status,''), count(*), sum(case when has_email=1 then 1 else 0 end) FROM fmcsa.leads GROUP BY coalesce(usdot_status,'') ORDER BY 2 DESC"
+        ).fetchall()] if "usdot_status" in [c[1] for c in conn.execute("PRAGMA fmcsa.table_info(leads)").fetchall()] else []
+        return {"authority": auth, "usdot": usdot}
     finally:
         conn.close()

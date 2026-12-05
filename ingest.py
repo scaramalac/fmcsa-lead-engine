@@ -180,7 +180,7 @@ def ensure_downloads(refresh: bool = False) -> None:
     legacy = DATA / "legacy_authhist_2026.csv"
     if refresh or not motus.exists():
         log("Downloading MOTUS authority history")
-        url = resource_url(MOTUS_AUTHHIST_ID, "csv", {"$limit": "500000"})
+        url = resource_url(MOTUS_AUTHHIST_ID, "csv", {"$limit": "2000000"})
         motus.write_bytes(fetch_bytes(url, 240))
     legacy_grants = DATA / "legacy_authhist_grants_all.csv"
     if not legacy_grants.exists():
@@ -276,7 +276,16 @@ def build_authority_index(wanted_dots: set[str] | None = None) -> dict[str, dict
                 final_action = (latest_legacy.get("disp_action_desc") or "").upper()
                 original_action = (latest_legacy.get("original_action_desc") or "").upper()
                 if final_action:
-                    status = "Inactive" if any(x in final_action for x in ("REVOKE", "DISCONTINUED", "CANCEL", "SUSPEND")) else "Active"
+                    if "REVOKE" in final_action:
+                        status = "Revoked"
+                    elif "SUSPEND" in final_action:
+                        status = "Suspended"
+                    elif "DISCONTINUED" in final_action:
+                        status = "Discontinued"
+                    elif "CANCEL" in final_action:
+                        status = "Cancelled"
+                    else:
+                        status = "Active"
                     reason = final_action.title()
                     last_event = parse_yyyymmdd(latest_legacy.get("disp_served_date") or latest_legacy.get("disp_decided_date"))
                 elif original_action == "GRANTED":
@@ -381,6 +390,7 @@ def create_schema(conn: sqlite3.Connection, reset: bool = False) -> None:
       mcs150_date TEXT,
       authority_grant_date TEXT,
       authority_status TEXT,
+      usdot_status TEXT,
       authority_type TEXT,
       authority_reason TEXT,
       authority_last_event_date TEXT,
@@ -408,6 +418,18 @@ def create_schema(conn: sqlite3.Connection, reset: bool = False) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_leads_contact ON leads(has_email, has_phone, has_cell)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_leads_core ON leads(power_units, qualifying_date)")
     conn.execute("""
+    CREATE TABLE IF NOT EXISTS status_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      dot_number TEXT NOT NULL,
+      field TEXT NOT NULL,
+      old_value TEXT,
+      new_value TEXT,
+      changed_at TEXT NOT NULL
+    )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_status_history_dot ON status_history(dot_number)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_status_history_date ON status_history(changed_at)")
+    conn.execute("""
     CREATE TABLE IF NOT EXISTS ingestion_runs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       started_at TEXT,
@@ -424,7 +446,7 @@ def create_schema(conn: sqlite3.Connection, reset: bool = False) -> None:
 def census_where_for_recent(cutoff: date) -> str:
     cutoff_s = cutoff.strftime("%Y%m%d")
     return (
-        'status_code="A" AND power_units in("1","2","3","4","5") '
+        'power_units in("1","2","3","4","5") '
         'AND classdef like "%AUTHORIZED FOR HIRE%" '
         f'AND add_date >= "{cutoff_s}"'
     )
@@ -452,7 +474,7 @@ def download_recent_census(cutoff: date, refresh: bool) -> list[dict[str, str]]:
 
 def census_where_full() -> str:
     return (
-        'status_code="A" AND power_units in("1","2","3","4","5","6","7","8","9","10") '
+        'power_units in("1","2","3","4","5","6","7","8","9","10") '
         'AND classdef like "%AUTHORIZED FOR HIRE%"'
     )
 
@@ -464,7 +486,7 @@ def download_full_census(refresh: bool) -> Path:
         url = resource_url(CENSUS_ID, "csv", {
             "$select": CENSUS_SELECT,
             "$where": census_where_full(),
-            "$limit": "1500000",
+            "$limit": "3000000",
         })
         path.write_bytes(fetch_bytes(url, 1200))
     return path
@@ -578,6 +600,7 @@ def prepare_lead(row: dict, auth: dict | None, today: date) -> dict:
         "mcs150_date": iso(mcs_d),
         "authority_grant_date": iso(grant_d),
         "authority_status": normalize_authority_status(row.get("docket1_status_code") or (auth or {}).get("latest_status") or ""),
+        "usdot_status": normalize_authority_status(row.get("status_code") or ""),
         "authority_type": (auth or {}).get("op_auth_type") or "",
         "authority_reason": (auth or {}).get("latest_reason") or "",
         "authority_last_event_date": iso((auth or {}).get("last_event_date")),
@@ -697,6 +720,29 @@ def run_ingest(months: int = 9, refresh: bool = False, include_authority_only: b
     )
     conn.commit()
     counts = conn.execute("SELECT fit_category,count(*) FROM leads GROUP BY fit_category").fetchall()
+    # status history: diff old database against the new build before swapping
+    try:
+        if DB_PATH.exists():
+            conn.execute("ATTACH DATABASE ? AS olddb", (str(DB_PATH),))
+            old_cols = [r[1] for r in conn.execute("PRAGMA olddb.table_info(leads)").fetchall()]
+            ts_now = datetime.utcnow().isoformat(timespec="seconds") + "Z"
+            if "usdot_status" in old_cols:
+                conn.execute(
+                    "INSERT INTO status_history(dot_number,field,old_value,new_value,changed_at) "
+                    "SELECT n.dot_number,'usdot_status',o.usdot_status,n.usdot_status,? "
+                    "FROM leads n JOIN olddb.leads o ON o.dot_number=n.dot_number "
+                    "WHERE coalesce(n.usdot_status,'') != coalesce(o.usdot_status,'')", (ts_now,))
+            if "authority_status" in old_cols:
+                conn.execute(
+                    "INSERT INTO status_history(dot_number,field,old_value,new_value,changed_at) "
+                    "SELECT n.dot_number,'authority_status',o.authority_status,n.authority_status,? "
+                    "FROM leads n JOIN olddb.leads o ON o.dot_number=n.dot_number "
+                    "WHERE coalesce(n.authority_status,'') != coalesce(o.authority_status,'')", (ts_now,))
+            n_hist = conn.execute("SELECT count(*) FROM status_history").fetchone()[0]
+            conn.commit()
+            log(f"Status history: {n_hist:,} recorded changes")
+    except Exception as exc:
+        log(f"WARNING: status history diff failed: {exc}")
     conn.close()
     os.replace(BUILD_DB_PATH, DB_PATH)
     log(f"Wrote {written:,} leads to {DB_PATH}")

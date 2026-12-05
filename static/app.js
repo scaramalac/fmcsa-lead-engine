@@ -85,8 +85,20 @@ function fitBadge(fit) {
 }
 function authorityBadge(status) {
   const s = String(status || 'missing');
-  const cls = !status ? 'dark' : s.toLowerCase() === 'active' ? 'green' : s.toLowerCase() === 'pending' ? 'amber' : 'red';
+  const sl = s.toLowerCase();
+  const cls = !status ? 'dark'
+    : sl === 'active' ? 'green'
+    : sl === 'pending' ? 'amber'
+    : sl === 'revoked' || sl === 'suspended' ? 'red'
+    : sl === 'inactive' || sl === 'withdrawn' || sl === 'discontinued' || sl === 'cancelled' ? 'dark'
+    : 'blue';
   return badge(s, cls);
+}
+function usdotBadge(status) {
+  if (!status) return '';
+  const sl = String(status).toLowerCase();
+  const cls = sl === 'active' ? 'green' : sl === 'pending' ? 'amber' : 'dark';
+  return badge('USDOT ' + status, cls);
 }
 function outreachBadge(status) {
   if (!status) return '<span class="muted" style="font-size:11px">not in outreach</span>';
@@ -106,6 +118,12 @@ function params() {
   p.set('fit', els.fitFilter.value || 'all');
   p.set('contact', els.contactFilter.value || 'all');
   p.set('authority', els.authorityFilter.value || 'all');
+  const usdotSel = $('usdotStatusFilter');
+  if (usdotSel) { const v = Array.from(usdotSel.selectedOptions).map(o => o.value).join(','); if (v) p.set('usdot_status', v); }
+  const authSel = $('authStatusFilter');
+  if (authSel) { const v = Array.from(authSel.selectedOptions).map(o => o.value).join(','); if (v) p.set('auth_status', v); }
+  const scd = $('statusChangedDays');
+  if (scd && scd.value && parseInt(scd.value) > 0) p.set('status_changed_days', scd.value);
   p.set('source', els.sourceFilter.value || 'all');
   p.set('pipeline', els.pipelineFilter.value || 'all');
   p.set('freight', els.freightFilter.value || 'all');
@@ -186,7 +204,7 @@ function rowHtml(lead) {
     <td>${contactHtml(lead)}</td>
     <td class="nowrap"><strong>${esc(lead.phy_state || '—')}</strong><br><span class="muted">${esc(lead.phy_city || '')}${lead.phy_country && lead.phy_country !== 'US' ? ' · ' + esc(lead.phy_country) : ''}</span></td>
     <td>${freightHtml(lead)}</td>
-    <td>${authorityBadge(lead.authority_status)}<div class="muted" style="margin:5px 0;font-size:11px">${esc(lead.authority_grant_date || '')}</div>${outreachBadge(lead.outreach_status)}</td>
+    <td>${authorityBadge(lead.authority_status)}${usdotBadge(lead.usdot_status)}<div class="muted" style="margin:5px 0;font-size:11px">${esc(lead.authority_grant_date || '')}</div>${outreachBadge(lead.outreach_status)}</td>
   </tr>`;
 }
 
@@ -246,7 +264,7 @@ async function openDetail(dot) {
     els.detailContent.innerHTML = `
       <h2 class="detail-title">${esc(title)}</h2>
       <div class="detail-sub">${esc(lead.dba_name && lead.dba_name !== title ? lead.dba_name : '')}</div>
-      <div class="badge-row">${fitBadge(lead.fit_category)}${authorityBadge(lead.authority_status)}</div>
+      <div class="badge-row">${fitBadge(lead.fit_category)}${authorityBadge(lead.authority_status)}${usdotBadge(lead.usdot_status)}</div>
 
       <div class="detail-section"><h3>Contact</h3>
         ${kv('Email', lead.email_address, true)}
@@ -259,6 +277,7 @@ async function openDetail(dot) {
         ${kv('USDOT', lead.dot_number, true)}
         ${kv('Docket / MC', lead.docket_number, true)}
         ${kv('Authority status', lead.authority_status)}
+        ${kv('USDOT status', lead.usdot_status || '—')}
         ${kv('Authority type', lead.authority_type)}
         ${kv('First grant date', lead.authority_grant_date)}
         ${kv('Latest event', `${lead.authority_last_event_date || '—'} ${lead.authority_reason ? '· ' + lead.authority_reason : ''}`)}
@@ -279,6 +298,10 @@ async function openDetail(dot) {
         <div style="margin-bottom:10px"><strong>Exclusions</strong><br>${listBadges(lead.exclusion_tags, 'red')}</div>
         <div><strong>Cargo</strong><br>${listBadges(lead.cargo_types, 'dark')}</div>
       </div>
+
+      ${(lead.status_history && lead.status_history.length) ? `<div class="detail-section"><h3>Status history</h3>
+        ${lead.status_history.map(h => `<div class="activity-row"><span class="activity-time">${esc((h.changed_at || '').slice(0,10))}</span><span class="activity-notes">${esc(h.field === 'usdot_status' ? 'USDOT' : 'Authority')}: ${esc(h.old_value || '(blank)')} → <strong>${esc(h.new_value || '(blank)')}</strong></span></div>`).join('')}
+      </div>` : ''}
 
       <div class="detail-section"><h3>Outreach</h3>
         <div class="outreach-form">
@@ -347,7 +370,7 @@ function wireEvents() {
       resetPageAndLoad();
     });
   });
-  [els.stateFilter, els.countryFilter, els.fitFilter, els.contactFilter, els.authorityFilter, els.sourceFilter, els.pipelineFilter, els.freightFilter, els.sortFilter, els.fleetMin, els.fleetMax, els.dateFrom, els.dateTo].forEach(el => {
+  [els.stateFilter, els.countryFilter, els.fitFilter, els.contactFilter, els.authorityFilter, els.sourceFilter, els.pipelineFilter, els.freightFilter, els.sortFilter, els.fleetMin, els.fleetMax, els.dateFrom, els.dateTo, $('usdotStatusFilter'), $('authStatusFilter'), $('statusChangedDays')].filter(Boolean).forEach(el => {
     el.addEventListener('change', resetPageAndLoad);
   });
   els.searchInput.addEventListener('input', debounce(resetPageAndLoad, 400));
@@ -2716,6 +2739,28 @@ async function loadAutomationSettings() {
     if ($('setNoReStates')) $('setNoReStates').value = m.no_re_prefix_states || 'WA';
     const ssm = {ssActive:'send_status_active', ssPending:'send_status_pending', ssWithdrawn:'send_status_withdrawn', ssInactive:'send_status_inactive', ssRevoked:'send_status_revoked', ssNone:'send_status_none', ssOther:'send_status_other'};
     Object.entries(ssm).forEach(([id, key]) => { const el = $(id); if (el) el.checked = (m[key] || '1') === '1'; });
+    if ($('aqShareActive')) $('aqShareActive').value = m.aq_share_active || 70;
+    if ($('aqSharePending')) $('aqSharePending').value = m.aq_share_pending || 15;
+    if ($('aqShareInactive')) $('aqShareInactive').value = m.aq_share_inactive || 10;
+    if ($('aqShareOther')) $('aqShareOther').value = m.aq_share_other || 5;
+    if ($('switchFunnelOnChange')) $('switchFunnelOnChange').checked = (m.switch_funnel_on_status_change || '0') === '1';
+    const grid = $('seqMapGrid');
+    if (grid && !grid.dataset.built) {
+      grid.dataset.built = '1';
+      const seqs = (crmMeta.sequences || []);
+      ['active','pending','inactive','revoked','withdrawn','none','other'].forEach(st => {
+        const wrap = document.createElement('div');
+        wrap.innerHTML = `<label class="filter-label" style="text-transform:capitalize">${st}</label><select id="seqMap_${st}" class="input"><option value="">(default funnel)</option>${seqs.map(s => `<option value="${s.id}">${esc(s.name || ('Funnel ' + s.id))}</option>`).join('')}</select>`;
+        grid.appendChild(wrap);
+        const sel = wrap.querySelector('select');
+        sel.value = m['seq_for_status_' + st] || '';
+      });
+    } else if (grid) {
+      ['active','pending','inactive','revoked','withdrawn','none','other'].forEach(st => {
+        const sel = $('seqMap_' + st);
+        if (sel) sel.value = m['seq_for_status_' + st] || '';
+      });
+    }
   } catch (e) {}  try {
     const ec = await fetchJson('/api/ses/email-counts-status');
     const el2 = $('emailCountsRebuilt');
@@ -2854,12 +2899,25 @@ function wireAutomation() {
         send_status_revoked: $('ssRevoked').checked ? '1' : '0',
         send_status_none: $('ssNone').checked ? '1' : '0',
         send_status_other: $('ssOther').checked ? '1' : '0',
+        aq_share_active: $('aqShareActive').value,
+        aq_share_pending: $('aqSharePending').value,
+        aq_share_inactive: $('aqShareInactive').value,
+        aq_share_other: $('aqShareOther').value,
+        switch_funnel_on_status_change: $('switchFunnelOnChange').checked ? '1' : '0',
+        seq_for_status_active: $('seqMap_active')?.value || '',
+        seq_for_status_pending: $('seqMap_pending')?.value || '',
+        seq_for_status_inactive: $('seqMap_inactive')?.value || '',
+        seq_for_status_revoked: $('seqMap_revoked')?.value || '',
+        seq_for_status_withdrawn: $('seqMap_withdrawn')?.value || '',
+        seq_for_status_none: $('seqMap_none')?.value || '',
+        seq_for_status_other: $('seqMap_other')?.value || '',
       });
       $('automationSaved').textContent = 'Saved ✓';
       setTimeout(() => { if ($('automationSaved')) $('automationSaved').textContent = ''; }, 3000);
     } catch (e) { showError(e.message); if ($('automationSaved')) $('automationSaved').textContent = 'Save failed'; }
   });
-  $('anaPeriod')?.addEventListener('change', () => loadSesAnalytics());
+  $('anaPeriod')?.addEventListener('change', () => { loadSesAnalytics(); loadStatusAnalytics(); });
+  loadStatusAnalytics();
 }
 
 wireGlobalSearch();
@@ -2894,3 +2952,30 @@ loadLeads();
   });
   sync();
 })();
+
+// ── Per-status analytics ──
+async function loadStatusAnalytics() {
+  const host = $('statusAnalytics');
+  if (!host) return;
+  try {
+    const d = await fetchJson('/api/ses/analytics-by-status?days=30');
+    if (!d.rows || !d.rows.length) { host.innerHTML = '<div class="empty">No sends in the last 30 days yet.</div>'; return; }
+    host.innerHTML = '<table class="data-table"><thead><tr><th>Status</th><th>Sends</th><th>Bounces</th><th>Complaints</th><th>Replies</th><th>Positive</th><th>Bounce %</th><th>Reply %</th></tr></thead><tbody>' +
+      d.rows.map(r => `<tr><td>${esc(r.status)}</td><td>${r.sends}</td><td>${r.bounces}</td><td>${r.complaints}</td><td>${r.replies}</td><td>${r.positive}</td><td style="color:${r.bounce_rate > 3 ? 'var(--red,#c00)' : 'inherit'}">${r.bounce_rate}%</td><td>${r.reply_rate}%</td></tr>`).join('') +
+      '</tbody></table>';
+  } catch (e) { host.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+async function loadStatusCounts() {
+  const el = $('statusCountsStrip');
+  if (!el) return;
+  try {
+    const d = await fetchJson('/api/ses/status-counts');
+    const fmt = rows => rows.map(r => `${esc(r.status)}: ${Number(r.count).toLocaleString()} (${Number(r.with_email).toLocaleString()} w/ email)`).join(' · ');
+    const parts = [];
+    if (d.authority && d.authority.length) parts.push('<strong>Authority</strong> — ' + fmt(d.authority));
+    if (d.usdot && d.usdot.length) parts.push('<strong>USDOT</strong> — ' + fmt(d.usdot));
+    el.innerHTML = parts.join('<br>');
+  } catch (e) {}
+}
+loadStatusCounts();
