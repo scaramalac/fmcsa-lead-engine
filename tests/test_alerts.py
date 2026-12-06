@@ -46,7 +46,7 @@ def test_disk_condition_evaluates(conn):
 
 def test_bounce_rate_alert(conn):
     for i in range(60):
-        conn.execute("INSERT INTO sent_messages(status,created_at,bounced_at) VALUES('sent', datetime('now'), ?)", (("2026-12-01" if i < 3 else None),))
+        conn.execute("INSERT INTO sent_messages(status,created_at,bounced_at) VALUES('sent', strftime('%Y-%m-%dT%H:%M:%SZ','now'), ?)", (("2026-12-01" if i < 3 else None),))
     conn.commit()
     out = alerts.evaluate(conn, {}, "/nonexistent")
     # 3/60 = 5% > 2% with 60 >= 50 sends

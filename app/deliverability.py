@@ -2,8 +2,9 @@
 import json, sqlite3, struct, socket
 from datetime import datetime, timezone
 
-def now_iso():
-    return datetime.now(timezone.utc).isoformat()
+def now_iso() -> str:
+    from app.clock import now_iso as _clock_now_iso
+    return _clock_now_iso()
 
 def dns_txt(name: str) -> list[str]:
     """Minimal DNS TXT query, no dependencies."""

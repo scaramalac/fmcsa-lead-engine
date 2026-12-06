@@ -8,8 +8,9 @@ router = APIRouter()
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
 DOCS_DIR = os.path.join(DATA_DIR, "lead_documents")
 
-def now_iso():
-    return datetime.now(timezone.utc).isoformat()
+def now_iso() -> str:
+    from app.clock import now_iso as _clock_now_iso
+    return _clock_now_iso()
 
 def _conn():
     from app.outreach import connect

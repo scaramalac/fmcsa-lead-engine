@@ -41,7 +41,8 @@ router = APIRouter()
 
 
 def now_iso() -> str:
-    return datetime.utcnow().isoformat(timespec="seconds") + "Z"
+    from app.clock import now_iso as _clock_now_iso
+    return _clock_now_iso()
 
 
 def connect() -> sqlite3.Connection:
@@ -49,6 +50,11 @@ def connect() -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=15000")
+    try:
+        from app.clock import register_clock
+        register_clock(conn)
+    except Exception:
+        pass
     return conn
 
 
@@ -499,7 +505,7 @@ def notifications(hours: int = 72):
         items = []
         try:
             for r in conn.execute(
-                "SELECT id, dot_number, sender, coalesce(subject,'') subject, coalesce(classification,'') cls, created_at FROM replies WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now', ?) ORDER BY created_at DESC LIMIT 30",
+                "SELECT id, dot_number, sender, coalesce(subject,'') subject, coalesce(classification,'') cls, created_at FROM replies WHERE created_at >= clockts(?) ORDER BY created_at DESC LIMIT 30",
                 (cutoff,),
             ):
                 items.append({
@@ -511,7 +517,7 @@ def notifications(hours: int = 72):
             pass
         try:
             for r in conn.execute(
-                "SELECT id, coalesce(name,''), coalesce(email,''), created_at FROM inbound_leads WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now', ?) ORDER BY created_at DESC LIMIT 20",
+                "SELECT id, coalesce(name,''), coalesce(email,''), created_at FROM inbound_leads WHERE created_at >= clockts(?) ORDER BY created_at DESC LIMIT 20",
                 (cutoff,),
             ):
                 items.append({"type": "inbound", "text": f"New application: {r[1] or r[2]}", "dot": None, "ts": r[3], "view": "inboundView"})
@@ -532,7 +538,7 @@ def notifications(hours: int = 72):
                                LEFT JOIN fmcsa.leads l ON l.dot_number = sh.dot_number
                                WHERE sh.field='authority_status' AND lower(coalesce(sh.new_value,''))='active'
                                  AND lower(coalesce(sh.old_value,'')) IN ('pending','')
-                                 AND sh.changed_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now', ?)
+                                 AND sh.changed_at >= clockts(?)
                                ORDER BY sh.changed_at DESC LIMIT 20""",
                             (cutoff,),
                         ):
@@ -541,7 +547,7 @@ def notifications(hours: int = 72):
             pass
         try:
             for r in conn.execute(
-                "SELECT dot_number, count(*) c, max(opened_at) lasto FROM sent_messages WHERE opened_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now', ?) AND coalesce(bot_open,0)=0 GROUP BY dot_number HAVING c >= 2 ORDER BY lasto DESC LIMIT 15",
+                "SELECT dot_number, count(*) c, max(opened_at) lasto FROM sent_messages WHERE opened_at >= clockts(?) AND coalesce(bot_open,0)=0 GROUP BY dot_number HAVING c >= 2 ORDER BY lasto DESC LIMIT 15",
                 (cutoff,),
             ):
                 items.append({"type": "hot", "text": f"Hot lead: DOT {r[0]} opened {r[1]}× — call them", "dot": r[0], "ts": r[2], "view": "calllistView"})
@@ -800,10 +806,10 @@ def upsert_signed_carrier(payload: dict[str, Any] = Body(...)):
                  payload.get("start_date") or "", float(payload.get("weekly_gross") or 0), payload.get("notes") or "", ts, ts),
             )
         conn.execute(
-            "INSERT INTO outreach_events(dot_number,event_type,notes,created_at) VALUES(?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'))",
+            "INSERT INTO outreach_events(dot_number,event_type,notes,created_at) VALUES(?,?,?,clockts())",
             (dot, "carrier_signed", f"signed — {payload.get('trucks') or 1} truck(s), weekly gross {payload.get('weekly_gross') or 0}"),
         )
-        conn.execute("UPDATE outreach_leads SET status='signed', updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE dot_number=?", (dot,))
+        conn.execute("UPDATE outreach_leads SET status='signed', updated_at=clockts() WHERE dot_number=?", (dot,))
         conn.commit()
         return {"ok": True}
     finally:
@@ -1124,7 +1130,7 @@ async def create_inbound_lead(request: Request):
     try:
         conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute(
-            "SELECT id FROM inbound_leads WHERE ((lower(email)=lower(?) AND email != '') OR (phone=? AND phone != '')) AND created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now','-30 days') LIMIT 1",
+            "SELECT id FROM inbound_leads WHERE ((lower(email)=lower(?) AND email != '') OR (phone=? AND phone != '')) AND created_at >= clockts('-30 days') LIMIT 1",
             (email, phone),
         ).fetchone()
         if existing:
@@ -1258,7 +1264,7 @@ def set_lead_tags(dot_number: str, payload: dict[str, Any] = Body(...)):
     clean = sorted({str(t).strip().lower() for t in tags if str(t).strip()})[:20]
     conn = connect()
     try:
-        conn.execute("UPDATE outreach_leads SET tags=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE dot_number=?", (",".join(clean), dot_number))
+        conn.execute("UPDATE outreach_leads SET tags=?, updated_at=clockts() WHERE dot_number=?", (",".join(clean), dot_number))
         conn.commit()
         return {"ok": True, "tags": clean}
     finally:
@@ -1300,6 +1306,33 @@ def list_tasks(dot_number: str | None = None, open_only: bool = True):
         conn.close()
 
 
+
+
+def ensure_idempotency(conn) -> None:
+    conn.execute("CREATE TABLE IF NOT EXISTS idempotency_keys (request_id TEXT PRIMARY KEY, endpoint TEXT NOT NULL, response TEXT, created_at TEXT)")
+
+
+def idempotent_create(conn, endpoint: str, request_id: str, insert_fn):
+    """If request_id was already processed for this endpoint, replay the stored response instead of inserting."""
+    import json as _json
+    ensure_idempotency(conn)
+    if request_id:
+        row = conn.execute("SELECT response FROM idempotency_keys WHERE request_id=? AND endpoint=?", (request_id, endpoint)).fetchone()
+        if row:
+            out = dict(_json.loads(row["response"] or "{}"))
+            out["deduplicated"] = True
+            return out
+    result = insert_fn()
+    if request_id:
+        try:
+            conn.execute("INSERT OR IGNORE INTO idempotency_keys(request_id,endpoint,response,created_at) VALUES(?,?,?,?)",
+                         (request_id, endpoint, _json.dumps(result), now_iso()))
+            conn.execute("DELETE FROM idempotency_keys WHERE created_at < clockts('-7 days')")
+        except Exception:
+            pass
+    return result
+
+
 @router.post("/api/outreach/tasks")
 def create_task(payload: dict[str, Any]):
     dot = str(payload.get("dot_number") or "").strip()
@@ -1307,11 +1340,15 @@ def create_task(payload: dict[str, Any]):
     note = str(payload.get("note") or "").strip()[:500]
     if not note:
         raise HTTPException(status_code=422, detail="note required")
+    request_id = str(payload.get("request_id") or "").strip()[:80]
     conn = connect()
     try:
-        cur = conn.execute("INSERT INTO tasks(dot_number,due_date,note,created_at) VALUES(?,?,?,?)", (dot, due, note, now_iso()))
+        def _insert():
+            cur = conn.execute("INSERT INTO tasks(dot_number,due_date,note,created_at) VALUES(?,?,?,?)", (dot, due, note, now_iso()))
+            return {"ok": True, "id": cur.lastrowid}
+        result = idempotent_create(conn, "create_task", request_id, _insert)
         conn.commit()
-        return {"ok": True, "id": cur.lastrowid}
+        return result
     finally:
         conn.close()
 
@@ -1426,14 +1463,19 @@ def list_phone_dnc():
         ensure_phone_dnc(conn)
         rows_out = rows(conn, "SELECT * FROM phone_dnc ORDER BY id DESC LIMIT 500")
         total = conn.execute("SELECT count(*) FROM phone_dnc").fetchone()[0]
-        stale = conn.execute("SELECT count(*) FROM phone_dnc WHERE scrub_date IS NOT NULL AND scrub_date <= date('now','-31 days')").fetchone()[0]
+        stale = conn.execute("SELECT count(*) FROM phone_dnc WHERE scrub_date IS NOT NULL AND scrub_date <= substr(clockts('-31 days'),1,10)").fetchone()[0]
         return {"rows": rows_out, "total": total, "stale_count": stale}
     finally:
         conn.close()
 
 
 @router.delete("/api/phone-dnc/{number}")
-def remove_phone_dnc(number: str):
+def remove_phone_dnc(number: str, request: Request):
+    try:
+        from app.ses import require_primary_admin
+        require_primary_admin(request)
+    except ImportError:
+        pass
     conn = connect()
     try:
         ensure_phone_dnc(conn)
@@ -1495,6 +1537,10 @@ def call_list():
 
 @router.post("/api/outreach/call-log")
 def log_call(payload: dict):
+    return _log_call_inner(payload)
+
+
+def _log_call_inner(payload: dict):
     dot = str(payload.get("dot_number") or "").strip()
     outcome = (payload.get("outcome") or "").strip()
     notes = (payload.get("notes") or "").strip()
@@ -1505,6 +1551,15 @@ def log_call(payload: dict):
         ensure_phone_dnc(conn)
         ts = now_iso()
         label = outcome.replace("_", " ")
+        request_id = str(payload.get("request_id") or "").strip()[:80]
+        if request_id:
+            ensure_idempotency(conn)
+            dup = conn.execute("SELECT response FROM idempotency_keys WHERE request_id=? AND endpoint='log_call'", (request_id,)).fetchone()
+            if dup:
+                import json as _json
+                out = dict(_json.loads(dup["response"] or "{}"))
+                out["deduplicated"] = True
+                return out
         conn.execute(
             "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
             (dot, "call_logged", "phone", f"Call outcome: {label}" + (f" — {notes}" if notes else ""), ts),

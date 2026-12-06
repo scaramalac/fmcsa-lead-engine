@@ -36,7 +36,8 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
 
 
 def now_iso() -> str:
-    return datetime.utcnow().replace(microsecond=0).isoformat() + "Z"
+    from app.clock import now_iso as _clock_now_iso
+    return _clock_now_iso()
 
 
 def _get(conn, key, default=""):
@@ -107,6 +108,11 @@ def clear_alert(conn, alert_type: str, dedupe_key: str) -> None:
 
 
 def evaluate(conn, settings, fmcsa_path: str) -> dict:
+    try:
+        from app.clock import register_clock
+        register_clock(conn)
+    except Exception:
+        pass
     """Run all alert conditions once. Returns {fired: [...], cleared: [...], active: [...]}."""
     ensure_schema(conn)
     out = {"fired": [], "cleared": [], "active": []}
@@ -153,7 +159,7 @@ def evaluate(conn, settings, fmcsa_path: str) -> dict:
     # bounce / complaint rates system-wide, rolling 3 days
     try:
         stat = conn.execute(
-            "SELECT count(*) total, sum(case when bounced_at is not null then 1 else 0 end) bnc, sum(case when complained_at is not null then 1 else 0 end) cmp FROM sent_messages WHERE status='sent' AND created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now','-3 days')"
+            "SELECT count(*) total, sum(case when bounced_at is not null then 1 else 0 end) bnc, sum(case when complained_at is not null then 1 else 0 end) cmp FROM sent_messages WHERE status='sent' AND created_at >= clockts('-3 days')"
         ).fetchone()
         total = int(stat["total"] or 0)
         bnc = int(stat["bnc"] or 0)
@@ -170,7 +176,7 @@ def evaluate(conn, settings, fmcsa_path: str) -> dict:
         row = conn.execute(
             """SELECT count(*) c, min(rp.created_at) oldest FROM replies rp
                WHERE rp.classification IN ('positive','positive-auto')
-                 AND rp.created_at <= strftime('%Y-%m-%dT%H:%M:%SZ','now','-1 hour')
+                 AND rp.created_at <= clockts('-1 hour')
                  AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=rp.dot_number AND sm.step_order=99 AND sm.created_at >= rp.created_at)"""
         ).fetchone()
         waiting = int(row["c"] or 0)

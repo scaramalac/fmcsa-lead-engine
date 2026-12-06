@@ -28,7 +28,8 @@ def ensure_auth_schema(conn: sqlite3.Connection) -> None:
 
 
 def now_iso() -> str:
-    return datetime.utcnow().replace(microsecond=0).isoformat() + "Z"
+    from app.clock import now_iso as _clock_now_iso
+    return _clock_now_iso()
 
 
 def create_session(conn: sqlite3.Connection, session_id: str, email: str, expiry: int) -> None:

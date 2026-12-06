@@ -59,3 +59,39 @@ def test_bug25_26_handlers_rebind_not_accumulate():
     assert "function rewireClick(" in src
     assert "$('drawerAddTaskBtn')?.addEventListener" not in src
     assert "$('saveOutreachBtn')?.addEventListener" not in src
+
+
+def test_item7_default_deny_keys():
+    src = open("app/ses.py").read()
+    assert "USER_EDITABLE_KEYS" in src
+    assert "ADMIN_ONLY_KEYS = SETTING_KEYS - USER_EDITABLE_KEYS" in src
+    assert "settings_change_denied" in src
+
+
+def test_item7_sender_accounts_gated():
+    src = open("app/ses.py").read()
+    assert "require_primary_admin" in src
+    import re
+    m = re.search(r"def upsert_sender_account\(request: Request[^)]*\):\n\s+require_primary_admin", src)
+    assert m, "sender account upsert must be admin-gated"
+
+
+def test_item10_test_send_restricted():
+    src = open("app/ses.py").read()
+    assert "test sends are limited to portal user addresses" in src
+    assert "test send limit reached (10/day)" in src
+    assert "is_blocked(conn_v, recipient)" in src
+
+
+def test_item11_inbound_auth_results():
+    src = open("app/ses.py").read()
+    assert "parse_auth_results" in src
+    assert "auth_results" in src
+    assert "negative_reply_review" in src
+
+
+def test_item9_idempotency():
+    src = open("app/outreach.py").read()
+    assert "idempotency_keys" in src
+    assert "idempotent_create" in src
+    assert "deduplicated" in src
