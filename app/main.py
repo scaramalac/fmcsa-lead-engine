@@ -576,17 +576,6 @@ def audit_log_api(action: str = "", limit: int = 200, offset: int = 0):
             total = conn.execute("SELECT count(*) FROM audit_log").fetchone()[0]
         actions = [r[0] for r in conn.execute("SELECT DISTINCT action FROM audit_log ORDER BY action").fetchall()]
         out_rows = [dict(r) for r in rows]
-        try:
-            from app import alerts as _alerts
-            _alerts.ensure_schema(conn)
-            arows = conn.execute("SELECT alert_type, message, created_at, cleared_at FROM alerts ORDER BY id DESC LIMIT 50").fetchall()
-            for a in arows:
-                out_rows.append({"id": 0, "created_at": a["created_at"], "email": "system", "action": "alert:" + a["alert_type"], "detail": (a["message"] or "")[:150] + (" [cleared]" if a["cleared_at"] else ""), "ip": ""})
-            out_rows.sort(key=lambda r: r.get("created_at") or "", reverse=True)
-        except Exception:
-            pass
-        if "alert" not in actions:
-            actions.append("alert")
         return {"rows": out_rows, "total": total, "actions": actions}
     finally:
         conn.close()

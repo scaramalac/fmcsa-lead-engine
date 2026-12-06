@@ -7,6 +7,7 @@ legacy/MOTUS operating-authority history files.
 from __future__ import annotations
 
 import argparse
+import shutil
 import csv
 import io
 import json
@@ -792,7 +793,22 @@ if __name__ == "__main__":
     parser.add_argument("--refresh", action="store_true")
     parser.add_argument("--no-authority-only", action="store_true")
     parser.add_argument("--scope", choices=["full", "recent"], default="full")
+    parser.add_argument("--source-dir", type=str, default="", help="read census/authority CSVs from this local directory instead of downloading")
     args = parser.parse_args()
+    if args.source_dir:
+        srcdir = Path(args.source_dir)
+        if not srcdir.is_dir():
+            log(f"ERROR: --source-dir {args.source_dir} is not a directory")
+            raise SystemExit(2)
+        copied = 0
+        for f in sorted(srcdir.glob("*.csv")):
+            shutil.copy2(f, DATA / f.name)
+            log(f"source-dir: using local file {f.name}")
+            copied += 1
+        if copied == 0:
+            log(f"ERROR: --source-dir {args.source_dir} contains no CSV files")
+            raise SystemExit(2)
+        args.refresh = False
     try:
         run_ingest(months=args.months, refresh=args.refresh, include_authority_only=not args.no_authority_only, scope=args.scope)
     except Exception as e:

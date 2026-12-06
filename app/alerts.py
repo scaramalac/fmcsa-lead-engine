@@ -83,6 +83,15 @@ def fire_alert(conn, settings, alert_type: str, dedupe_key: str, message: str) -
         "INSERT INTO alerts(alert_type,dedupe_key,message,created_at,notified) VALUES(?,?,?,?,1)",
         (alert_type, dedupe_key, message[:900], ts),
     )
+    try:
+        from app import authx
+        authx.ensure_auth_schema(conn)
+        conn.execute(
+            "INSERT INTO audit_log(created_at,email,action,detail,ip) VALUES(?,?,?,?,?)",
+            (ts, "system", "alert:" + alert_type, message[:900], ""),
+        )
+    except Exception as exc:
+        print(f"AUDIT-ALERT WRITE ERROR: {exc}", flush=True)
     conn.commit()
     sent_any = False
     if _get(conn, "alert_email_enabled", "1") in ("1", "true", "on"):

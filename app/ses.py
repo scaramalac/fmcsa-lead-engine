@@ -7,6 +7,7 @@ events locally for bounce/complaint suppression.
 from __future__ import annotations
 
 import asyncio
+import sys
 import base64
 import html
 import imaplib
@@ -324,8 +325,97 @@ def apply_compliance_footer(body: str, settings: dict[str, str], unsubscribe_url
     return body
 
 
-def send_email(client, settings: dict[str, str], recipient: str, subject: str, body: str, tracking_pixel_url: str = "", unsubscribe_url: str = "", account: dict[str, Any] | None = None, click_base: str = "", first_send: bool = False, extra_headers: dict[str, str] | None = None) -> str:
+class SuppressedRecipient(Exception):
+    """Raised when send_email is asked to send to a suppressed address."""
+
+
+def recipient_is_suppressed(conn: sqlite3.Connection, email: str) -> str:
+    """Central suppression check for EVERY send path. Fail-closed: any error means suppressed.
+    Returns the suppression reason, or '' if clear."""
+    email_l = (email or "").strip().lower()
+    if not email_l or "@" not in email_l:
+        return "invalid recipient"
+    dom = email_l.rsplit("@", 1)[-1]
+    try:
+        r = conn.execute(
+            "SELECT reason FROM blocklist WHERE (kind='email' AND lower(value)=?) OR (kind='domain' AND lower(value)=?) LIMIT 1",
+            (email_l, dom),
+        ).fetchone()
+        if r:
+            return "blocklist: " + (r["reason"] or "listed")
+    except Exception as exc:
+        print(f"CENTRAL SUPPRESSION ERROR blocklist (fail-closed): {exc}", file=sys.stderr)
+        return "suppression check error"
+    try:
+        r = conn.execute(
+            "SELECT 1 FROM sent_messages WHERE lower(recipient)=? AND complained_at IS NOT NULL LIMIT 1",
+            (email_l,),
+        ).fetchone()
+        if r:
+            return "prior complaint"
+    except Exception as exc:
+        print(f"CENTRAL SUPPRESSION ERROR complaints (fail-closed): {exc}", file=sys.stderr)
+        return "suppression check error"
+    try:
+        try:
+            conn.execute("SELECT 1 FROM fmcsa.leads LIMIT 1")
+        except Exception:
+            conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        leads = rows(conn, "SELECT dot_number, upper(coalesce(phy_state,'')) st FROM fmcsa.leads WHERE lower(email_address)=?", (email_l,))
+        if leads:
+            dots = [l["dot_number"] for l in leads]
+            marks = ",".join("?" * len(dots))
+            st = conn.execute(
+                f"SELECT status FROM outreach_leads WHERE dot_number IN ({marks}) AND status IN ('do_not_contact','not_interested','unsubscribed') LIMIT 1",
+                dots,
+            ).fetchone()
+            if st:
+                return "lead status: " + st["status"]
+            excl = {s.strip().upper() for s in get_setting(conn, "excluded_states", "").split(",") if s.strip()}
+            if excl and any((l["st"] or "") in excl for l in leads):
+                return "excluded state"
+        if dom not in FREE_MAILERS:
+            dom_unsub = conn.execute(
+                """
+                SELECT count(*) c FROM outreach_leads ol
+                JOIN fmcsa.leads fl ON fl.dot_number = ol.dot_number
+                WHERE ol.status='do_not_contact' AND lower(fl.email_address) LIKE ? AND coalesce(ol.notes,'') LIKE '%unsubscrib%'
+                """,
+                ("%@" + dom,),
+            ).fetchone()
+            if dom_unsub and int(dom_unsub["c"] or 0) > 0:
+                return "domain-wide unsubscribe"
+    except Exception as exc:
+        print(f"CENTRAL SUPPRESSION ERROR leads (fail-closed): {exc}", file=sys.stderr)
+        return "suppression check error"
+    return ""
+
+
+def store_wire_copy(conn: sqlite3.Connection, provider_message_id: str, recipient: str, subject: str, body: str, headers: dict[str, str]) -> None:
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS wire_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, provider_message_id TEXT NOT NULL DEFAULT '', recipient TEXT NOT NULL, subject TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', headers_json TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO wire_messages(provider_message_id,recipient,subject,body,headers_json,created_at) VALUES(?,?,?,?,?,?)",
+            (provider_message_id or "", recipient, subject, body, json.dumps(headers or {}), now_iso()),
+        )
+        conn.commit()
+    except Exception as exc:
+        print(f"WIRE COPY STORAGE ERROR: {exc}", file=sys.stderr)
+
+
+
+def send_email(client, settings: dict[str, str], recipient: str, subject: str, body: str, tracking_pixel_url: str = "", unsubscribe_url: str = "", account: dict[str, Any] | None = None, click_base: str = "", first_send: bool = False, extra_headers: dict[str, str] | None = None, enforce_suppression: bool = True) -> str:
     require_sender(settings)
+    if enforce_suppression:
+        conn_sup = connect()
+        try:
+            reason = recipient_is_suppressed(conn_sup, recipient)
+        finally:
+            conn_sup.close()
+        if reason:
+            raise SuppressedRecipient(reason)
     sender_name = settings.get("sender_name") or "Stan"
     sender_email = settings["sender_email"]
     reply_to = settings.get("reply_to") or ""
@@ -380,7 +470,16 @@ def send_email(client, settings: dict[str, str], recipient: str, subject: str, b
         if settings.get("configuration_set"):
             args["ConfigurationSetName"] = settings["configuration_set"]
         response = ses.send_email(**args)
-        return response.get("MessageId", "")
+        mid = response.get("MessageId", "")
+        try:
+            conn_w = connect()
+            try:
+                store_wire_copy(conn_w, mid, recipient, subject, body, dict(msg.items()))
+            finally:
+                conn_w.close()
+        except Exception as exc:
+            print(f"WIRE COPY CONNECT ERROR: {exc}", file=sys.stderr)
+        return mid
 
     if not password:
         raise HTTPException(status_code=400, detail="No app password configured for this sender account")
@@ -396,7 +495,16 @@ def send_email(client, settings: dict[str, str], recipient: str, subject: str, b
         refused = smtp.send_message(msg)
     if refused:
         raise RuntimeError(f"SMTP recipients refused: {', '.join(refused)}")
-    return f"smtp-{int(time.time() * 1000)}"
+    mid = f"smtp-{int(time.time() * 1000)}"
+    try:
+        conn_w = connect()
+        try:
+            store_wire_copy(conn_w, mid, recipient, subject, body, dict(msg.items()))
+        finally:
+            conn_w.close()
+    except Exception as exc:
+        print(f"WIRE COPY CONNECT ERROR: {exc}", file=sys.stderr)
+    return mid
 
 
 @router.get("/api/ses/email-counts-status")
@@ -596,10 +704,24 @@ def send_test_email(payload: dict[str, Any]):
         conn2.close()
     try:
         message_id = send_email(client, settings, recipient, subject, body, account=account_dict)
+    except SuppressedRecipient as supp:
+        raise HTTPException(status_code=400, detail=f"recipient is suppressed: {supp}")
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=clean_aws_error(exc))
+    try:
+        conn_t = connect()
+        try:
+            conn_t.execute(
+                "INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,provider_message_id,status,error,created_at,sender_account_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("test-send", None, None, 98, recipient, subject, body, message_id, "sent", "", now_iso(), (account_dict or {}).get("id")),
+            )
+            conn_t.commit()
+        finally:
+            conn_t.close()
+    except Exception as exc:
+        print(f"TEST SEND RECORD ERROR: {exc}", file=sys.stderr)
     try:
         conn_a = connect()
         try:
@@ -614,7 +736,8 @@ def send_test_email(payload: dict[str, Any]):
 
 
 def sent_today(conn: sqlite3.Connection) -> int:
-    today = date.today().isoformat()
+    from app.clock import now_utc
+    today = (now_utc() - timedelta(hours=6)).date().isoformat()
     return int(conn.execute("SELECT count(*) FROM sent_messages WHERE status='sent' AND substr(created_at,1,10)=?", (today,)).fetchone()[0])
 
 
@@ -979,7 +1102,8 @@ def ensure_sender_accounts(conn: sqlite3.Connection, settings: dict[str, str]) -
 
 
 def account_sent_today(conn: sqlite3.Connection, account_id: int) -> int:
-    today = date.today().isoformat()
+    from app.clock import now_utc
+    today = (now_utc() - timedelta(hours=6)).date().isoformat()  # CT day, single clock
     legacy = "OR (sender_account_id IS NULL AND ?=1)" if account_id == 1 else ""
     return int(conn.execute(f"SELECT COUNT(*) FROM sent_messages WHERE (sender_account_id=? {legacy}) AND status='sent' AND substr(created_at,1,10)=?", (account_id, account_id, today) if legacy else (account_id, today)).fetchone()[0])
 
@@ -1167,7 +1291,8 @@ def send_window_open(settings: dict[str, str]) -> bool:
     end = (settings.get("send_window_end") or "").strip()
     if not start or not end:
         return True
-    now = datetime.now()
+    from app.clock import now_utc
+    now = now_utc()
     if (settings.get("send_weekdays_only") or "0") == "1" and now.weekday() >= 5:
         return False
     try:
@@ -1219,7 +1344,8 @@ def recipient_window(settings: dict[str, str], state: str):
     except Exception:
         return True, None
     weekdays_only = (settings.get("send_weekdays_only") or "0") == "1"
-    now_local = datetime.now(tz)
+    from app.clock import now_utc
+    now_local = now_utc().replace(tzinfo=timezone.utc).astimezone(tz)
     for day_offset in range(0, 9):
         day = now_local.date() + timedelta(days=day_offset)
         if weekdays_only and day.weekday() >= 5:
@@ -1678,9 +1804,20 @@ def is_blocked(conn: sqlite3.Connection, email: str) -> bool:
             "SELECT 1 FROM blocklist WHERE (kind='email' AND lower(value)=?) OR (kind='domain' AND lower(value)=?) LIMIT 1",
             (email_l, dom),
         ).fetchone()
+        if row:
+            return True
+    except Exception as exc:
+        print(f"BLOCKLIST CHECK ERROR (fail-closed): {exc}", file=sys.stderr)
+        return True
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM sent_messages WHERE lower(recipient)=? AND complained_at IS NOT NULL LIMIT 1",
+            (email_l,),
+        ).fetchone()
         return bool(row)
-    except Exception:
-        return False
+    except Exception as exc:
+        print(f"SUPPRESSION CHECK ERROR (fail-closed): {exc}", file=sys.stderr)
+        return True
 
 
 @router.post("/api/blocklist")
@@ -1883,9 +2020,10 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
         daily_limit = max(1, min(int(settings.get("daily_limit") or 20), 2000))
         if (settings.get("sending_paused") or "0") == "1":
             return {"processed": 0, "items": [], "deferred": "sending paused in settings"}
+        from app.clock import now_utc as _now_utc
         today_stat = conn.execute(
             "SELECT count(*) total, sum(case when bounced_at is not null then 1 else 0 end) bnc FROM sent_messages WHERE status='sent' AND substr(created_at,1,10)=?",
-            (date.today().isoformat(),),
+            ((_now_utc() - timedelta(hours=6)).date().isoformat(),),
         ).fetchone()
         if today_stat and int(today_stat["total"] or 0) >= 10 and (int(today_stat["bnc"] or 0) / int(today_stat["total"])) > 0.08:
             return {"processed": 0, "items": [], "deferred": "auto-paused: bounce rate above 8% today"}
@@ -2174,7 +2312,17 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     final_body = final_body.replace("{{unsubscribe_url}}", unsub_url)
                 final_subject = (final_subject or "").replace("\r", " ").replace("\n", " ").strip()
                 final_body = apply_compliance_footer(final_body, settings, unsub_url)
-                message_id = send_email(client, settings, claim["recipient"], final_subject, final_body, pixel_url, unsub_url, account_dict, click_base, first_send=int(claim["step_order"] or 0) <= 1, extra_headers=hdrs)
+                try:
+                    message_id = send_email(client, settings, claim["recipient"], final_subject, final_body, pixel_url, unsub_url, account_dict, click_base, first_send=int(claim["step_order"] or 0) <= 1, extra_headers=hdrs)
+                except SuppressedRecipient as supp:
+                    conn.execute(
+                        "UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE id=?",
+                        ("suppressed at send time: " + str(supp), now_iso(), claim["id"]),
+                    )
+                    conn.commit()
+                    item.update({"status": "suppressed", "note": str(supp)[:120]})
+                    processed.append(item)
+                    continue
                 ts = now_iso()
                 dot = claim["dot_number"]
                 existing = conn.execute("SELECT dot_number FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
@@ -4663,10 +4811,27 @@ def reply_to_carrier(payload: dict[str, Any], request: Request):
         base_subject = (rep["subject"] or "").strip()
         if not base_subject.lower().startswith("re:"):
             base_subject = "Re: " + (base_subject or "Your flatbed/step-deck question")
-        if is_blocked(conn, recipient):
-            raise HTTPException(status_code=400, detail="recipient is on the suppression list — reply not sent")
+        suppressed_reason = recipient_is_suppressed(conn, recipient)
+        override = bool(rep.get("admin_override_confirmed"))
+        if suppressed_reason and not override:
+            raise HTTPException(status_code=400, detail=f"recipient is suppressed ({suppressed_reason}) — reply not sent. Admin may override with explicit confirmation.")
+        if suppressed_reason and override:
+            user_email = ""
+            try:
+                user_email = (request.state.user_email if hasattr(request.state, "user_email") else "") or ""
+            except Exception:
+                user_email = ""
+            primary = (get_setting(conn, "primary_admin", "") or "").strip().lower()
+            if not primary or (user_email or "").lower() != primary:
+                raise HTTPException(status_code=403, detail="only the primary admin can override suppression")
+            try:
+                from app import authx
+                authx.audit(conn, user_email, "suppression_override_reply", f"to {recipient} despite: {suppressed_reason}", "")
+                conn.commit()
+            except Exception as exc:
+                print(f"AUDIT ERROR override: {exc}", file=sys.stderr)
         client = mail_client(settings)
-        message_id = send_email(client, settings, recipient, base_subject, body, "", "", account_dict, "", first_send=False, extra_headers=headers)
+        message_id = send_email(client, settings, recipient, base_subject, body, "", "", account_dict, "", first_send=False, extra_headers=headers, enforce_suppression=not (suppressed_reason and override))
         ts = now_iso()
         conn.execute(
             "INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,provider_message_id,tracking_token,status,error,created_at,sender_account_id,rfc_message_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
