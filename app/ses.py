@@ -2046,9 +2046,10 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
             return {"processed": 0, "items": [], "deferred": f"paced: hourly budget {hour_budget} reached (spreading {total_budget}/day across window)"}
         for _ in range(max(1, min(max_items, 20))):
             ts_now = now_iso()
-            if int((conn.execute("SELECT count(*) c FROM sent_messages WHERE status='sent' AND created_at>=?", (ct_midnight_utc(),)).fetchone()["c"] or 0)) >= total_budget:
+            in_flight = int((conn.execute("SELECT count(*) c FROM send_queue WHERE status='processing'").fetchone()["c"] or 0))
+            if int((conn.execute("SELECT count(*) c FROM sent_messages WHERE status='sent' AND created_at>=?", (ct_midnight_utc(),)).fetchone()["c"] or 0)) + in_flight >= total_budget:
                 break
-            if sends_this_hour(conn) >= hour_budget:
+            if sends_this_hour(conn) + in_flight >= hour_budget:
                 break
             claim = conn.execute(
                 """
