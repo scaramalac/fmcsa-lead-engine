@@ -982,7 +982,7 @@ Reply text:
 {text}"""
 
 
-GEMINI_MODEL = "gemini-3-flash-preview"
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL") or "gemini-3.1-flash-lite"
 
 def llm_generate(conn, prompt: str, temperature: float = 0.3, num_predict: int = 200) -> str:
     """Shared LLM call: prefers Gemini when a key is configured, falls back to local Ollama."""
@@ -3804,10 +3804,21 @@ def reply_conversation(reply_id: int):
             raise HTTPException(404, "reply not found")
         sent = rows(
             conn,
-            "SELECT id, subject, body, created_at, step_order FROM sent_messages WHERE dot_number=? AND status='sent' ORDER BY created_at DESC LIMIT 5",
+            "SELECT id, subject, body, created_at, step_order FROM sent_messages WHERE dot_number=? AND status='sent' ORDER BY created_at ASC LIMIT 100",
             (reply["dot_number"],),
         )
-        return {"sent": sent, "reply": {"subject": reply["subject"], "body": reply["body"], "created_at": reply["created_at"], "from_email": reply["sender"]}}
+        inbound = rows(
+            conn,
+            "SELECT id, sender, subject, body, snippet, created_at FROM replies WHERE dot_number=? ORDER BY created_at ASC LIMIT 100",
+            (reply["dot_number"],),
+        )
+        messages: list[dict[str, Any]] = []
+        for sm in sent:
+            messages.append({"direction": "out", "subject": sm["subject"], "body": sm["body"], "created_at": sm["created_at"], "step_order": sm["step_order"], "sender": "you"})
+        for rp in inbound:
+            messages.append({"direction": "in", "subject": rp["subject"], "body": rp["body"] or rp["snippet"], "created_at": rp["created_at"], "sender": rp["sender"]})
+        messages.sort(key=lambda m: m.get("created_at") or "")
+        return {"messages": messages, "reply": {"subject": reply["subject"], "body": reply["body"], "created_at": reply["created_at"], "from_email": reply["sender"]}}
     finally:
         conn.close()
 
