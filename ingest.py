@@ -543,12 +543,20 @@ def fetch_authority_census_rows(candidate_dots: Iterable[str], existing: set[str
 
 def normalize_authority_status(status: str | None) -> str:
     s = (status or "").strip()
-    if s.upper() == "A":
+    u = s.upper()
+    if u == "A":
         return "Active"
-    if s.upper() == "I":
+    if u == "I":
         return "Inactive"
-    if s.upper() == "P":
+    if u == "P":
         return "Pending"
+    canonical = {
+        "ACTIVE": "Active", "INACTIVE": "Inactive", "PENDING": "Pending",
+        "REVOKED": "Revoked", "SUSPENDED": "Suspended", "WITHDRAWN": "Withdrawn",
+        "OUT OF SERVICE": "Out of service", "NONE": "None",
+    }
+    if u in canonical:
+        return canonical[u]
     return s
 
 
@@ -726,6 +734,14 @@ def run_ingest(months: int = 9, refresh: bool = False, include_authority_only: b
             conn.execute("ATTACH DATABASE ? AS olddb", (str(DB_PATH),))
             old_cols = [r[1] for r in conn.execute("PRAGMA olddb.table_info(leads)").fetchall()]
             ts_now = datetime.utcnow().isoformat(timespec="seconds") + "Z"
+            try:
+                conn.execute(
+                    "INSERT INTO status_history(dot_number,field,old_value,new_value,changed_at) "
+                    "SELECT dot_number,field,old_value,new_value,changed_at FROM olddb.status_history"
+                )
+                conn.commit()
+            except Exception:
+                pass
             if "usdot_status" in old_cols:
                 conn.execute(
                     "INSERT INTO status_history(dot_number,field,old_value,new_value,changed_at) "
