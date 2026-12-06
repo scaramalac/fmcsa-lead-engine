@@ -2504,6 +2504,11 @@ function inboxMatches(r, f) {
 }
 
 
+if (!window._sendHealthTimer) {
+  window._sendHealthTimer = setInterval(() => {
+    if (document.visibilityState === 'visible' && $('dashSendHealth')) loadSendHealth().catch(() => {});
+  }, 60000);
+}
 async function loadSendHealth() {
   const el = $('dashSendHealth');
   if (!el) return;
