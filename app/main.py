@@ -230,6 +230,14 @@ def valid_iso_date(value: str | None, field: str) -> str | None:
         raise HTTPException(status_code=400, detail=f"{field} must be YYYY-MM-DD")
 
 
+def fts_query_text(q: str) -> str | None:
+    import re as _re
+    tokens = _re.findall(r"[A-Za-z0-9]+", q)[:8]
+    if not tokens:
+        return None
+    return " ".join(t + "*" for t in tokens)
+
+
 def build_filters(
     months: int | None,
     fleet_min: int | None,
@@ -249,6 +257,7 @@ def build_filters(
     usdot_status: str | None = None,
     auth_status: str | None = None,
     status_changed_days: int | None = None,
+    use_fts: bool = False,
 ) -> tuple[list[str], list[Any]]:
     where = ["1=1"]
     params: list[Any] = []
@@ -325,9 +334,14 @@ def build_filters(
         where.append("freight_tags LIKE ?")
         params.append(f"%{freight}%")
     if q:
-        like = f"%{q.strip()}%"
-        where.append("(leads.legal_name LIKE ? OR leads.dba_name LIKE ? OR leads.dot_number LIKE ? OR leads.docket_number LIKE ? OR leads.email_address LIKE ? OR leads.phone LIKE ? OR leads.cell_phone LIKE ? OR leads.company_officer LIKE ?)")
-        params.extend([like] * 8)
+        fts = fts_query_text(q.strip()) if use_fts else None
+        if fts:
+            where.append("leads.rowid IN (SELECT rowid FROM leads_fts WHERE leads_fts MATCH ?)")
+            params.append(fts)
+        else:
+            like = f"%{q.strip()}%"
+            where.append("(leads.legal_name LIKE ? OR leads.dba_name LIKE ? OR leads.dot_number LIKE ? OR leads.docket_number LIKE ? OR leads.email_address LIKE ? OR leads.phone LIKE ? OR leads.cell_phone LIKE ? OR leads.company_officer LIKE ?)")
+            params.extend([like] * 8)
     if pipeline == "in_outreach":
         where.append("EXISTS (SELECT 1 FROM outreachdb.outreach_leads ol WHERE ol.dot_number = leads.dot_number)")
     elif pipeline == "not_in_outreach":
@@ -350,18 +364,24 @@ SORTS = {
 
 
 def query_leads(args: dict[str, Any], paginate: bool = True) -> tuple[list[dict[str, Any]], int]:
+    conn = db()
+    use_fts = False
+    try:
+        use_fts = bool(conn.execute("SELECT 1 FROM leads_fts LIMIT 1").fetchone())
+    except Exception:
+        use_fts = False
     where, params = build_filters(
         args.get("months"), args.get("fleet_min"), args.get("fleet_max"), args.get("state"),
         args.get("fit"), args.get("contact"), args.get("authority"), args.get("freight"), args.get("q"), args.get("country"), args.get("source"), args.get("pipeline"),
         args.get("days"), args.get("date_from"), args.get("date_to"),
         args.get("usdot_status"), args.get("auth_status"), args.get("status_changed_days"),
+        use_fts,
     )
     dot_numbers = [str(x) for x in (args.get("dot_numbers") or []) if str(x).strip()][:500]
     if dot_numbers:
         where.append(f"leads.dot_number IN ({','.join('?' for _ in dot_numbers)})")
         params.extend(dot_numbers)
     sql_where = " AND ".join(where)
-    conn = db()
     try:
         total = conn.execute(f"SELECT count(*) FROM leads WHERE {sql_where}", params).fetchone()[0]
         order = SORTS.get(args.get("sort") or "newest", SORTS["newest"])

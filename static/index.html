@@ -18,7 +18,7 @@
         <p class="subtitle">Daily FMCSA census + authority history. Universe: active authorized-for-hire carriers with 1–10 power units.</p>
       </div>
       <div class="top-actions">
-        <div class="gsearch-wrap"><input id="globalSearch" type="search" placeholder="Search company, DOT, MC, email, phone…" autocomplete="off" /><div id="globalSearchResults" class="gsearch-results hidden"></div></div>
+        <div class="gsearch-wrap"><input id="globalSearch" type="search" placeholder="Search company, DOT, MC, email, phone…" autocomplete="off" aria-label="Search company, DOT, MC, email, phone" /><div id="globalSearchResults" class="gsearch-results hidden"></div></div>
         <button id="themeToggle" title="Toggle dark mode" type="button">🌙</button>
         <div class="notif-wrap"><button id="notifBell" class="notif-bell" type="button" aria-label="Notifications">🔔<span id="notifBadge" class="notif-badge hidden"></span></button><div id="notifPanel" class="notif-panel hidden"></div></div>
       </div>
@@ -62,7 +62,7 @@
           <div id="dashSendHealth" class="dash-list">Loading…</div>
         </div>
         <div class="crm-panel dash-card-wide">
-          <div class="section-header"><div><h2 id="dashGreeting">Results</h2><p id="dashDateLine"></p></div><div class="section-actions"><select id="dashPeriod"><option value="today" selected>Today</option><option value="yesterday">Yesterday</option><option value="last7">Last 7 days</option><option value="week">This week</option><option value="month">This month</option><option value="all">All time</option></select></div></div>
+          <div class="section-header"><div><h2 id="dashGreeting">Results</h2><p id="dashDateLine"></p></div><div class="section-actions"><select id="dashPeriod" aria-label="Dash period"><option value="today" selected>Today</option><option value="yesterday">Yesterday</option><option value="last7">Last 7 days</option><option value="week">This week</option><option value="month">This month</option><option value="all">All time</option></select></div></div>
           <div class="ana-strip" id="dashStats" style="padding:6px 18px 18px"></div>
         </div>
       </div>
@@ -79,7 +79,7 @@
 <main class="workspace">
       <aside class="filters-panel">
         <div class="panel-title">Lead filters</div>
-        <div class="saved-filters"><select id="savedFilterSelect"><option value="">Saved filters…</option></select><button id="saveFilterBtn" class="button ghost" type="button" title="Save current filters">Save</button></div>
+        <div class="saved-filters"><select id="savedFilterSelect" aria-label="Saved filter select"><option value="">Saved filters…</option></select><button id="saveFilterBtn" class="button ghost" type="button" title="Save current filters">Save</button></div>
 
         <label class="filter-label">Authority age</label>
         <div class="segmented" id="monthsSegment">
@@ -93,27 +93,27 @@
         <div class="two-col date-range">
           <div>
             <label class="filter-label" for="dateFrom">From date</label>
-            <input id="dateFrom" type="date" />
+            <input id="dateFrom" type="date" aria-label="Date from" />
           </div>
           <div>
             <label class="filter-label" for="dateTo">To date</label>
-            <input id="dateTo" type="date" />
+            <input id="dateTo" type="date" aria-label="Date to" />
           </div>
         </div>
 
         <div class="two-col">
           <div>
             <label class="filter-label" for="fleetMin">Fleet min</label>
-            <input id="fleetMin" type="number" min="1" value="1" />
+            <input id="fleetMin" type="number" min="1" value="1" aria-label="Fleet min" />
           </div>
           <div>
             <label class="filter-label" for="fleetMax">Fleet max</label>
-            <input id="fleetMax" type="number" min="1" value="5" />
+            <input id="fleetMax" type="number" min="1" value="5" aria-label="Fleet max" />
           </div>
         </div>
 
         <label class="filter-label" for="countryFilter">Country</label>
-        <select id="countryFilter">
+        <select id="countryFilter" aria-label="Country filter">
           <option value="US" selected>United States</option>
           <option value="">All countries</option>
           <option value="CA">Canada</option>
@@ -121,10 +121,10 @@
         </select>
 
         <label class="filter-label" for="stateFilter">State / province</label>
-        <select id="stateFilter"><option value="">All states</option></select>
+        <select id="stateFilter" aria-label="State filter"><option value="">All states</option></select>
 
         <label class="filter-label" for="fitFilter">Lead quality</label>
-        <select id="fitFilter">
+        <select id="fitFilter" aria-label="Fit filter">
           <option value="target" selected>Target leads only</option>
           <option value="all">All fit categories</option>
           <option value="high_confidence">High confidence</option>
@@ -134,7 +134,7 @@
         </select>
 
         <label class="filter-label" for="freightFilter">Freight signal</label>
-        <select id="freightFilter">
+        <select id="freightFilter" aria-label="Freight filter">
           <option value="all">All freight signals</option>
           <option value="flatbed">Flatbed</option>
           <option value="reefer">Reefer</option>
@@ -143,7 +143,7 @@
         </select>
 
         <label class="filter-label" for="contactFilter">Contact data</label>
-        <select id="contactFilter">
+        <select id="contactFilter" aria-label="Contact filter">
           <option value="all">Any contact status</option>
           <option value="email_phone" selected>Email + phone</option>
           <option value="email_cell">Email + cell</option>
@@ -153,7 +153,7 @@
         </select>
 
         <label class="filter-label" for="pipelineFilter">Outreach stage</label>
-        <select id="pipelineFilter">
+        <select id="pipelineFilter" aria-label="Pipeline filter">
           <option value="all" selected>Any outreach stage</option>
           <option value="not_in_outreach">Not in outreach</option>
           <option value="in_outreach">In outreach</option>
@@ -168,7 +168,7 @@
         </select>
 
         <label class="filter-label" for="authorityFilter">Authority status</label>
-        <select id="authorityFilter">
+        <select id="authorityFilter" aria-label="Authority filter">
           <option value="all">Any authority status</option>
           <option value="active" selected>Active authority</option>
           <option value="not_active">Not active</option>
@@ -176,14 +176,14 @@
         </select>
 
         <label class="filter-label" for="usdotStatusFilter">USDOT status (multi)</label>
-        <select id="usdotStatusFilter" multiple size="3" style="min-width:130px">
+        <select id="usdotStatusFilter" multiple size="3" style="min-width:130px" aria-label="Usdot status filter">
           <option value="Active">Active</option>
           <option value="Inactive">Inactive</option>
           <option value="Pending">Pending</option>
         </select>
 
         <label class="filter-label" for="authStatusFilter">Authority status (multi)</label>
-        <select id="authStatusFilter" multiple size="4" style="min-width:130px">
+        <select id="authStatusFilter" multiple size="4" style="min-width:130px" aria-label="Auth status filter">
           <option value="Active">Active</option>
           <option value="Pending">Pending</option>
           <option value="Inactive">Inactive</option>
@@ -195,17 +195,17 @@
         </select>
 
         <label class="filter-label" for="statusChangedDays">Status changed in last N days</label>
-        <input id="statusChangedDays" type="number" min="0" max="3650" placeholder="off" style="width:80px" />
+        <input id="statusChangedDays" type="number" min="0" max="3650" placeholder="off" style="width:80px" aria-label="off" />
 
         <label class="filter-label" for="sourceFilter">Recency basis</label>
-        <select id="sourceFilter">
+        <select id="sourceFilter" aria-label="Source filter">
           <option value="all" selected>DOT or MC authority</option>
           <option value="dot">USDOT add date</option>
           <option value="authority">MC authority grant</option>
         </select>
 
         <label class="filter-label" for="sortFilter">Sort</label>
-        <select id="sortFilter">
+        <select id="sortFilter" aria-label="Sort filter">
           <option value="newest">Newest first</option>
           <option value="contact">Best contact data</option>
           <option value="fleet_asc">Fleet size low-high</option>
@@ -215,7 +215,7 @@
         </select>
 
         <label class="filter-label" for="searchInput">Search</label>
-        <input id="searchInput" type="search" placeholder="Company, DOT, MC, email, phone…" />
+        <input id="searchInput" type="search" placeholder="Company, DOT, MC, email, phone…" aria-label="Company, DOT, MC, email, phone" />
 
         <button id="resetBtn" class="button ghost full">Reset filters</button>
       </aside>
@@ -235,7 +235,7 @@
             <button id="exportBtn" class="button secondary">Export CSV</button>
             <button id="refreshBtn" class="button secondary">Refresh FMCSA data</button>
             <label for="pageSize">Rows</label>
-            <select id="pageSize">
+            <select id="pageSize" aria-label="Page size">
               <option>25</option>
               <option selected>50</option>
               <option>100</option>
@@ -290,7 +290,7 @@
           <p>Saved leads, pipeline stages, notes, and follow-up dates. This data survives FMCSA refreshes.</p>
         </div>
         <div class="section-actions">
-          <select id="queueStatus">
+          <select id="queueStatus" aria-label="Queue status">
             <option value="all">All stages</option>
             <option value="queued" selected>Queued</option>
             <option value="contacted">Contacted</option>
@@ -305,9 +305,9 @@
             <option value="do_not_contact">Do not contact</option>
             <option value="closed">Closed</option>
           </select>
-          <select id="tagFilter"><option value="">All tags</option></select>
-          <select id="queueSort"><option value="">Sort: follow-up date</option><option value="score">Sort: engagement</option></select>
-          <input id="queueSearch" type="search" placeholder="Search queue…" />
+          <select id="tagFilter" aria-label="Tag filter"><option value="">All tags</option></select>
+          <select id="queueSort" aria-label="Queue sort"><option value="">Sort: follow-up date</option><option value="score">Sort: engagement</option></select>
+          <input id="queueSearch" type="search" placeholder="Search queue…" aria-label="Search queue" />
           <button id="importLeadsBtn" class="button secondary" type="button">Import leads</button>
           <button id="exportQueueBtn" class="button secondary">Export queue CSV</button>
         </div>
@@ -317,7 +317,7 @@
           <div class="card-heading"><h3>Due funnel sending</h3></div>
           <div class="editor-form">
             <label class="filter-label">Batch size</label>
-            <input id="sesRunLimit" type="number" min="1" max="100" value="10" />
+            <input id="sesRunLimit" type="number" min="1" max="100" value="10" aria-label="Ses run limit" />
             <div class="form-actions ses-actions">
               <button id="dryRunSesBtn" class="button secondary">Preview due sends</button>
               <button id="runSesBtn" class="button primary">Send due emails</button>
@@ -343,7 +343,7 @@
       </div>
       <div class="table-wrap queue-table-wrap">
         <table>
-          <thead><tr><th style="width:30px"><input type="checkbox" id="selectAllChecks" title="Select all"></th><th>Company</th><th>Stage</th><th>Engagement</th><th>Contact</th><th>Next follow-up</th><th>Campaign</th><th>Notes</th></tr></thead>
+          <thead><tr><th style="width:30px"><input type="checkbox" id="selectAllChecks" title="Select all" aria-label="Select all checks"></th><th>Company</th><th>Stage</th><th>Engagement</th><th>Contact</th><th>Next follow-up</th><th>Campaign</th><th>Notes</th></tr></thead>
           <tbody id="outreachBody"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
         </table>
       </div>
@@ -356,7 +356,7 @@
           <p>Owner operators who applied through the truck-provider.com landing page. These are warm — call or text them back fast.</p>
         </div>
         <div class="section-actions">
-          <select id="inboundStatusFilter">
+          <select id="inboundStatusFilter" aria-label="Inbound status filter">
             <option value="all">All statuses</option>
             <option value="new" selected>New</option>
             <option value="contacted">Contacted</option>
@@ -418,15 +418,15 @@
           </div>
           <div id="templateList" class="item-list"></div>
           <div class="editor-form">
-            <input type="hidden" id="templateId" />
+            <input type="hidden" id="templateId" aria-label="Template id" />
             <label class="filter-label">Channel</label>
-            <select id="templateChannel"><option value="email">Email</option><option value="sms">SMS after opt-in</option><option value="call">Call script</option></select>
+            <select id="templateChannel" aria-label="Template channel"><option value="email">Email</option><option value="sms">SMS after opt-in</option><option value="call">Call script</option></select>
             <label class="filter-label">Name</label>
-            <input id="templateName" />
+            <input id="templateName" aria-label="Template name" />
             <label class="filter-label">Subject</label>
-            <input id="templateSubject" placeholder="Email only" />
+            <input id="templateSubject" placeholder="Email only" aria-label="Email only" />
             <label class="filter-label">Body</label>
-            <textarea id="templateBody" rows="9"></textarea>
+            <textarea id="templateBody" rows="9" aria-label="Template body"></textarea>
             <div class="form-actions"><button id="saveTemplateBtn" class="button primary">Save template</button><button id="deleteTemplateBtn" class="button secondary">Delete template</button><button id="testSpintaxBtn" class="button secondary" type="button">Test spintax</button></div>
             <div id="spintaxPreview" class="spintax-preview" style="display:none"></div>
             <div id="spamCheck"></div>
@@ -440,19 +440,19 @@
           </div>
           <div id="sequenceList" class="item-list"></div>
           <div class="editor-form">
-            <input type="hidden" id="sequenceId" />
+            <input type="hidden" id="sequenceId" aria-label="Sequence id" />
             <label class="filter-label">Name</label>
-            <input id="sequenceName" />
+            <input id="sequenceName" aria-label="Sequence name" />
             <label class="filter-label">Description</label>
-            <textarea id="sequenceDescription" rows="3"></textarea>
+            <textarea id="sequenceDescription" rows="3" aria-label="Sequence description"></textarea>
             <label class="filter-label">On positive reply → enroll in</label>
-            <select id="seqPositiveBranch"></select>
+            <select id="seqPositiveBranch" aria-label="Seq positive branch"></select>
             <label class="filter-label">On negative reply → enroll in</label>
-            <select id="seqNegativeBranch"></select>
+            <select id="seqNegativeBranch" aria-label="Seq negative branch"></select>
             <label class="filter-label">Funnel steps — each step waits, then sends automatically</label>
             <div id="stepRows"></div>
             <div class="form-actions"><button id="addStepBtn" type="button" class="button secondary">+ Add step</button></div>
-            <textarea id="sequenceSteps" rows="10" spellcheck="false" style="display:none"></textarea>
+            <textarea id="sequenceSteps" rows="10" spellcheck="false" style="display:none" aria-label="Sequence steps"></textarea>
             <div class="form-actions"><button id="saveSequenceBtn" class="button primary">Save funnel</button><button id="deleteSequenceBtn" class="button secondary">Delete funnel</button></div>
             <p class="help-text">How it works: step 1 sends as soon as a lead enters the funnel; each later step waits its number of days after the previous step, then sends automatically. Steps stop forever the moment the lead replies. Optional "B variant" on a step = A/B test: half of leads get the main template, half the variant, and campaign analytics show which one wins. Branch sub-funnels trigger when you classify a reply in the Reply inbox. Negative replies containing "unsubscribe", "not interested", "remove me" etc. are auto-detected and stop all sending.</p>
           </div>
@@ -474,7 +474,7 @@
           <button class="inbox-filter" data-filter="wrong_person">Wrong person <span class="fc" data-fc="wrong_person"></span></button>
           <button class="inbox-filter" data-filter="negative">Negative <span class="fc" data-fc="negative"></span></button>
           <button class="inbox-filter" data-filter="">All <span class="fc" data-fc="all"></span></button>
-          <input id="inboxSearch" type="search" placeholder="Search replies…" />
+          <input id="inboxSearch" type="search" placeholder="Search replies…" aria-label="Search replies" />
         </div>
         <div class="inbox-layout">
           <div class="inbox-list" id="inboxList"><div class="empty">Loading…</div></div>
@@ -485,7 +485,7 @@
       </div>
     </section>
 <section class="hidden" id="legacyReplyHost"><div class="crm-card">
-          <div class="card-heading"><h3>Reply inbox</h3><select id="replyFilter" style="width:170px;padding:6px 8px;font-size:12.5px"><option value="">All replies</option><option value="needs" selected>Needs classification</option><option value="positive">Positive</option><option value="negative">Negative</option><option value="not_interested">Not interested</option><option value="out_of_office">Out of office</option></select></div>
+          <div class="card-heading"><h3>Reply inbox</h3><select id="replyFilter" style="width:170px;padding:6px 8px;font-size:12.5px" aria-label="Reply filter"><option value="">All replies</option><option value="needs" selected>Needs classification</option><option value="positive">Positive</option><option value="negative">Negative</option><option value="not_interested">Not interested</option><option value="out_of_office">Out of office</option></select></div>
           <div class="kbd-hint">Keyboard: <b>j/k</b> move · <b>p</b> positive · <b>n</b> negative · <b>x</b> not interested · <b>d</b> AI draft · <b>r</b> reply · <b>e</b> expand</div>
           <div id="sesReplies" class="reply-list">Loading…</div>
           <p class="help-text">Replies detected from sender inboxes. Sequences pause automatically when a reply arrives. Classify each reply: positive/negative enrolls the lead into the branch funnel configured on their sequence; not interested stops all contact.</p>
@@ -496,9 +496,9 @@
         <div class="section-actions"><button id="reloadTasksBtn" class="button secondary">Reload</button></div>
       </div>
       <div class="task-add-row">
-        <input id="newTaskNote" placeholder="Task — e.g. Call about rates" style="flex:2" />
-        <input id="newTaskDot" placeholder="DOT number" style="flex:1" />
-        <input id="newTaskDate" type="date" />
+        <input id="newTaskNote" placeholder="Task — e.g. Call about rates" style="flex:2" aria-label="Task — e.g. Call about rates" />
+        <input id="newTaskDot" placeholder="DOT number" style="flex:1" aria-label="DOT number" />
+        <input id="newTaskDate" type="date" aria-label="New task date" />
         <button id="addTaskBtn" class="button primary" type="button">Add task</button>
       </div>
       <div class="table-wrap"><table>
@@ -513,15 +513,15 @@
             <div class="broadcast-panel" id="broadcastPanel">
         <div class="bc-head"><strong>Broadcast</strong> — one-time email to a segment (goes through normal warmup/rotation, max 1,000 per send)</div>
         <div class="bc-row">
-          <select id="bcAudience">
+          <select id="bcAudience" aria-label="Bc audience">
             <option value="warm_openers">Warm openers (opened, not replied)</option>
             <option value="positive">Positive pipeline</option>
             <option value="follow_up">Mid-funnel (follow-up)</option>
             <option value="queued">All queued leads</option>
             <option value="tag">By tag…</option>
           </select>
-          <input id="bcTag" placeholder="tag" style="display:none" />
-          <select id="bcTemplate"></select>
+          <input id="bcTag" placeholder="tag" style="display:none" aria-label="tag" />
+          <select id="bcTemplate" aria-label="Bc template"></select>
           <button id="bcSendBtn" class="button primary" type="button">Send broadcast</button>
         </div>
         <div id="bcHistory" class="bc-history"></div>
@@ -531,7 +531,7 @@
 <section class="view-section hidden crm-panel" id="analyticsView">
       <div class="section-header">
         <div><h2>Analytics</h2><p>What is working — templates, timing, states, deliverability.</p></div>
-        <div class="section-actions"><select id="anaPeriod"><option value="last7">Last 7 days</option><option value="today">Today</option><option value="week">This week</option><option value="month" selected>This month</option><option value="all">All time</option></select></div>
+        <div class="section-actions"><select id="anaPeriod" aria-label="Ana period"><option value="last7">Last 7 days</option><option value="today">Today</option><option value="week">This week</option><option value="month" selected>This month</option><option value="all">All time</option></select></div>
       </div>
       <div class="crm-card">
           <div class="card-heading"><h3>Campaign analytics</h3></div>
@@ -553,22 +553,22 @@
           <div class="card-heading"><h3>Sender settings</h3></div>
           <div class="editor-form outreach-form">
             <div class="wide"><strong>Sending schedule</strong></div>
-            <div><label class="filter-label">Send window start</label><input id="sesWindowStart" type="time" value="08:00" /></div>
-            <div><label class="filter-label">Send window end</label><input id="sesWindowEnd" type="time" value="18:00" /></div>
-            <div><label class="filter-label">Weekdays only</label><select id="sesWeekdaysOnly"><option value="1">Yes</option><option value="0">No</option></select></div>
-            <div><label class="filter-label">Pause all sending</label><select id="sesPaused"><option value="0">No — sending active</option><option value="1">Yes — paused</option></select></div>
-            <div><label class="filter-label">Spintax randomization</label><select id="sesSpintax"><option value="1">On</option><option value="0">Off</option></select></div>
-            <div><label class="filter-label">Global daily cap — all senders combined</label><input id="sesDailyLimit" type="number" min="1" max="50000" value="2000" /></div>
-            <div><label class="filter-label">Auto-queue new carriers</label><select id="sesAutoQueue"><option value="0">Off — manual only</option><option value="1">On — fill funnel daily</option></select></div>
-            <div><label class="filter-label">Auto-queue per day</label><input id="sesAutoQueueDaily" type="number" min="1" max="500" value="50" /></div>
-            <div><label class="filter-label">Webhook URL — events posted as JSON</label><input id="sesWebhookUrl" type="url" placeholder="https://…" /></div>
+            <div><label class="filter-label">Send window start</label><input id="sesWindowStart" type="time" value="08:00" aria-label="Ses window start" /></div>
+            <div><label class="filter-label">Send window end</label><input id="sesWindowEnd" type="time" value="18:00" aria-label="Ses window end" /></div>
+            <div><label class="filter-label">Weekdays only</label><select id="sesWeekdaysOnly" aria-label="Ses weekdays only"><option value="1">Yes</option><option value="0">No</option></select></div>
+            <div><label class="filter-label">Pause all sending</label><select id="sesPaused" aria-label="Ses paused"><option value="0">No — sending active</option><option value="1">Yes — paused</option></select></div>
+            <div><label class="filter-label">Spintax randomization</label><select id="sesSpintax" aria-label="Ses spintax"><option value="1">On</option><option value="0">Off</option></select></div>
+            <div><label class="filter-label">Global daily cap — all senders combined</label><input id="sesDailyLimit" type="number" min="1" max="50000" value="2000" aria-label="Ses daily limit" /></div>
+            <div><label class="filter-label">Auto-queue new carriers</label><select id="sesAutoQueue" aria-label="Ses auto queue"><option value="0">Off — manual only</option><option value="1">On — fill funnel daily</option></select></div>
+            <div><label class="filter-label">Auto-queue per day</label><input id="sesAutoQueueDaily" type="number" min="1" max="500" value="50" aria-label="Ses auto queue daily" /></div>
+            <div><label class="filter-label">Webhook URL — events posted as JSON</label><input id="sesWebhookUrl" type="url" placeholder="https://…" aria-label="https://" /></div>
             <div class="wide"><strong>Identity defaults</strong></div>
-            <div><label class="filter-label">Default sender name — for {{sender_name}} tag</label><input id="sesSenderName" placeholder="Stan" /></div>
-            <div><label class="filter-label">Reply-to inbox — lead replies land here</label><input id="sesReplyTo" placeholder="stan@truckprovider.com" /></div>
-            <div class="wide"><label class="filter-label">Postal address — required by law (CAN-SPAM), shown in every email footer</label><textarea id="sesPostalAddress" rows="3" placeholder="Required for CAN-SPAM"></textarea></div>
+            <div><label class="filter-label">Default sender name — for {{sender_name}} tag</label><input id="sesSenderName" placeholder="Stan" aria-label="Stan" /></div>
+            <div><label class="filter-label">Reply-to inbox — lead replies land here</label><input id="sesReplyTo" placeholder="stan@truckprovider.com" aria-label="stan@truckprovider.com" /></div>
+            <div class="wide"><label class="filter-label">Postal address — required by law (CAN-SPAM), shown in every email footer</label><textarea id="sesPostalAddress" rows="3" placeholder="Required for CAN-SPAM" aria-label="Required for CAN-SPAM"></textarea></div>
             <div class="wide"><strong>Testing</strong></div>
-            <div><label class="filter-label">Test recipient</label><input id="sesTestRecipient" placeholder="you@example.com" /></div>
-            <div style="display:none"><select id="sesProvider"><option value="ses" selected>AWS SES</option><option value="google_workspace">Google Workspace SMTP</option></select><input id="sesRegion" value="us-east-2" /><input id="sesSenderEmail" /><input id="sesSmtpUsername" /></div>
+            <div><label class="filter-label">Test recipient</label><input id="sesTestRecipient" placeholder="you@example.com" aria-label="you@example.com" /></div>
+            <div style="display:none"><select id="sesProvider" aria-label="Ses provider"><option value="ses" selected>AWS SES</option><option value="google_workspace">Google Workspace SMTP</option></select><input id="sesRegion" value="us-east-2" aria-label="Ses region" /><input id="sesSenderEmail" aria-label="Ses sender email" /><input id="sesSmtpUsername" aria-label="Ses smtp username" /></div>
           </div>
           <div class="form-actions ses-actions">
             <button id="saveSesBtn" class="button primary">Save settings</button>
@@ -580,17 +580,17 @@
           <div class="card-heading"><h3>Sender accounts — inbox rotation</h3></div>
           <div id="senderAccountsList" class="template-preview">Loading…</div>
           <div class="editor-form outreach-form">
-            <div><label class="filter-label">Label</label><input id="saLabel" placeholder="Inbox 2" /></div>
-            <div><label class="filter-label">Type</label><select id="saProvider"><option value="ses">SES identity — no mailbox needed</option><option value="smtp">SMTP mailbox (Gmail/IONOS…)</option></select></div>
-            <div><label class="filter-label">Sender email</label><input id="saEmail" placeholder="name@domain.com" /></div>
-            <div><label class="filter-label">Sender name</label><input id="saName" placeholder="Stan" /></div>
-            <div><label class="filter-label">Password / app password</label><input id="saPassword" type="password" placeholder="not needed for SES identities" /></div>
-            <div><label class="filter-label">Daily limit</label><input id="saDailyLimit" type="number" min="1" max="500" value="40" /></div>
-            <div><label class="filter-label">SMTP host</label><input id="saSmtpHost" placeholder="blank = Gmail · IONOS: smtp.ionos.com" /></div>
-            <div><label class="filter-label">SMTP port</label><input id="saSmtpPort" type="number" placeholder="465 SSL · 587 STARTTLS" /></div>
-            <div><label class="filter-label">IMAP host</label><input id="saImapHost" placeholder="blank = Gmail · IONOS: imap.ionos.com" /></div>
-            <div><label class="filter-label">IMAP port</label><input id="saImapPort" type="number" placeholder="993" /></div>
-            <div><label class="filter-label">Warmup ramp</label><select id="saWarmup"><option value="1">On — start 8/day, +4/day</option><option value="0">Off</option></select></div>
+            <div><label class="filter-label">Label</label><input id="saLabel" placeholder="Inbox 2" aria-label="Inbox 2" /></div>
+            <div><label class="filter-label">Type</label><select id="saProvider" aria-label="Sa provider"><option value="ses">SES identity — no mailbox needed</option><option value="smtp">SMTP mailbox (Gmail/IONOS…)</option></select></div>
+            <div><label class="filter-label">Sender email</label><input id="saEmail" placeholder="name@domain.com" aria-label="name@domain.com" /></div>
+            <div><label class="filter-label">Sender name</label><input id="saName" placeholder="Stan" aria-label="Stan" /></div>
+            <div><label class="filter-label">Password / app password</label><input id="saPassword" type="password" placeholder="not needed for SES identities" aria-label="not needed for SES identities" /></div>
+            <div><label class="filter-label">Daily limit</label><input id="saDailyLimit" type="number" min="1" max="500" value="40" aria-label="Sa daily limit" /></div>
+            <div><label class="filter-label">SMTP host</label><input id="saSmtpHost" placeholder="blank = Gmail · IONOS: smtp.ionos.com" aria-label="blank = Gmail · IONOS: smtp.ionos.com" /></div>
+            <div><label class="filter-label">SMTP port</label><input id="saSmtpPort" type="number" placeholder="465 SSL · 587 STARTTLS" aria-label="465 SSL · 587 STARTTLS" /></div>
+            <div><label class="filter-label">IMAP host</label><input id="saImapHost" placeholder="blank = Gmail · IONOS: imap.ionos.com" aria-label="blank = Gmail · IONOS: imap.ionos.com" /></div>
+            <div><label class="filter-label">IMAP port</label><input id="saImapPort" type="number" placeholder="993" aria-label="993" /></div>
+            <div><label class="filter-label">Warmup ramp</label><select id="saWarmup" aria-label="Sa warmup"><option value="1">On — start 8/day, +4/day</option><option value="0">Off</option></select></div>
           </div>
           <div class="form-actions ses-actions">
             <button id="addSenderAccountBtn" class="button primary">Add sender account</button>
@@ -601,7 +601,7 @@
         <div class="crm-card">
           <div class="card-heading"><h3>SES sending domains</h3></div>
           <div class="editor-form outreach-form">
-            <div><label class="filter-label">Domain to verify</label><input id="sesDomainInput" placeholder="truckprovider.net" /></div>
+            <div><label class="filter-label">Domain to verify</label><input id="sesDomainInput" placeholder="truckprovider.net" aria-label="truckprovider.net" /></div>
           </div>
           <div class="form-actions ses-actions"><button id="addSesDomainBtn" class="button primary">Verify domain with SES</button></div>
           <div id="sesDomainsList" class="template-preview">Loading…</div>
@@ -615,7 +615,7 @@
           <div class="card-heading"><h3>Global blocklist</h3></div>
           <div class="editor-form">
             <label class="filter-label">Emails or domains — one per line</label>
-            <textarea id="blocklistInput" rows="3" placeholder="badactor@gmail.com&#10;spammydomain.com"></textarea>
+            <textarea id="blocklistInput" rows="3" placeholder="badactor@gmail.com&#10;spammydomain.com" aria-label="badactor@gmail.com&#10;spammydomain.com"></textarea>
           </div>
           <div class="form-actions"><button id="addBlocklistBtn" class="button primary">Block these</button><span id="blocklistStatus" class="muted" style="margin-left:10px"></span></div>
           <p class="help-text">Blocked entries never receive email again — enforced at enqueue and send time across all funnels. Emails also cancel anything already queued.</p>
@@ -623,47 +623,47 @@
         <div class="crm-card">
           <div class="card-heading"><h3>Outreach automation</h3></div>
           <div class="editor-form outreach-form">
-            <div><label class="filter-label">Out-of-office pause (days, no return date found)</label><input id="setOooPauseDays" type="number" min="1" max="60" value="10" /></div>
-            <div><label class="filter-label">Out-of-office max pause (days cap)</label><input id="setOooMaxDays" type="number" min="5" max="90" value="30" /></div>
-            <div><label class="filter-label">Duplicate window (days, same template+address)</label><input id="setDupeWindow" type="number" min="1" max="120" value="30" /></div>
-            <div><label class="filter-label">Shared-address threshold (filing agents)</label><input id="setSharedThreshold" type="number" min="2" max="20" value="3" /></div>
+            <div><label class="filter-label">Out-of-office pause (days, no return date found)</label><input id="setOooPauseDays" type="number" min="1" max="60" value="10" aria-label="Set ooo pause days" /></div>
+            <div><label class="filter-label">Out-of-office max pause (days cap)</label><input id="setOooMaxDays" type="number" min="5" max="90" value="30" aria-label="Set ooo max days" /></div>
+            <div><label class="filter-label">Duplicate window (days, same template+address)</label><input id="setDupeWindow" type="number" min="1" max="120" value="30" aria-label="Set dupe window" /></div>
+            <div><label class="filter-label">Shared-address threshold (filing agents)</label><input id="setSharedThreshold" type="number" min="2" max="20" value="3" aria-label="Set shared threshold" /></div>
           </div>
           <div class="form-grid" style="margin-top:12px">
-            <div><label class="filter-label">Allowed portal users (comma-separated emails)</label><input id="setAllowedUsers" type="text" value="stan@truckprovider.com" /></div>
-            <div><label class="filter-label">No "Re:" prefix states (comma-separated)</label><input id="setNoReStates" type="text" value="WA" /></div>
-            <div><label class="filter-label">Excluded states — never emailed (comma-separated)</label><input id="setExcludedStates" type="text" placeholder="e.g. CA,NY" /></div>
-            <div><label class="filter-label">WA strict subjects</label><select id="setWaStrict"><option value="1">On — block deceptive subjects</option><option value="0">Off — override</option></select></div>
+            <div><label class="filter-label">Allowed portal users (comma-separated emails)</label><input id="setAllowedUsers" type="text" value="stan@truckprovider.com" aria-label="Set allowed users" /></div>
+            <div><label class="filter-label">No "Re:" prefix states (comma-separated)</label><input id="setNoReStates" type="text" value="WA" aria-label="Set no re states" /></div>
+            <div><label class="filter-label">Excluded states — never emailed (comma-separated)</label><input id="setExcludedStates" type="text" placeholder="e.g. CA,NY" aria-label="e.g. CA,NY" /></div>
+            <div><label class="filter-label">WA strict subjects</label><select id="setWaStrict" aria-label="Set wa strict"><option value="1">On — block deceptive subjects</option><option value="0">Off — override</option></select></div>
           </div>
           <div style="margin-top:12px">
             <label class="filter-label">Auto-queue daily share per status (%)</label>
             <div style="display:flex;flex-wrap:wrap;gap:12px;margin-top:6px">
-              <label>Active <input type="number" id="aqShareActive" min="0" max="100" value="70" style="width:64px" /></label>
-              <label>Pending <input type="number" id="aqSharePending" min="0" max="100" value="15" style="width:64px" /></label>
-              <label>Inactive <input type="number" id="aqShareInactive" min="0" max="100" value="10" style="width:64px" /></label>
-              <label>Other <input type="number" id="aqShareOther" min="0" max="100" value="5" style="width:64px" /></label>
+              <label>Active <input type="number" id="aqShareActive" min="0" max="100" value="70" style="width:64px" aria-label="Aq share active" /></label>
+              <label>Pending <input type="number" id="aqSharePending" min="0" max="100" value="15" style="width:64px" aria-label="Aq share pending" /></label>
+              <label>Inactive <input type="number" id="aqShareInactive" min="0" max="100" value="10" style="width:64px" aria-label="Aq share inactive" /></label>
+              <label>Other <input type="number" id="aqShareOther" min="0" max="100" value="5" style="width:64px" aria-label="Aq share other" /></label>
             </div>
           </div>
           <div style="margin-top:12px">
             <label class="filter-label">Funnel per authority status (blank = default funnel)</label>
             <div id="seqMapGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px;margin-top:6px"></div>
-            <label style="display:block;margin-top:8px"><input type="checkbox" id="switchFunnelOnChange" /> Switch funnel automatically when a lead's authority status changes</label>
+            <label style="display:block;margin-top:8px"><input type="checkbox" id="switchFunnelOnChange" aria-label="Switch funnel on change" /> Switch funnel automatically when a lead's authority status changes</label>
           </div>
           <div style="margin-top:12px">
             <label class="filter-label">Send to carriers by authority status</label>
             <div id="statusSwitches" style="display:flex;flex-wrap:wrap;gap:14px;margin-top:6px">
-              <label><input type="checkbox" id="ssActive" checked /> Active</label>
-              <label><input type="checkbox" id="ssPending" checked /> Pending</label>
-              <label><input type="checkbox" id="ssWithdrawn" checked /> Withdrawn</label>
-              <label><input type="checkbox" id="ssInactive" checked /> Inactive</label>
-              <label><input type="checkbox" id="ssRevoked" checked /> Revoked</label>
-              <label><input type="checkbox" id="ssNone" checked /> None</label>
-              <label><input type="checkbox" id="ssOther" checked /> Other</label>
+              <label><input type="checkbox" id="ssActive" checked aria-label="Ss active" /> Active</label>
+              <label><input type="checkbox" id="ssPending" checked aria-label="Ss pending" /> Pending</label>
+              <label><input type="checkbox" id="ssWithdrawn" checked aria-label="Ss withdrawn" /> Withdrawn</label>
+              <label><input type="checkbox" id="ssInactive" checked aria-label="Ss inactive" /> Inactive</label>
+              <label><input type="checkbox" id="ssRevoked" checked aria-label="Ss revoked" /> Revoked</label>
+              <label><input type="checkbox" id="ssNone" checked aria-label="Ss none" /> None</label>
+              <label><input type="checkbox" id="ssOther" checked aria-label="Ss other" /> Other</label>
             </div>
 
           <div style="margin-top:16px;border-top:1px solid var(--border,#333);padding-top:12px">
             <label class="filter-label"><strong>Phone do-not-call list</strong> — separate from the email blocklist</label>
             <p class="help-text">Numbers here never appear in the Call list or warm leads. Paste one per line to bulk-add (also accepts the national registry flat-file format when you register). Numbers scrubbed 31+ days ago are flagged.</p>
-            <textarea id="phoneDncText" rows="3" placeholder="2125551234&#10;3125559876" style="width:100%"></textarea>
+            <textarea id="phoneDncText" rows="3" placeholder="2125551234&#10;3125559876" style="width:100%" aria-label="2125551234&#10;3125559876"></textarea>
             <div style="display:flex;gap:10px;margin-top:6px;align-items:center">
               <button id="phoneDncAddBtn" class="button secondary" type="button">Add numbers</button>
               <span id="phoneDncStats" class="muted" style="font-size:12px"></span>
@@ -672,9 +672,9 @@
           <div style="margin-top:16px;border-top:1px solid var(--border,#333);padding-top:12px">
             <label class="filter-label"><strong>Alerts</strong> — email and text when something breaks</label>
             <div class="form-grid" style="margin-top:6px">
-              <div><label class="filter-label">SMS number for alerts (E.164, e.g. +1…)</label><input id="alertSmsNumber" type="tel" placeholder="+12135551234" /></div>
-              <div><label class="filter-label">Email alerts</label><select id="alertEmailEnabled"><option value="1">On</option><option value="0">Off</option></select></div>
-              <div><label class="filter-label">SMS alerts</label><select id="alertSmsEnabled"><option value="1">On</option><option value="0">Off</option></select></div>
+              <div><label class="filter-label">SMS number for alerts (E.164, e.g. +1…)</label><input id="alertSmsNumber" type="tel" placeholder="+12135551234" aria-label="+12135551234" /></div>
+              <div><label class="filter-label">Email alerts</label><select id="alertEmailEnabled" aria-label="Alert email enabled"><option value="1">On</option><option value="0">Off</option></select></div>
+              <div><label class="filter-label">SMS alerts</label><select id="alertSmsEnabled" aria-label="Alert sms enabled"><option value="1">On</option><option value="0">Off</option></select></div>
             </div>
             <p class="help-text">Alerts: worker stall, auto-pauses, empty queue, bounce/complaint spikes, positive replies waiting over 1 hour, backup/refresh failures, disk over 80%. One alert per event. Public monitor endpoint: /health</p>
           </div>
@@ -698,7 +698,7 @@
           <h2>Audit log</h2>
           <p>Who did what — logins, exports, settings changes, blocklist edits, bulk actions, broadcasts, deletions.</p>
         </div>
-        <div class="section-actions"><select id="auditFilter" class="input" style="width:auto"><option value="">All actions</option></select></div>
+        <div class="section-actions"><select id="auditFilter" class="input" style="width:auto" aria-label="Audit filter"><option value="">All actions</option></select></div>
       </div>
       <div id="auditFeed"><div class="empty">Loading…</div></div>
     </section>
@@ -711,20 +711,20 @@
     <div id="onboardBlock" class="drawer-section" style="display:none;padding:10px;border-top:1px solid var(--border,#333)">
       <h4 style="margin:4px 0">Onboarding</h4>
       <div class="onboard-checks" style="font-size:13px">
-        <label><input type="checkbox" id="obAgreementSent"/> Agreement sent</label>
-        <label><input type="checkbox" id="obAgreementSigned"/> Agreement signed</label>
-        <label><input type="checkbox" id="obW9"/> W-9 received</label>
-        <label><input type="checkbox" id="obInsurance"/> Insurance certificate</label>
-        <label><input type="checkbox" id="obAuthority"/> Authority verified</label>
-        <label><input type="checkbox" id="obFirstLoad"/> First load</label>
+        <label><input type="checkbox" id="obAgreementSent" aria-label="Ob agreement sent"> Agreement sent</label>
+        <label><input type="checkbox" id="obAgreementSigned" aria-label="Ob agreement signed"> Agreement signed</label>
+        <label><input type="checkbox" id="obW9" aria-label="Ob w9"> W-9 received</label>
+        <label><input type="checkbox" id="obInsurance" aria-label="Ob insurance"> Insurance certificate</label>
+        <label><input type="checkbox" id="obAuthority" aria-label="Ob authority"> Authority verified</label>
+        <label><input type="checkbox" id="obFirstLoad" aria-label="Ob first load"> First load</label>
       </div>
       <div style="display:flex;gap:8px;margin-top:6px;align-items:center">
-        <input type="date" id="obSignedDate" title="Signed date"/>
-        <input type="number" id="obRevenue" placeholder="Revenue $" step="0.01" style="width:100px"/>
+        <input type="date" id="obSignedDate" title="Signed date" aria-label="Ob signed date">
+        <input type="number" id="obRevenue" placeholder="Revenue $" step="0.01" style="width:100px" aria-label="Revenue $">
         <button id="obSaveBtn" class="btn btn-sm">Save</button>
       </div>
       <div id="obDocs" style="margin-top:6px;font-size:12px"></div>
-      <input type="file" id="obFileInput" style="margin-top:4px;font-size:12px"/>
+      <input type="file" id="obFileInput" style="margin-top:4px;font-size:12px" aria-label="Ob file input">
     </div>
   </aside>
 
@@ -734,8 +734,8 @@
       <div class="modal-card" style="max-width:620px">
         <div class="modal-head"><h3>Import leads</h3><button type="button" class="modal-close" data-close="importModal">×</button></div>
         <p class="help-text">Paste CSV or upload a file. Columns: <strong>email, company, officer/first name, phone, state</strong> — only email is required. A header row is auto-detected. Duplicates, invalid addresses, and blocklisted entries are skipped. Imported leads enter the main funnel as queued.</p>
-        <input type="file" id="importFile" accept=".csv,.txt" style="margin-bottom:10px" />
-        <textarea id="importText" rows="9" placeholder="email,company,officer,phone,state&#10;john@abchauling.com,ABC Hauling,John Smith,5551234567,IL" style="width:100%"></textarea>
+        <input type="file" id="importFile" accept=".csv,.txt" style="margin-bottom:10px" aria-label="Import file" />
+        <textarea id="importText" rows="9" placeholder="email,company,officer,phone,state&#10;john@abchauling.com,ABC Hauling,John Smith,5551234567,IL" style="width:100%" aria-label="email,company,officer,phone,state&#10;john@abchauling.com,ABC Hauling,John Smith,5551234567,IL"></textarea>
         <div id="importResult" class="help-text" style="margin-top:8px"></div>
         <div style="display:flex;gap:10px;margin-top:12px">
           <button id="importSubmitBtn" class="button primary" type="button">Import into funnel</button>

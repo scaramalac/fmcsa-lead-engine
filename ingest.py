@@ -760,6 +760,18 @@ def run_ingest(months: int = 9, refresh: bool = False, include_authority_only: b
             log(f"Status history: {n_hist:,} recorded changes")
     except Exception as exc:
         log(f"WARNING: status history diff failed: {exc}")
+    try:
+        t0 = time.time()
+        conn.execute("DROP TABLE IF EXISTS leads_fts")
+        conn.execute("CREATE VIRTUAL TABLE leads_fts USING fts5(legal_name, dba_name, dot_number, docket_number, email_address, phone, cell_phone, company_officer)")
+        conn.execute(
+            "INSERT INTO leads_fts(rowid, legal_name, dba_name, dot_number, docket_number, email_address, phone, cell_phone, company_officer) "
+            "SELECT rowid, coalesce(legal_name,''), coalesce(dba_name,''), coalesce(dot_number,''), coalesce(docket_number,''), coalesce(email_address,''), coalesce(phone,''), coalesce(cell_phone,''), coalesce(company_officer,'') FROM leads"
+        )
+        conn.commit()
+        log(f"FTS index rebuilt in {time.time()-t0:.0f}s")
+    except Exception as exc:
+        log(f"WARNING: FTS rebuild failed: {exc}")
     conn.close()
     os.replace(BUILD_DB_PATH, DB_PATH)
     log(f"Wrote {written:,} leads to {DB_PATH}")
