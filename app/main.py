@@ -550,17 +550,20 @@ def health(request: Request):
 
 
 @app.get("/api/audit-log")
-def audit_log_api(action: str = "", limit: int = 200):
+def audit_log_api(action: str = "", limit: int = 200, offset: int = 0):
     from app import authx
     import sqlite3 as _sq
     conn = _sq.connect(str(OUTREACH_DB_PATH), timeout=15)
     conn.row_factory = _sq.Row
     try:
         authx.ensure_auth_schema(conn)
+        off = max(0, int(offset or 0))
         if action:
-            rows = conn.execute("SELECT * FROM audit_log WHERE action=? ORDER BY id DESC LIMIT ?", (action, min(limit, 1000))).fetchall()
+            rows = conn.execute("SELECT * FROM audit_log WHERE action=? ORDER BY id DESC LIMIT ? OFFSET ?", (action, min(limit, 1000), off)).fetchall()
+            total = conn.execute("SELECT count(*) FROM audit_log WHERE action=?", (action,)).fetchone()[0]
         else:
-            rows = conn.execute("SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (min(limit, 1000),)).fetchall()
+            rows = conn.execute("SELECT * FROM audit_log ORDER BY id DESC LIMIT ? OFFSET ?", (min(limit, 1000), off)).fetchall()
+            total = conn.execute("SELECT count(*) FROM audit_log").fetchone()[0]
         actions = [r[0] for r in conn.execute("SELECT DISTINCT action FROM audit_log ORDER BY action").fetchall()]
         out_rows = [dict(r) for r in rows]
         try:
@@ -574,7 +577,7 @@ def audit_log_api(action: str = "", limit: int = 200):
             pass
         if "alert" not in actions:
             actions.append("alert")
-        return {"rows": out_rows[:250], "actions": actions}
+        return {"rows": out_rows, "total": total[:250], "actions": actions}
     finally:
         conn.close()
 

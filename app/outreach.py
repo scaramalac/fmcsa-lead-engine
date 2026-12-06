@@ -712,7 +712,7 @@ def list_outreach_leads(
 
 
 @router.get("/api/outreach/activity")
-def outreach_activity(limit: int = Query(100)):
+def outreach_activity(limit: int = Query(100), offset: int = Query(0)):
     conn = connect()
     try:
         conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
@@ -721,11 +721,12 @@ def outreach_activity(limit: int = Query(100)):
             """
             SELECT oe.dot_number, oe.event_type, oe.notes, oe.created_at, coalesce(l.legal_name, '') company
             FROM outreach_events oe LEFT JOIN fmcsa.leads l ON l.dot_number = oe.dot_number
-            ORDER BY oe.id DESC LIMIT ?
+            ORDER BY oe.id DESC LIMIT ? OFFSET ?
             """,
-            (min(max(limit, 10), 500),),
+            (min(max(limit, 10), 500), max(0, offset)),
         )
-        return {"rows": data}
+        total = conn.execute("SELECT count(*) FROM outreach_events").fetchone()[0]
+        return {"rows": data, "total": total}
     finally:
         conn.close()
 

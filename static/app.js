@@ -1837,12 +1837,14 @@ function runSpamCheck() {
 
 
 
+let auditPage = 0;
+const AUDIT_PAGE_SIZE = 200;
 async function loadAudit() {
   const box = $('auditFeed');
   if (!box) return;
   const action = $('auditFilter')?.value || '';
   try {
-    const data = await fetchJson('/api/audit-log?limit=200' + (action ? '&action=' + encodeURIComponent(action) : ''));
+    const data = await fetchJson('/api/audit-log?limit=' + AUDIT_PAGE_SIZE + '&offset=' + (auditPage * AUDIT_PAGE_SIZE) + (action ? '&action=' + encodeURIComponent(action) : ''));
     const sel = $('auditFilter');
     if (sel && sel.options.length <= 1) {
       (data.actions || []).forEach(a => {
@@ -1850,27 +1852,47 @@ async function loadAudit() {
         o.value = a; o.textContent = a;
         sel.appendChild(o);
       });
-      sel.addEventListener('change', () => loadAudit().catch(() => {}));
+      sel.addEventListener('change', () => { auditPage = 0; loadAudit().catch(() => {}); });
     }
-    box.innerHTML = (data.rows || []).map(r =>
+    const rowsHtml = (data.rows || []).map(r =>
       `<div class="activity-row"><span class="activity-time">${esc(fmtCT(r.created_at, true) + ' CT')}</span><span class="activity-dot">◈</span><span class="activity-notes"><strong>${esc(r.action)}</strong> — ${esc(r.email || 'unknown')}${r.detail ? ' · ' + esc((r.detail || '').slice(0,150)) : ''}</span></div>`
     ).join('') || '<div class="empty">No audit entries yet.</div>';
+    const total = data.total || 0;
+    const pages = Math.max(1, Math.ceil(total / AUDIT_PAGE_SIZE));
+    const pg = `<div class="activity-pager" style="display:flex;gap:10px;align-items:center;margin-top:8px">
+      <button class="button secondary small" id="auditPrev" ${auditPage <= 0 ? 'disabled' : ''}>← Newer</button>
+      <span class="muted">page ${auditPage + 1} of ${pages} · ${total.toLocaleString()} entries</span>
+      <button class="button secondary small" id="auditNext" ${auditPage >= pages - 1 ? 'disabled' : ''}>Older →</button></div>`;
+    box.innerHTML = rowsHtml + pg;
+    $('auditPrev')?.addEventListener('click', () => { if (auditPage > 0) { auditPage--; loadAudit().catch(() => {}); } });
+    $('auditNext')?.addEventListener('click', () => { auditPage++; loadAudit().catch(() => {}); });
   } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
 }
 
 
+let activityPage = 0;
+const ACT_PAGE_SIZE = 150;
 async function loadActivity() {
   loadAudit().catch(() => {});
   const box = $('activityFeed');
   if (!box) return;
   box.innerHTML = '<div class="empty">Loading…</div>';
   try {
-    const data = await fetchJson('/api/outreach/activity?limit=150');
+    const data = await fetchJson('/api/outreach/activity?limit=' + ACT_PAGE_SIZE + '&offset=' + (activityPage * ACT_PAGE_SIZE));
     const iconMap = {sent:'✉', reply_received:'↩', auto_queued:'＋', bulk_status_change:'⇄', email_validation_failed:'⚠'};
-    box.innerHTML = (data.rows || []).map(r => {
+    const rowsHtml = (data.rows || []).map(r => {
       const icon = iconMap[r.event_type] || '·';
       return `<div class="activity-row"><span class="activity-time">${esc(fmtCT(r.created_at, true) + ' CT')}</span><span class="activity-dot">${icon}</span><span class="activity-notes"><strong>${esc(r.event_type)}</strong> — ${esc(r.company || r.dot_number || '')}${r.notes ? ' · ' + esc((r.notes || '').slice(0,150)) : ''}</span></div>`;
     }).join('') || '<div class="empty">No activity yet.</div>';
+    const total = data.total || 0;
+    const pages = Math.max(1, Math.ceil(total / ACT_PAGE_SIZE));
+    const pg = `<div class="activity-pager" style="display:flex;gap:10px;align-items:center;margin-top:8px">
+      <button class="button secondary small" id="actPrev" ${activityPage <= 0 ? 'disabled' : ''}>← Newer</button>
+      <span class="muted">page ${activityPage + 1} of ${pages} · ${total.toLocaleString()} events</span>
+      <button class="button secondary small" id="actNext" ${activityPage >= pages - 1 ? 'disabled' : ''}>Older →</button></div>`;
+    box.innerHTML = rowsHtml + pg;
+    $('actPrev')?.addEventListener('click', () => { if (activityPage > 0) { activityPage--; loadActivity().catch(() => {}); } });
+    $('actNext')?.addEventListener('click', () => { activityPage++; loadActivity().catch(() => {}); });
   } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
 }
 
