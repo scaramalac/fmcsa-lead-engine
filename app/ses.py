@@ -3185,27 +3185,54 @@ def compute_lead_scores(conn) -> int:
                 "SELECT coalesce(sum(click_count),0) c FROM sent_messages WHERE dot_number=?", (dot,)
             ).fetchone()
             replies = conn.execute("SELECT classification FROM replies WHERE dot_number=?", (dot,)).fetchall()
-            fit = conn.execute("SELECT power_units, authority_grant_date FROM fmcsa.leads WHERE dot_number=?", (dot,)).fetchone()
-            score = 0
-            opens = int(eng["human_opens"] or 0) if eng else 0
-            score += min(opens * 8, 40)
-            clicks = int((clicks_row["c"] if clicks_row else 0) or 0)
-            score += min(clicks * 20, 40)
+            fit = conn.execute("SELECT power_units, authority_status, authority_grant_date, email_address FROM fmcsa.leads WHERE dot_number=?", (dot,)).fetchone()
+            # approved weights: reply-driven; opens near-zero (bot noise); recency multiplier on engagement
             classifications = [r["classification"] for r in replies]
+            engagement = 0
             if any(c.startswith("positive") for c in classifications):
-                score += 30
+                engagement += 50
             elif classifications:
-                score += 12
+                engagement += 25
+            clicks = int((clicks_row["c"] if clicks_row else 0) or 0)
+            engagement += min(clicks * 30, 30)
+            opens = int(eng["human_opens"] or 0) if eng else 0
+            engagement += min(opens * 2, 6)
+            # recency of last engagement decays intent: <7d x1.0, <30d x0.5, older x0.2
+            mult = 1.0
+            if engagement > 0:
+                last = conn.execute(
+                    "SELECT max(coalesce(replied_at,''), coalesce(clicked_at,''), coalesce(opened_at,'')) latest FROM sent_messages WHERE dot_number=?",
+                    (dot,),
+                ).fetchone()
+                latest = (last["latest"] if last else "") or ""
+                days = 999
+                if latest:
+                    try:
+                        from datetime import datetime as _dt
+                        ed = _dt.fromisoformat(str(latest).replace("Z", "").split(".")[0])
+                        days = (_dt.utcnow() - ed).days
+                    except Exception:
+                        days = 999
+                mult = 1.0 if days < 7 else (0.5 if days < 30 else 0.2)
+            score = int(round(engagement * mult))
             if fit:
                 try:
-                    if int(fit["power_units"] or 0) == 1:
+                    pu = int(fit["power_units"] or 0)
+                    ast = ""
+                    try:
+                        ast = (fit["authority_status"] or "").lower()
+                    except Exception:
+                        ast = ""
+                    has_email = bool((fit["email_address"] or "").strip())
+                    if ast == "active" and 1 <= pu <= 5 and has_email:
                         score += 10
+                    elif ast == "pending":
+                        score += 5
                 except Exception:
                     pass
-                gd = fit["authority_grant_date"] or ""
-                if gd >= "2025-06-01":
-                    score += 5
-            if any(c in ("not_interested", "negative") for c in classifications) or lead["status"] in ("not_interested", "do_not_contact", "bounced", "unsubscribed"):
+            if any(c in ("not_interested", "negative") for c in classifications) or any("out_of_office" in c or c == "ooo" for c in classifications):
+                score -= 10
+            if lead["status"] in ("not_interested", "do_not_contact", "bounced", "unsubscribed"):
                 score = 0
             score = min(100, max(0, score))
             if int(lead["score"] or 0) != score:
