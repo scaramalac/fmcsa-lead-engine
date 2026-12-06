@@ -2462,6 +2462,31 @@ function wireCrmEvents() {
     else if (triageIdx >= 0 && k === 'e') { triageClick('.reply-expand'); }
   });
 
+  // badge counts correct regardless of which tabs have been opened
+  async function refreshBadgeCounts() {
+    try {
+      const [tasks, callList, replies, inbound] = await Promise.all([
+        fetchJson('/api/outreach/tasks').catch(() => null),
+        fetchJson('/api/outreach/call-list').catch(() => null),
+        fetchJson('/api/ses/replies?limit=200').catch(() => null),
+        fetchJson('/api/inbound-leads').catch(() => null),
+      ]);
+      const todayStr = new Date().toISOString().slice(0, 10);
+      if (tasks) {
+        const rows = tasks.rows || [];
+        tasksDueCount = rows.filter(t => t.due_date && t.due_date <= todayStr).length;
+        tabCounts.tasksView = rows.length;
+      }
+      if (callList) tabCounts.calllistView = (callList.rows || []).length;
+      if (replies) tabCounts.inboxView = (replies.rows || []).filter(r => inboxMatches(r, 'needs')).length;
+      if (inbound) tabCounts.inboundView = (inbound.rows || []).filter(r => r.status === 'new').length;
+      refreshTabCountSpans();
+      updateNavBadges();
+    } catch (e) {}
+  }
+  refreshBadgeCounts();
+  setInterval(refreshBadgeCounts, 120000);
+
   pollNotifs();
   setInterval(pollNotifs, 60000);
 
