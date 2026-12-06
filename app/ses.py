@@ -3736,9 +3736,16 @@ def track_open(token: str, request: Request):
                         is_bot = True
                 except Exception:
                     pass
+            prev_bot = int(row["bot_open"] or 0)
+            if not is_bot:
+                new_bot = 0  # any human open clears the flag permanently
+            elif prev_bot == 0 and row["opened_at"]:
+                new_bot = 0  # human opened before; later scanner noise must not re-flag
+            else:
+                new_bot = 1
             conn.execute(
-                "UPDATE sent_messages SET opened_at=coalesce(opened_at,?),open_count=coalesce(open_count,0)+1,last_opened_at=?,bot_open=max(coalesce(bot_open,0),?),user_agent=case when coalesce(user_agent,'')='' then ? else user_agent end WHERE id=?",
-                (ts, ts, 1 if is_bot else 0, ua[:500], row["id"]),
+                "UPDATE sent_messages SET opened_at=coalesce(opened_at,?),open_count=coalesce(open_count,0)+1,last_opened_at=?,bot_open=?,user_agent=case when coalesce(user_agent,'')='' then ? else user_agent end WHERE id=?",
+                (ts, ts, new_bot, ua[:500], row["id"]),
             )
             if first_open and not is_bot:
                 record_event(conn, row["dot_number"], "email_opened", "email", row["template_id"], row["sequence_id"], row["recipient"])
@@ -4523,14 +4530,25 @@ def period_stats(period: str = "today"):
         row = conn.execute(
             """
             SELECT count(*) sent,
-                   sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened,
                    sum(case when replied_at is not null then 1 else 0 end) replied,
-                   sum(case when bounced_at is not null then 1 else 0 end) bounced,
-                   sum(case when clicked_at is not null then 1 else 0 end) clicked
+                   sum(case when bounced_at is not null then 1 else 0 end) bounced
             FROM sent_messages WHERE status='sent' AND created_at>=? AND created_at<?
             """,
             (since, until or "2999-01-01"),
         ).fetchone()
+        # opens/clicks counted by when they HAPPENED (a click today on a send from
+        # yesterday still counts as today's activity), human opens only
+        oc = conn.execute(
+            """
+            SELECT sum(case when opened_at is not null and opened_at>=? and opened_at<? and coalesce(bot_open,0)=0 then 1 else 0 end) opened,
+                   sum(case when clicked_at is not null and clicked_at>=? and clicked_at<? then 1 else 0 end) clicked
+            FROM sent_messages WHERE status='sent'
+            """,
+            (since, until or "2999-01-01", since, until or "2999-01-01"),
+        ).fetchone()
+        row = dict(row)
+        row["opened"] = int((oc["opened"] if oc else 0) or 0)
+        row["clicked"] = int((oc["clicked"] if oc else 0) or 0)
         replies_period = conn.execute("SELECT count(*) c FROM replies WHERE created_at>=? AND created_at<?", (since, until or "2999-01-01")).fetchone()["c"]
         positive = conn.execute("SELECT count(*) c FROM replies WHERE created_at>=? AND created_at<? AND classification IN ('positive','positive-auto')", (since, until or "2999-01-01")).fetchone()["c"]
         inbound = 0

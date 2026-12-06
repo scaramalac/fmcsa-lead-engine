@@ -214,9 +214,10 @@ def test_bot_open_logic_source_guard():
     2) sticky bot flag that later human opens could never clear"""
     import pathlib
     src = (pathlib.Path(__file__).parent.parent / "app" / "ses.py").read_text()
-    assert "total_seconds() < 30" in src, "bot time heuristic missing/weakened"
+    assert "total_seconds() < 90" in src, "bot time heuristic missing/weakened"
     assert "total_seconds() < 300" not in src, "over-aggressive 5min heuristic is back"
-    assert "when ?=0 then 0 else coalesce(bot_open,0) end" in src, "human opens can no longer clear the bot flag"
+    assert "new_bot = 0  # any human open clears the flag permanently" in src, "human opens can no longer clear the bot flag"
+    assert "chrome/42" in src, "scanner UA patterns missing"
 
 
 def test_mime_encoded_subjects_decoded():
