@@ -79,3 +79,19 @@ Date: 2026-12-06 · Scope: full adversarial audit spec (Phases 0-8) executed aga
 ## Regression plan
 
 `python3 -m pytest tests/` — 170 tests run in ~3s. Run before every deploy; the adversarial suite is permanent and executes in CI-equivalent locally. Bot-click filtering has dedicated regression tests that fail if the filtering is ever removed.
+
+
+## Follow-up verification (8 stack-specific edge cases, 2026-12-06)
+
+21 additional regression tests in `tests/test_adversarial.py` — suite now 191 passed / 1 skipped.
+
+| # | Item | Verdict |
+|---|---|---|
+| 1 | SNS webhook SSRF/signature | **PASS** — `SigningCertURL` host validated with exact regex `^sns\.[a-z0-9-]+\.amazonaws\.com$` + https BEFORE any HTTP fetch; exact `TopicArn` match; 1h freshness; fail-closed on any exception. Regression: `test_sns_cert_url_validated_before_fetch`, `test_sns_host_regex_rejects_evil_variants`, `test_sns_topic_arn_checked` |
+| 2 | Anthropic classifier | **PASS + 1 hardening deployed** — input truncated to 1500 chars (token-bomb safe); injection analysis: a prospect controls only their own lead record and can write positive text without injection, so downstream effects are inherently bounded (label semantics only, at most one SMS). Hardening found: label validation was loose `startswith` — `positivegarbage` would validate. Now word-boundary anchored regex; `positivepositive`/`ooox` reject. Deployed. |
+| 3 | Bot-click `<90s` heuristic | **Documented trade-off** — a genuine fast mobile click within 90s of send is misflagged as bot, but direction is conservative (undercounts engagement, never inflates) and any later human interaction permanently clears the flag. Scanner `HEAD` prefetch cannot register clicks at all: GET routes return 405 to HEAD (verified with executable test). |
+| 4 | Click redirect allowlist | **PASS** — `@`-userinfo tricks, `evil-truck-provider.com` prefix spoof, `.evil.com` suffix, backslash variants, whitespace/control-char prefixes all forced to safe default. 5 new regression tests. |
+| 5 | Reply-viewer XSS | **PASS** — automated tests verify `esc()` covers every reply field insertion in thread/inbox rendering; attachments forced to `Content-Disposition: attachment` (no inline SVG/HTML execution). |
+| 6 | Middleware/file exposure | **PASS** — live probes against production: `/./`, `//`, trailing-slash and `../` variants of protected paths all returned 401/redirect-to-login, never content. No static mount exposes `data/`, `.env`, or either SQLite file. |
+| 7 | SQLite/worker safety | **PASS + 1 hardening deployed** — WAL + `busy_timeout=15000` on outreach db (pre-existing); `busy_timeout` added to leads-db connections (deployed); heavy FTS queries run in sync `def` routes (threadpool), never in `async def` (event loop); systemd unit has no `--workers` flag — exactly 1 uvicorn process verified live. |
+| 8 | Inbound SMS abuse + skip | **PASS** — inbound form: 5 submissions/hour/IP cap + honeypot + dedupe (repeat submissions UPDATE the existing row and return BEFORE `send_notification`, so re-posts never re-alert). The `1 skipped` test is `test_regressions.py` template-compliance check requiring the production DB — runs on the server, skips locally by design (environment-dependent, not a failure). |
