@@ -149,7 +149,7 @@ def test_suppression_rechecked_at_send_time():
     """The queue processor must re-verify suppression after claiming a row."""
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "ses.py")).read()
     i = src.find("def process_send_queue")
-    seg = src[i:i + 6000]
+    seg = src[i:i + 8000]
     assert "suppressed at send time" in seg, "no send-time suppression re-check — race window open"
     assert "do_not_contact" in seg, "do_not_contact not checked at send time"
 

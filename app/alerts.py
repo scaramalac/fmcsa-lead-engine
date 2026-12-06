@@ -160,6 +160,10 @@ def evaluate(conn, settings, fmcsa_path: str) -> dict:
                 hour_budget = hourly_send_budget(settings, total_budget, already_today)
                 if sends_this_hour(conn) + in_flight >= hour_budget:
                     caps_exhausted = True
+                else:
+                    from app.ses import hour_pace_allowance
+                    if sends_this_hour(conn) + in_flight >= hour_pace_allowance(hour_budget):
+                        caps_exhausted = True
         except Exception:
             caps_exhausted = False
         stall = False

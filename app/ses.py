@@ -1991,6 +1991,16 @@ def hourly_send_budget(settings: dict[str, str], total_budget: int, sent_today_c
     return max(1, int(max(base, min(catchup, base * 3))))
 
 
+def hour_pace_allowance(hour_budget: int, now=None) -> int:
+    """Pro-rated share of the hourly budget available this far into the hour,
+    so sends spread evenly across 60 minutes instead of bursting at minute 0."""
+    if now is None:
+        from app.clock import now_utc
+        now = now_utc()
+    elapsed_min = now.minute + now.second / 60.0
+    return max(1, int(hour_budget * elapsed_min / 60.0))
+
+
 def sends_this_hour(conn: sqlite3.Connection) -> int:
     from app.clock import now_utc
     hour_start = now_utc().replace(minute=0, second=0, microsecond=0)
@@ -2042,14 +2052,19 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
         total_budget = daily_send_budget(conn, settings)
         already_today = int((today_stat["total"] if today_stat else 0) or 0)
         hour_budget = hourly_send_budget(settings, total_budget, already_today)
+        pace_cap = hour_pace_allowance(hour_budget)
         if sends_this_hour(conn) >= hour_budget:
             return {"processed": 0, "items": [], "deferred": f"paced: hourly budget {hour_budget} reached (spreading {total_budget}/day across window)"}
+        if sends_this_hour(conn) >= pace_cap:
+            return {"processed": 0, "items": [], "deferred": f"paced: minute allowance {pace_cap}/{hour_budget} reached — spreading sends evenly across the hour"}
         for _ in range(max(1, min(max_items, 20))):
             ts_now = now_iso()
             in_flight = int((conn.execute("SELECT count(*) c FROM send_queue WHERE status='processing'").fetchone()["c"] or 0))
             if int((conn.execute("SELECT count(*) c FROM sent_messages WHERE status='sent' AND created_at>=?", (ct_midnight_utc(),)).fetchone()["c"] or 0)) + in_flight >= total_budget:
                 break
             if sends_this_hour(conn) + in_flight >= hour_budget:
+                break
+            if sends_this_hour(conn) + in_flight >= hour_pace_allowance(hour_budget):
                 break
             claim = conn.execute(
                 """
