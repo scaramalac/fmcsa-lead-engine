@@ -612,3 +612,96 @@ def test_inbound_rate_limited_and_deduped():
     dup_idx = seg.find('"duplicate": True')
     notif_idx = seg.find("send_notification")
     assert dup_idx != -1 and notif_idx != -1 and dup_idx < notif_idx or "return" in seg[dup_idx:notif_idx], "duplicate path may still notify"
+
+
+# ---------- reply threading / alias matching (spec C) ----------
+
+def test_match_thread_dot_via_headers(conn):
+    conn.execute(
+        "INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,provider_message_id,tracking_token,status,error,created_at,rfc_message_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("DOTT1", 1, 1, 1, "lead@example.com", "s", "b", "m", "tok", "sent", "", now_iso(), "<abc123@truckproviderusa.com>"),
+    )
+    conn.commit()
+
+    class FakeMsg:
+        def __init__(self, headers):
+            self._h = headers
+        def get(self, k):
+            return self._h.get(k)
+
+    msg = FakeMsg({"In-Reply-To": "<abc123@truckproviderusa.com>"})
+    assert ses_mod.match_thread_dot(conn, msg) == "DOTT1"
+    msg2 = FakeMsg({"References": "<other@x.com> <abc123@truckproviderusa.com>"})
+    assert ses_mod.match_thread_dot(conn, msg2) == "DOTT1"
+    msg3 = FakeMsg({"In-Reply-To": "<unrelated@elsewhere.com>"})
+    assert ses_mod.match_thread_dot(conn, msg3) == ""
+
+
+def test_reply_from_alias_stops_sequence(conn):
+    """Prospect replying from a DIFFERENT address must still stop their sequence,
+    when the reply carries thread headers pointing at our message."""
+    conn.execute(
+        "INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,provider_message_id,tracking_token,status,error,created_at,rfc_message_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("DOTT2", 1, 1, 1, "original@example.com", "s", "b", "m", "tok2", "sent", "", now_iso(), "<orig456@truckproviderusa.com>"),
+    )
+    conn.execute(
+        "INSERT INTO send_queue(dot_number,recipient,subject,body,status,scheduled_at,created_at,updated_at,step_order,sequence_id) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        ("DOTT2", "original@example.com", "s", "b", "pending", now_iso(), now_iso(), now_iso(), 2, 1),
+    )
+    conn.commit()
+    dot = ses_mod.mark_reply_by_dot(conn, "DOTT2", "alias@different.com", False)
+    assert dot == "DOTT2"
+    row = conn.execute("SELECT status FROM send_queue WHERE dot_number='DOTT2'").fetchone()
+    assert row["status"] == "cancelled", "alias reply did not stop the sequence"
+
+
+def test_plus_address_normalization():
+    assert ses_mod.normalize_plus_address("John+work@Gmail.com") == "john@gmail.com"
+    assert ses_mod.normalize_plus_address("plain@gmail.com") == "plain@gmail.com"
+    assert ses_mod.normalize_plus_address("") == ""
+
+
+# ---------- merge-tag fallback (spec H) ----------
+
+def test_merge_tag_missing_field_renders_empty_not_literal():
+    lead = {"legal_name": "ACME"}  # no company_officer
+    out = render_text("Hi {{officer_first_name}}, quick question", lead, {})
+    assert "{{" not in out, "literal merge tag leaked into send"
+    out2 = render_text("{{unknown_field_xyz}} end", lead, {})
+    assert "{{" not in out2 and "unknown_field" not in out2
+
+
+def test_unsubscribe_url_not_resolved_at_render_time():
+    out = render_text("click {{unsubscribe_url}}", {}, {})
+    assert "{{unsubscribe_url}}" in out, "unsubscribe placeholder must survive render for send-time substitution"
+
+
+# ---------- DNS validation at send time (spec C) ----------
+
+def test_domain_validated_at_send_not_only_save():
+    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "ses.py")).read()
+    i = src.find("def process_send_queue")
+    seg = src[i:i + 14000]
+    assert "validate_domain_for_sending" in seg, "domain DNS not re-verified at send time"
+    assert "invalid domain" in seg.lower(), "invalid-domain sends not cancelled"
+
+
+# ---------- crash-resume idempotency (spec C) ----------
+
+def test_stale_processing_rows_requeued():
+    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "ses.py")).read()
+    i = src.find("def process_send_queue")
+    seg = src[i:i + 2000]
+    assert "recovered after worker restart" in seg, "no orphan recovery — crash mid-send strands rows"
+    assert "clockts('-30 minutes')" in seg
+
+
+def test_send_recorded_only_after_provider_accept():
+    """sent_messages insert must come AFTER the provider call — no phantom 'sent' rows for
+    mail that never left. Residual risk documented: provider-accepted-but-response-lost
+    can duplicate on requeue (inherent to email)."""
+    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "ses.py")).read()
+    i = src.find("def process_send_queue")
+    send_idx = src.find("message_id = send_email(", i)
+    record_idx = src.find("INSERT INTO sent_messages", send_idx)
+    assert send_idx != -1 and record_idx != -1 and send_idx < record_idx

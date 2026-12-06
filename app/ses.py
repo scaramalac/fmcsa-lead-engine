@@ -1566,6 +1566,62 @@ def pause_steps_for_ooo(conn: sqlite3.Connection, dot: str, resume: datetime) ->
     return len(rows_pending)
 
 
+def match_thread_dot(conn: sqlite3.Connection, msg) -> str:
+    """Match an inbound reply to the original lead via In-Reply-To/References headers
+    against stored RFC Message-IDs. Alias-proof: works even when the prospect replies
+    from a different address than the one we sent to."""
+    refs = ((msg.get("In-Reply-To") or "") + " " + (msg.get("References") or ""))[:4000]
+    for rid in re.findall(r"<[^<>\s]+>", refs)[:6]:
+        try:
+            row = conn.execute("SELECT dot_number FROM sent_messages WHERE rfc_message_id=? AND status='sent' LIMIT 1", (rid,)).fetchone()
+        except Exception:
+            row = None
+        if row:
+            return row["dot_number"]
+    return ""
+
+
+def normalize_plus_address(email: str) -> str:
+    """user+tag@example.com -> user@example.com for reply matching only."""
+    e = (email or "").strip().lower()
+    if "@" not in e:
+        return e
+    local, dom = e.rsplit("@", 1)
+    if "+" in local:
+        local = local.split("+", 1)[0]
+    return local + "@" + dom
+
+
+def mark_reply_by_dot(conn: sqlite3.Connection, dot: str, sender: str, ooo: bool, text: str = "") -> str:
+    """Header-verified reply: same effects as mark_reply/mark_reply_ooo but keyed on the
+    thread-matched dot instead of the sender address."""
+    match = conn.execute(
+        "SELECT * FROM sent_messages WHERE dot_number=? AND status='sent' ORDER BY id DESC LIMIT 1",
+        (dot,),
+    ).fetchone()
+    if not match:
+        return ""
+    ts = now_iso()
+    if ooo:
+        conn.execute("UPDATE sent_messages SET ooo_at=? WHERE id=? AND ooo_at IS NULL", (ts, match["id"]))
+        resume = ooo_resume_dt(conn, text)
+        n = pause_steps_for_ooo(conn, dot, resume)
+        record_event(conn, dot, "ooo_auto", "email", match["template_id"], match["sequence_id"], f"Out-of-office from {sender} (thread-matched) — paused, {n} steps shifted")
+        return dot
+    conn.execute("UPDATE sent_messages SET replied_at=? WHERE id=? AND replied_at IS NULL", (ts, match["id"]))
+    existing = conn.execute("SELECT dot_number FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
+    if existing:
+        conn.execute("UPDATE outreach_leads SET status='replied',updated_at=? WHERE dot_number=?", (ts, dot))
+    else:
+        conn.execute(
+            "INSERT INTO outreach_leads(dot_number,status,assigned_campaign,notes,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+            (dot, "replied", "inbox-monitor", "", ts, ts),
+        )
+    conn.execute("UPDATE send_queue SET status='cancelled',error='recipient replied',updated_at=? WHERE dot_number=? AND status='pending'", (ts, dot))
+    record_event(conn, dot, "reply_detected", "email", match["template_id"], match["sequence_id"], f"Reply from {sender} (thread-matched alias)")
+    return dot
+
+
 def mark_reply(conn: sqlite3.Connection, sender: str) -> str:
     match = conn.execute(
         "SELECT * FROM sent_messages WHERE lower(recipient)=lower(?) AND status='sent' ORDER BY id DESC LIMIT 1",
@@ -1698,7 +1754,16 @@ def imap_poll_once() -> dict[str, Any]:
                         elif sender and sender != username.lower() and "auto-reply" not in subject and "automatic reply" not in subject and "out of office" not in subject:
                             fresh_text_early = strip_quoted_reply(payload_text)
                             ooo_early = bool(OOO_REPLY_RE.search(fresh_text_early or "") or OOO_REPLY_RE.search(subject or ""))
-                            reply_dot = mark_reply_ooo(conn, sender, fresh_text_early) if ooo_early else mark_reply(conn, sender)
+                            thread_dot = match_thread_dot(conn, msg)
+                            reply_dot = ""
+                            if thread_dot:
+                                reply_dot = mark_reply_by_dot(conn, thread_dot, sender, ooo_early, fresh_text_early)
+                            if not reply_dot:
+                                sender_norm = normalize_plus_address(sender)
+                                if sender_norm != sender:
+                                    reply_dot = mark_reply_ooo(conn, sender_norm, fresh_text_early) if ooo_early else mark_reply(conn, sender_norm)
+                            if not reply_dot:
+                                reply_dot = mark_reply_ooo(conn, sender, fresh_text_early) if ooo_early else mark_reply(conn, sender)
                             if reply_dot:
                                 result["replies"] += 1
                                 snippet = re.sub(r"\s+", " ", payload_text).strip()[:400]
