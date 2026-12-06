@@ -4119,7 +4119,7 @@ async def receive_ses_events(request: Request):
         conn.close()
 
 
-BOT_UA_RE = re.compile(r"(bot|crawler|spider|scan|barracuda|proofpoint|mimecast|sophos|forcepoint|trendmicro|googleimageproxy|chrome/42\.0\.2311\.135|edge/12\.246|^mozilla/5\.0$|^$)", re.IGNORECASE)
+BOT_UA_RE = re.compile(r"(bot|crawler|spider|scan|barracuda|proofpoint|mimecast|sophos|forcepoint|trendmicro|googleimageproxy|defender|zscaler|bitdefender|avast|kaspersky|sucuri|curl/|wget|python-requests|java/|chrome/42\.0\.2311\.135|edge/12\.246|^mozilla/5\.0$|^$)", re.IGNORECASE)
 
 
 @router.get("/api/track/open/{token}.gif")

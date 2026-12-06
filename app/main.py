@@ -72,6 +72,31 @@ app.include_router(outreach_router)
 app.include_router(ses_router)
 from app.onboarding_api import router as onboarding_router
 app.include_router(onboarding_router)
+
+ALLOWED_ORIGIN_SUFFIXES = ("truck-provider.com", "localhost", "127.0.0.1")
+
+
+@app.middleware("http")
+async def csrf_origin_guard(request: Request, call_next):
+    """State-changing requests with an Origin header must come from our own sites.
+    SameSite=Lax does not protect against sibling subdomains — this does."""
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        origin = (request.headers.get("origin") or "").strip()
+        if origin:
+            try:
+                from urllib.parse import urlparse
+                host = (urlparse(origin).hostname or "").lower()
+            except Exception:
+                host = ""
+            if not host or not any(host == sfx or host.endswith("." + sfx) for sfx in ALLOWED_ORIGIN_SUFFIXES):
+                try:
+                    print(f"CSRF ORIGIN REJECTED: {origin} {request.method} {request.url.path}", flush=True)
+                except Exception:
+                    pass
+                from fastapi.responses import JSONResponse
+                return JSONResponse({"detail": "cross-origin request rejected"}, status_code=403)
+    return await call_next(request)
+
 app.include_router(google_auth_router)
 
 

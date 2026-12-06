@@ -2917,11 +2917,13 @@ function wireInbox() {
   document.addEventListener('keydown', e => {
     if (!document.getElementById('inboxView') || document.getElementById('inboxView').classList.contains('hidden')) return;
     if (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT') return;
-    const rows = inboxRows.filter(r => inboxMatches(r, inboxFilter));
-    if (!rows.length) return;
-    const idx = rows.findIndex(r => r.id === inboxSelected);
-    if (e.key === 'j' && idx < rows.length - 1) selectInboxThread(rows[idx + 1].id);
-    if (e.key === 'k' && idx > 0) selectInboxThread(rows[idx - 1].id);
+    const domRows = [...document.querySelectorAll('#inboxList .inbox-item')];
+    if (!domRows.length) return;
+    const ids = domRows.map(el => el.dataset.id);
+    let idx = ids.findIndex(id => id === String(inboxSelected));
+    const idAt = i => { const v = ids[i]; return v != null && v !== '' && v !== 'undefined' ? (isNaN(+v) ? v : +v) : null; };
+    if (e.key === 'j' && idx < ids.length - 1) { const v = idAt(idx + 1); if (v != null) { selectInboxThread(v); domRows[idx + 1]?.scrollIntoView({block:'nearest'}); } e.preventDefault(); }
+    if (e.key === 'k' && idx >= 0) { const v = idAt(idx - 1); if (v != null) { selectInboxThread(v); domRows[idx - 1]?.scrollIntoView({block:'nearest'}); } e.preventDefault(); }
     if (e.key === 'p' && inboxSelected) postJson('/api/ses/replies/classify', {reply_id: inboxSelected, classification: 'positive'}).then(() => loadInbox()).catch(() => {});
     if (e.key === 'n' && inboxSelected) postJson('/api/ses/replies/classify', {reply_id: inboxSelected, classification: 'negative'}).then(() => loadInbox()).catch(() => {});
     if (e.key === 'x' && inboxSelected) postJson('/api/ses/replies/classify', {reply_id: inboxSelected, classification: 'not_interested'}).then(() => loadInbox()).catch(() => {});

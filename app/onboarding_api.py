@@ -74,14 +74,29 @@ def save_onboarding(dot: str, payload: dict):
     finally:
         conn.close()
 
+ALLOWED_DOC_EXTS = {".pdf", ".jpg", ".jpeg", ".png", ".docx"}
+DOC_MAGIC = {
+    ".pdf": [b"%PDF"],
+    ".jpg": [b"\xff\xd8\xff"],
+    ".jpeg": [b"\xff\xd8\xff"],
+    ".png": [b"\x89PNG"],
+    ".docx": [b"PK\x03\x04"],
+}
+
+
 @router.post("/api/outreach/leads/{dot}/documents")
 async def upload_document(dot: str, file: UploadFile = File(...)):
     os.makedirs(DOCS_DIR, exist_ok=True)
     safe = "".join(c for c in (file.filename or "doc") if c.isalnum() or c in "._- ")[:100]
+    ext = os.path.splitext(safe)[1].lower()
+    if ext not in ALLOWED_DOC_EXTS:
+        raise HTTPException(status_code=400, detail=f"File type not allowed — PDF, JPG, PNG or DOCX only (got '{ext or 'no extension'}')")
     stored = f"{dot}_{int(datetime.now().timestamp())}_{safe}"
     content = await file.read()
     if len(content) > 25 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="File too large (25MB max)")
+    if len(content) < 8 or not any(content.startswith(m) for m in DOC_MAGIC.get(ext, [])):
+        raise HTTPException(status_code=400, detail="File content does not match its extension — upload rejected")
     with open(os.path.join(DOCS_DIR, stored), "wb") as f:
         f.write(content)
     conn = _conn()
