@@ -414,11 +414,7 @@ def require_primary_admin(request: Request) -> str:
         allowed = sorted(authx.allowed_emails(conn0))
     finally:
         conn0.close()
-    conn_s = connect()
-    try:
-        primary = (ses_settings(conn_s).get("primary_admin") or "").strip().lower()
-    finally:
-        conn_s.close()
+    primary = (ses_settings().get("primary_admin") or "").strip().lower()
     if not primary:
         primary = allowed[0] if allowed else ""
     caller = current_email(request)
@@ -464,7 +460,7 @@ def write_ses_settings(request: Request, payload: dict[str, Any]):
                 allowed = sorted(authx.allowed_emails(conn0))
             finally:
                 conn0.close()
-            primary = (ses_settings(conn).get("primary_admin") or "").strip().lower()
+            primary = (ses_settings().get("primary_admin") or "").strip().lower()
             if not primary:
                 primary = allowed[0] if allowed else ""
             caller = current_email(request)
@@ -477,8 +473,9 @@ def write_ses_settings(request: Request, payload: dict[str, Any]):
                     raise HTTPException(status_code=400, detail="the primary admin cannot be removed from allowed_users — transfer primary first")
         except HTTPException:
             raise
-        except Exception:
-            pass
+        except Exception as gate_err:
+            # fail closed: a broken gate must never silently allow privileged writes
+            raise HTTPException(status_code=500, detail=f"admin gate error: {type(gate_err).__name__}")
     out = save_settings(payload)
     try:
         from app import authx
