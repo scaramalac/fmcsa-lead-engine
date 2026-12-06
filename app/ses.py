@@ -3687,37 +3687,73 @@ def poll_ses_events(payload: dict[str, Any] | None = None):
 
 _SNS_SIGN_FIELDS_NOTIF = ("Message", "MessageId", "Subject", "Timestamp", "TopicArn", "Type")
 _SNS_SIGN_FIELDS_SUB = ("Message", "MessageId", "SubscribeURL", "Timestamp", "Token", "TopicArn", "Type")
+_SNS_CERT_CACHE: dict[str, tuple[float, bytes]] = {}
 
 
-def verify_sns_signature(payload: dict) -> bool:
-    """Verify an SNS message signature against its signing cert. Fail closed."""
+def _sns_expected_topic() -> str:
+    return os.environ.get("SNS_TOPIC_ARN") or "arn:aws:sns:us-east-2:536980719411:fmcsa-lead-engine-events"
+
+
+def _sns_fetch_cert(cert_url: str) -> bytes | None:
+    import urllib.request
+    from urllib.parse import urlparse
+    pu = urlparse(cert_url)
+    host = pu.hostname or ""
+    # exact host shape: sns.<region>.amazonaws.com — nothing else
+    if pu.scheme != "https" or not re.fullmatch(r"sns\.[a-z0-9-]+\.amazonaws\.com", host):
+        return None
+    now = time.time()
+    cached = _SNS_CERT_CACHE.get(cert_url)
+    if cached and cached[0] > now:
+        return cached[1]
     try:
-        import urllib.request
-        from urllib.parse import urlparse
-        from cryptography import x509
-        from cryptography.hazmat.primitives import hashes
-        from cryptography.hazmat.primitives.asymmetric import padding
-        cert_url = payload.get("SigningCertURL") or ""
-        pu = urlparse(cert_url)
-        if pu.scheme != "https" or not (pu.hostname or "").endswith("sns.amazonaws.com"):
-            return False
-        sig_b64 = payload.get("Signature") or ""
-        if not sig_b64:
-            return False
-        import base64
-        sig = base64.b64decode(sig_b64)
         req = urllib.request.Request(cert_url, headers={"User-Agent": "fmcsa-lead-engine/1.0"})
         with urllib.request.urlopen(req, timeout=10) as resp:
             pem = resp.read(20000)
+        _SNS_CERT_CACHE[cert_url] = (now + 86400, pem)
+        return pem
+    except Exception:
+        return None
+
+
+def verify_sns_signature(payload: dict) -> bool:
+    """Verify an SNS message: signature (v1 SHA1 / v2 SHA256), cert host, topic, freshness. Fail closed."""
+    try:
+        import base64
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+        if payload.get("TopicArn") != _sns_expected_topic():
+            return False
+        cert_url = payload.get("SigningCertURL") or ""
+        sig_b64 = payload.get("Signature") or ""
+        if not sig_b64:
+            return False
+        # freshness: reject messages older than 1 hour
+        ts_raw = payload.get("Timestamp") or ""
+        try:
+            msg_ts = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
+            import datetime as _dt
+            now_utc = datetime.now(_dt.timezone.utc)
+            if abs((now_utc - msg_ts).total_seconds()) > 3600:
+                return False
+        except Exception:
+            return False
+        pem = _sns_fetch_cert(cert_url)
+        if not pem:
+            return False
+        sig = base64.b64decode(sig_b64)
         cert = x509.load_pem_x509_certificate(pem)
         fields = _SNS_SIGN_FIELDS_SUB if payload.get("Type") in ("SubscriptionConfirmation", "UnsubscribeConfirmation") else _SNS_SIGN_FIELDS_NOTIF
         parts = []
         for f in fields:
             v = payload.get(f)
-            if v:
+            if v is not None and v != "":
                 parts.append(f + "\n" + str(v) + "\n")
         string_to_sign = "".join(parts).encode()
-        cert.public_key().verify(sig, string_to_sign, padding.PKCS1v15(), hashes.SHA1())
+        version = str(payload.get("SignatureVersion") or "1")
+        hash_alg = hashes.SHA256() if version == "2" else hashes.SHA1()
+        cert.public_key().verify(sig, string_to_sign, padding.PKCS1v15(), hash_alg)
         return True
     except Exception:
         return False

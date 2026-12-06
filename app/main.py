@@ -139,12 +139,15 @@ import re as _re_log
 
 
 class _QueryScrubFilter(_logging.Filter):
+    """Strip query strings from access-log lines without breaking uvicorn's 5-arg format."""
+
     def filter(self, record):
         try:
-            msg = record.getMessage()
-            if "?" in msg:
-                record.msg = _re_log.sub(r'((?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS) [^ ?"]+)\?[^ "]*', r"\1", msg)
-                record.args = ()
+            args = record.args
+            if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str) and "?" in args[2]:
+                mutable = list(args)
+                mutable[2] = args[2].split("?", 1)[0]
+                record.args = tuple(mutable)
         except Exception:
             pass
         return True
