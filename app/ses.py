@@ -46,6 +46,7 @@ SETTING_KEYS = {
     "sender_email",
     "reply_to",
     "postal_address",
+    "primary_admin",
     "test_recipient",
     "daily_limit",
     "webhook_token",
@@ -397,7 +398,7 @@ def read_ses_settings():
     return ses_settings()
 
 
-ADMIN_ONLY_KEYS = {"allowed_users", "notify_email", "alert_sms_number", "alert_email_enabled", "alert_sms_enabled", "daily_limit", "excluded_states", "wa_strict_subjects", "no_re_prefix_states", "postal_address"}
+ADMIN_ONLY_KEYS = {"allowed_users", "notify_email", "alert_sms_number", "alert_email_enabled", "alert_sms_enabled", "daily_limit", "excluded_states", "wa_strict_subjects", "no_re_prefix_states", "postal_address", "primary_admin"}
 
 
 @router.post("/api/ses/settings")
@@ -412,7 +413,9 @@ def write_ses_settings(request: Request, payload: dict[str, Any]):
                 allowed = sorted(authx.allowed_emails(conn0))
             finally:
                 conn0.close()
-            primary = allowed[0] if allowed else ""
+            primary = (ses_settings(conn).get("primary_admin") or "").strip().lower()
+            if not primary:
+                primary = allowed[0] if allowed else ""
             caller = current_email(request)
             if caller != primary:
                 raise HTTPException(status_code=403, detail=f"only the primary admin ({primary}) can change: {', '.join(sorted(sensitive))}")
