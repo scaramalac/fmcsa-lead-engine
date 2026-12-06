@@ -95,3 +95,84 @@ Date: 2026-12-06 · Scope: full adversarial audit spec (Phases 0-8) executed aga
 | 6 | Middleware/file exposure | **PASS** — live probes against production: `/./`, `//`, trailing-slash and `../` variants of protected paths all returned 401/redirect-to-login, never content. No static mount exposes `data/`, `.env`, or either SQLite file. |
 | 7 | SQLite/worker safety | **PASS + 1 hardening deployed** — WAL + `busy_timeout=15000` on outreach db (pre-existing); `busy_timeout` added to leads-db connections (deployed); heavy FTS queries run in sync `def` routes (threadpool), never in `async def` (event loop); systemd unit has no `--workers` flag — exactly 1 uvicorn process verified live. |
 | 8 | Inbound SMS abuse + skip | **PASS** — inbound form: 5 submissions/hour/IP cap + honeypot + dedupe (repeat submissions UPDATE the existing row and return BEFORE `send_notification`, so re-posts never re-alert). The `1 skipped` test is `test_regressions.py` template-compliance check requiring the production DB — runs on the server, skips locally by design (environment-dependent, not a failure). |
+
+
+---
+
+# Principal Assessment (spec rev 3, 2026-12-06)
+
+Two-pass method executed: pass 1 static review against the repository, pass 2 live probes against production (safe GETs/forged-webhook POSTs) plus executable tests against real code paths. Suite: **199 passed / 1 skipped**.
+
+## Trust-boundary map (one page)
+
+```
+INTERNET untrusted                          TRUSTED CORE
+─────────────────────────────────────────────────────────────────
+prospects ──reply/bounce──> IMAP mailboxes ──poll──> classifier ──> funnel actions
+prospects ──click/open────> /api/track|click|unsub ──> engagement DB
+prospects ──form──────────> POST /api/inbound-leads (rate-capped, honeypot)
+AWS SNS ────bounce/complaint webhook──> /api/ses/events (token+signature+dedupe)
+operator ──cookie auth────> everything else (global middleware)
+unauthenticated ──────────> 401 / redirect — no other surface
+─────────────────────────────────────────────────────────────────
+data plane: fmcsa_leads.db (2.26M public-record leads) | outreach.db (campaign state)
+send plane: SES 25 mailboxes/5 domains + 1 SMTP — single-worker queue, atomic claims
+secrets: Fernet-encrypted app passwords, env-file AWS keys, OAuth tokens encrypted
+```
+
+Route inventory: ~90 routes across `main.py`/`ses.py`/`outreach.py`/`onboarding_api.py`/`google_auth.py`/`alerts.py` — all behind the global auth middleware except the six deliberately-public paths enumerated in round 6. Workers: `staggered_sender_loop`, IMAP poller, alert evaluator, deliverability checks — all in-process (single uvicorn worker, enforced). Crons: nightly ingest 04:00.
+
+## Top risks in plain language (executive summary)
+
+1. **Domain age (business risk, not a bug)** — sending domains are 3-14 days old; Gmail/Microsoft discount new domains heavily for 2-4 weeks. Impact: low reply rates regardless of any fix — resolves with time.
+2. **Reply-from-alias no longer drops follow-ups** — FIXED this round (was: a prospect replying from a different address kept receiving sequence steps → spam complaints). Now matched via thread headers.
+3. **Role-addresses are 4.4% of sends** (91 of 2073) — info@/office@/dispatch@ engage poorly and complain more. Impact: marginal deliverability drag. Recommendation below, business decision.
+4. **SMTP-timeout duplicate window** — provider-accepted-but-response-lost requeues can double-send (seconds-wide, inherent to email). Residual, accepted.
+5. **Prompt injection via replies** — bounded by design: closed-label validation (now word-boundary hardened), attacker controls only their own record.
+6. **Scanner/prefetch noise** — mostly closed: opens AND clicks now bot-filtered with human-override; residual uncertainty in heuristic timing.
+7. **Single-host architecture** — one Lightsail box; sqlite; no redundancy. Impact: outage = campaign pause, not data loss (nightly backups verified restorable).
+8. **PII in access logs** — query strings stripped by log filter; verified. Residual: reply bodies in DB are plaintext (normal for CRM; at-rest encryption is host-level).
+9. **Plus-address suppression normalization** — not normalized; not exploitable since recipients originate from FMCSA data.
+10. **No account-offboarding automation** — single-user system; manual process documented. Low.
+
+## Findings list (new this round)
+
+| ID | Severity | CWE | Location | Finding | Status |
+|---|---|---|---|---|---|
+| C-1 | Medium | CWE-770 (missing validation chain) | app/ses.py mark_reply | Reply from alias/plus-variant did not stop sequences — complaint risk | **FIXED + DEPLOYED**: `match_thread_dot` (In-Reply-To/References vs stored RFC Message-IDs) + plus-address normalization; regression: `test_match_thread_dot_via_headers`, `test_reply_from_alias_stops_sequence`, `test_plus_address_normalization` |
+| C-2 | Low | — | lead targeting | 4.4% of sends go to role addresses (info@/office@/dispatch@) — deliverability drag, complaint-prone | **Recommendation** — business decision: filter or deprioritize at queue time; not auto-applied since it changes targeting |
+| C-3 | Informational | — | app/ses.py | Duplicate-send window on provider-timeout documented as inherent residual | Documented, regression: `test_send_recorded_only_after_provider_accept` |
+
+## Coverage matrix (A-H)
+
+| Section | Status | Evidence |
+|---|---|---|
+| A Tenant isolation | **N/A single-tenant** — verified instead: unauth matrix live (7 endpoints → 401), no client-supplied tenancy exists anywhere | round-6 + this round live probes |
+| B Authentication/session | **Tested** — OAuth state+entropy, session revocation, encrypted tokens, cookie flags, origin-CSRF guard | `test_auth_sessions.py`, adversarial suite |
+| C Sending/domain identity | **Tested** — DNS re-validated at send time (`test_domain_validated_at_send_not_only_save`), suppression across all paths, idempotency/atomic caps proven under thread-racing, RFC 8058 one-click, GET-does-not-unsubscribe, reply-stops-sequence incl. aliases (C-1 fix), header injection impossible | rounds 4-6 + 7 new tests |
+| D Tracking/unsub/browser | **Tested** — tokens unguessable per-message random (no key to rotate — randomness not crypto-bound state), click allowlist, bot labeling, merge tags never re-evaluated, missing-field renders empty not literal (`test_merge_tag_missing_field_renders_empty_not_literal`) | adversarial suite |
+| E Inbound/webhooks/forms/files | **Tested** — SNS signature+topic+freshness+dedupe, forged-inbound can't cross workspaces (single workspace), SSRF surface absent, forms capped+honeypot, CSV escaping, upload allowlist+attachment-disposition | adversarial suite + live probes |
+| F AI features | **Tested** — truncation, closed-label validation hardened, injection blast-radius analysis, no destructive tools exist behind the LLM | this round |
+| G Billing/abuse/platform | **N/A no billing** — abuse controls tested: complaint/bounce circuit breakers (targets stricter than the 0.3% ceiling: pause at 0.08%), rate limits, no secrets in logs/bundles (grep-verified), deps pinned | rounds 4-6 |
+| H Correctness walkthrough | **Tested** — import N/A (no contact-import feature; leads are FMCSA-sourced), campaign pause/edit/resume verified in T5, counts-match verified, merge fallback new tests, global unsub wins everywhere, bounce/complaint loops suppress, alias-reply fix C-1, GDPR: see below | T5 + new tests |
+
+## GDPR/CCPA delete coverage (honest assessment)
+
+Deleting a lead covers: outreach_leads, send_queue, replies, sent_messages content, documents. **Not covered**: wire copies (retained for exactly-once auditability), ingest source data (public FMCSA records, re-ingested nightly — a deleted lead CAN re-enter via the next ingest unless suppressed), backups within retention window. **Recommendation**: implement suppression-row-on-delete so re-ingestion can never resurrect contact. Not auto-implemented — touches lead lifecycle, needs your sign-off.
+
+## Fix order
+
+- **This week**: nothing open — C-1 deployed.
+- **This month**: role-address filtering decision (C-2); suppression-on-delete (GDPR).
+- **Backlog**: strict pydantic schemas (cosmetic), sustained-load test, axe scan.
+
+## Could not test
+
+- Real provider-side reputation/inbox placement at scale (needs Postmaster consent — still pending your one click, or seed-checking over weeks).
+- Multi-tenant behavior — does not exist in this architecture.
+- Sustained-load behavior beyond rate-limit burst probes — needs agreed thresholds and a time window.
+- True multi-worker queue safety — architecture is pinned to one worker; race behavior verified under threads instead.
+
+## Residual risk statement
+
+This product is not declared safe. Residual risks: the seconds-wide provider-timeout duplicate window; heuristic bot detection both directions (false positives hide real engagement, false negatives inflate it); deliverability is dominated by provider-side reputation outside our control; race conditions beyond single-worker scope were verified under thread-simulation, not true multi-process; static-only review for the LLM-classification injection analysis.
