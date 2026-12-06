@@ -258,6 +258,7 @@ function listBadges(items, cls='dark') {
 async function openDetail(dot) {
   loadOnboarding(dot);
   document.body.classList.add('drawer-open');
+  const _bd = $('drawerBackdrop'); if (_bd) _bd.style.pointerEvents = '';
   els.detailContent.innerHTML = '<div class="empty">Loading lead detail…</div>';
   try {
     const lead = await fetchJson('/api/leads/' + encodeURIComponent(dot));
@@ -420,7 +421,12 @@ function wireEvents() {
   els.drawerBackdrop.addEventListener('click', closeDrawer);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
 }
-function closeDrawer() { document.body.classList.remove('drawer-open'); }
+function closeDrawer() {
+  document.body.classList.remove('drawer-open');
+  const bd = $('drawerBackdrop');
+  if (bd) { bd.style.pointerEvents = 'none'; bd.style.opacity = ''; }
+}
+window.addEventListener('hashchange', () => closeDrawer());
 
 function updateRefreshUi(r) {
   if (!r) return;
@@ -665,9 +671,19 @@ async function captureSignedDetails(dot, lead) {
   } catch (e) { showError(e.message); }
 }
 
+
+function rewireClick(id, fn) {
+  const el = $(id);
+  if (el) el.onclick = fn;
+}
+function rewireChange(id, fn) {
+  const el = $(id);
+  if (el) el.onchange = fn;
+}
+
 function wireDetailCrm(lead) {
   const dot = lead.dot_number;
-  $('saveTagsBtn')?.addEventListener('click', async () => {
+  rewireClick('saveTagsBtn', async () => {
     const raw = ($('leadTagsInput')?.value || '').split(',').map(t => t.trim()).filter(Boolean);
     try {
       await postJson('/api/outreach/leads/' + dot + '/tags', {tags: raw});
@@ -685,10 +701,10 @@ function wireDetailCrm(lead) {
       loadLeads();
     } catch (e) { showError(e.message); }
   };
-  $('saveOutreachBtn')?.addEventListener('click', () => save());
-  $('queueLeadBtn')?.addEventListener('click', () => save({status: 'queued', event_type: 'queued'}, 'Lead queued'));
-  $('logContactBtn')?.addEventListener('click', () => save({status: 'contacted', last_contacted_at: new Date().toISOString(), event_type: 'contact_logged', channel: 'email'}, 'Contact logged'));
-  $('sendNowBtn')?.addEventListener('click', async () => {
+  rewireClick('saveOutreachBtn', () => save());
+  rewireClick('queueLeadBtn', () => save({status: 'queued', event_type: 'queued'}, 'Lead queued'));
+  rewireClick('logContactBtn', () => save({status: 'contacted', last_contacted_at: new Date().toISOString(), event_type: 'contact_logged', channel: 'email'}, 'Contact logged'));
+  rewireClick('sendNowBtn', async () => {
     const templateId = $('previewTemplate')?.value;
     if (!templateId) return showToast('Choose a template first');
     if (!window.confirm('Send this email now through the selected provider?')) return;
@@ -703,7 +719,7 @@ function wireDetailCrm(lead) {
     } catch (e) { showError(e.message); }
     finally { $('sendNowBtn').disabled = false; }
   });
-  $('removeOutreachBtn')?.addEventListener('click', async () => {
+  rewireClick('removeOutreachBtn', async () => {
     if (!window.confirm('Remove this lead from outreach? Notes and status will be deleted.')) return;
     try {
       await fetchJson('/api/outreach/leads/' + encodeURIComponent(dot), {method: 'DELETE'});
@@ -715,12 +731,12 @@ function wireDetailCrm(lead) {
     } catch (e) { showError(e.message); }
   });
   const templateSelect = $('previewTemplate');
-  templateSelect?.addEventListener('change', () => loadTemplatePreview(dot, templateSelect.value));
+  rewireChange('previewTemplate', () => loadTemplatePreview(dot, templateSelect.value));
   if (templateSelect?.value) loadTemplatePreview(dot, templateSelect.value);
-  $('drawerAddTaskBtn')?.addEventListener('click', async (ev) => {
+  rewireClick('drawerAddTaskBtn', async (ev) => {
     const note = ($('taskNote')?.value || '').trim();
     if (!note) return showToast('Write the task first');
-    const btn = ev.currentTarget;
+    const btn = $('drawerAddTaskBtn');
     if (btn._busy) return;
     btn._busy = true;
     try {
@@ -2920,7 +2936,7 @@ function wireTasks() {
     const dot = $('newTaskDot').value.trim();
     const dt = $('newTaskDate').value;
     if (!note) return showError('Task needs a note');
-    const btn = ev.currentTarget;
+    const btn = $('drawerAddTaskBtn');
     if (btn._busy) return;
     btn._busy = true;
     try {

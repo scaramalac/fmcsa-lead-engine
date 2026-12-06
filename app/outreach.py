@@ -499,7 +499,7 @@ def notifications(hours: int = 72):
         items = []
         try:
             for r in conn.execute(
-                "SELECT id, dot_number, sender, coalesce(subject,'') subject, coalesce(classification,'') cls, created_at FROM replies WHERE created_at >= datetime('now', ?) ORDER BY created_at DESC LIMIT 30",
+                "SELECT id, dot_number, sender, coalesce(subject,'') subject, coalesce(classification,'') cls, created_at FROM replies WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now', ?) ORDER BY created_at DESC LIMIT 30",
                 (cutoff,),
             ):
                 items.append({
@@ -511,7 +511,7 @@ def notifications(hours: int = 72):
             pass
         try:
             for r in conn.execute(
-                "SELECT id, coalesce(name,''), coalesce(email,''), created_at FROM inbound_leads WHERE created_at >= datetime('now', ?) ORDER BY created_at DESC LIMIT 20",
+                "SELECT id, coalesce(name,''), coalesce(email,''), created_at FROM inbound_leads WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now', ?) ORDER BY created_at DESC LIMIT 20",
                 (cutoff,),
             ):
                 items.append({"type": "inbound", "text": f"New application: {r[1] or r[2]}", "dot": None, "ts": r[3], "view": "inboundView"})
@@ -532,7 +532,7 @@ def notifications(hours: int = 72):
                                LEFT JOIN fmcsa.leads l ON l.dot_number = sh.dot_number
                                WHERE sh.field='authority_status' AND lower(coalesce(sh.new_value,''))='active'
                                  AND lower(coalesce(sh.old_value,'')) IN ('pending','')
-                                 AND sh.changed_at >= datetime('now', ?)
+                                 AND sh.changed_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now', ?)
                                ORDER BY sh.changed_at DESC LIMIT 20""",
                             (cutoff,),
                         ):
@@ -541,7 +541,7 @@ def notifications(hours: int = 72):
             pass
         try:
             for r in conn.execute(
-                "SELECT dot_number, count(*) c, max(opened_at) lasto FROM sent_messages WHERE opened_at >= datetime('now', ?) AND coalesce(bot_open,0)=0 GROUP BY dot_number HAVING c >= 2 ORDER BY lasto DESC LIMIT 15",
+                "SELECT dot_number, count(*) c, max(opened_at) lasto FROM sent_messages WHERE opened_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now', ?) AND coalesce(bot_open,0)=0 GROUP BY dot_number HAVING c >= 2 ORDER BY lasto DESC LIMIT 15",
                 (cutoff,),
             ):
                 items.append({"type": "hot", "text": f"Hot lead: DOT {r[0]} opened {r[1]}× — call them", "dot": r[0], "ts": r[2], "view": "calllistView"})
@@ -800,10 +800,10 @@ def upsert_signed_carrier(payload: dict[str, Any] = Body(...)):
                  payload.get("start_date") or "", float(payload.get("weekly_gross") or 0), payload.get("notes") or "", ts, ts),
             )
         conn.execute(
-            "INSERT INTO outreach_events(dot_number,event_type,notes,created_at) VALUES(?,?,?,datetime('now'))",
+            "INSERT INTO outreach_events(dot_number,event_type,notes,created_at) VALUES(?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'))",
             (dot, "carrier_signed", f"signed — {payload.get('trucks') or 1} truck(s), weekly gross {payload.get('weekly_gross') or 0}"),
         )
-        conn.execute("UPDATE outreach_leads SET status='signed', updated_at=datetime('now') WHERE dot_number=?", (dot,))
+        conn.execute("UPDATE outreach_leads SET status='signed', updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE dot_number=?", (dot,))
         conn.commit()
         return {"ok": True}
     finally:
@@ -1124,7 +1124,7 @@ async def create_inbound_lead(request: Request):
     try:
         conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute(
-            "SELECT id FROM inbound_leads WHERE ((lower(email)=lower(?) AND email != '') OR (phone=? AND phone != '')) AND created_at >= datetime('now','-30 days') LIMIT 1",
+            "SELECT id FROM inbound_leads WHERE ((lower(email)=lower(?) AND email != '') OR (phone=? AND phone != '')) AND created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now','-30 days') LIMIT 1",
             (email, phone),
         ).fetchone()
         if existing:
@@ -1258,7 +1258,7 @@ def set_lead_tags(dot_number: str, payload: dict[str, Any] = Body(...)):
     clean = sorted({str(t).strip().lower() for t in tags if str(t).strip()})[:20]
     conn = connect()
     try:
-        conn.execute("UPDATE outreach_leads SET tags=?, updated_at=datetime('now') WHERE dot_number=?", (",".join(clean), dot_number))
+        conn.execute("UPDATE outreach_leads SET tags=?, updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE dot_number=?", (",".join(clean), dot_number))
         conn.commit()
         return {"ok": True, "tags": clean}
     finally:
@@ -1348,6 +1348,7 @@ def ensure_phone_dnc(conn) -> None:
 def norm_phone(p: str) -> str:
     import re as _re
     p = _re.sub(r"\s*(ext\.?|extension|x)\s*\d+\s*$", "", (p or ""), flags=_re.I)
+    p = _re.sub(r"\s*#\s*\d+\s*$", "", p)
     digits = "".join(c for c in p if c.isdigit())
     if len(digits) == 11 and digits.startswith("1"):
         digits = digits[1:]

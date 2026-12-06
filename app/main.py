@@ -601,7 +601,7 @@ def refresh_worker():
     try:
         import sqlite3 as _sq
         rc_conn = _sq.connect(str(OUTREACH_DB_PATH), timeout=10)
-        rc_conn.execute("INSERT INTO settings(key,value,updated_at) VALUES('last_refresh_rc',?,datetime('now')) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at", (str(code),))
+        rc_conn.execute("INSERT INTO settings(key,value,updated_at) VALUES('last_refresh_rc',?,strftime('%Y-%m-%dT%H:%M:%SZ','now')) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at", (str(code),))
         rc_conn.commit()
         rc_conn.close()
     except Exception:

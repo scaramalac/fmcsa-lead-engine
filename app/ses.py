@@ -397,7 +397,7 @@ def read_ses_settings():
     return ses_settings()
 
 
-ADMIN_ONLY_KEYS = {"allowed_users", "notify_email", "alert_sms_number", "alert_email_enabled", "alert_sms_enabled"}
+ADMIN_ONLY_KEYS = {"allowed_users", "notify_email", "alert_sms_number", "alert_email_enabled", "alert_sms_enabled", "daily_limit", "excluded_states", "wa_strict_subjects", "no_re_prefix_states", "postal_address"}
 
 
 @router.post("/api/ses/settings")
@@ -416,6 +416,10 @@ def write_ses_settings(request: Request, payload: dict[str, Any]):
             caller = current_email(request)
             if caller != primary:
                 raise HTTPException(status_code=403, detail=f"only the primary admin ({primary}) can change: {', '.join(sorted(sensitive))}")
+            if "allowed_users" in sensitive:
+                newlist = (payload.get("allowed_users") or "")
+                if primary and primary not in [e.strip().lower() for e in newlist.split(",")]:
+                    raise HTTPException(status_code=400, detail="the primary admin cannot be removed from allowed_users — transfer primary first")
         except HTTPException:
             raise
         except Exception:
@@ -1214,7 +1218,7 @@ def ooo_resume_dt(conn: sqlite3.Connection, text: str) -> datetime:
     max_days = int(get_setting(conn, "ooo_max_days") or 30)
     now = datetime.utcnow()
     parsed = parse_ooo_return_date(text, now)
-    if parsed:
+    if parsed and parsed > now.date():
         resume = datetime.combine(next_business_day(parsed), datetime.min.time()) + timedelta(hours=9)
     else:
         resume = now + timedelta(days=pause_days)
@@ -1247,7 +1251,7 @@ def rebuild_email_counts(conn: sqlite3.Connection) -> int:
         conn.execute("DELETE FROM email_carrier_counts")
         conn.execute(
             "INSERT INTO email_carrier_counts(email,carriers,rebuilt_at) "
-            "SELECT lower(trim(email_address)), count(*), datetime('now') FROM fmcsa.leads "
+            "SELECT lower(trim(email_address)), count(*), strftime('%Y-%m-%dT%H:%M:%SZ','now') FROM fmcsa.leads "
             "WHERE email_address IS NOT NULL AND trim(email_address) != '' GROUP BY lower(trim(email_address))"
         )
         conn.commit()
@@ -1756,7 +1760,7 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
         conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
         conn.execute("CREATE TABLE IF NOT EXISTS blocklist (id INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT NOT NULL UNIQUE, kind TEXT NOT NULL DEFAULT 'email', reason TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)")
         stale = conn.execute(
-            "UPDATE send_queue SET status='pending',error='recovered after worker restart',updated_at=? WHERE status='processing' AND updated_at < datetime('now','-30 minutes')",
+            "UPDATE send_queue SET status='pending',error='recovered after worker restart',updated_at=? WHERE status='processing' AND updated_at < strftime('%Y-%m-%dT%H:%M:%SZ','now','-30 minutes')",
             (now_iso(),),
         ).rowcount
         if stale:
@@ -1773,7 +1777,7 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
         if today_stat and int(today_stat["total"] or 0) >= 10 and (int(today_stat["bnc"] or 0) / int(today_stat["total"])) > 0.08:
             return {"processed": 0, "items": [], "deferred": "auto-paused: bounce rate above 8% today"}
         rolling = conn.execute(
-            "SELECT count(*) total, sum(case when bounced_at is not null then 1 else 0 end) bnc, sum(case when complained_at is not null then 1 else 0 end) cmp FROM sent_messages WHERE status='sent' AND created_at >= datetime('now','-7 days')",
+            "SELECT count(*) total, sum(case when bounced_at is not null then 1 else 0 end) bnc, sum(case when complained_at is not null then 1 else 0 end) cmp FROM sent_messages WHERE status='sent' AND created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now','-7 days')",
         ).fetchone()
         if rolling and int(rolling["total"] or 0) >= 50:
             brate = int(rolling["bnc"] or 0) / int(rolling["total"])
@@ -1859,7 +1863,7 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     SELECT dot_number FROM sent_messages
                     WHERE lower(recipient)=lower(?) AND status='sent'
                       AND coalesce(template_id,-1)=coalesce(?, -1)
-                      AND created_at >= datetime('now', ?)
+                      AND created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now', ?)
                       AND dot_number != ? LIMIT 1
                     """,
                     (rcpt, claim["template_id"], f"-{dup_window} days", claim["dot_number"]),
@@ -2337,7 +2341,7 @@ def maybe_check_blacklists() -> None:
         if (get_setting(conn, "last_blacklist_check") or "") == today:
             return
         result = check_blacklists()
-        conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('last_blacklist_check',?,datetime('now'))", (today,))
+        conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('last_blacklist_check',?,strftime('%Y-%m-%dT%H:%M:%SZ','now'))", (today,))
         conn.commit()
         if result["any_listed"]:
             bad = [f"{r['domain']}: {', '.join(r['listed_on'])}" for r in result["results"] if r["listed_on"]]
@@ -2499,8 +2503,8 @@ def reengagement_sweep(conn=None) -> int:
             """SELECT ol.dot_number, l.email_address email, ol.sequence_id FROM outreach_leads ol
                JOIN fmcsa.leads l ON l.dot_number=ol.dot_number
                WHERE ol.status='nurture'
-                 AND (ol.paused_until IS NULL OR ol.paused_until='' OR ol.paused_until <= datetime('now'))
-                 AND ol.next_follow_up IS NOT NULL AND ol.next_follow_up != '' AND ol.next_follow_up <= datetime('now')
+                 AND (ol.paused_until IS NULL OR ol.paused_until='' OR ol.paused_until <= strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+                 AND ol.next_follow_up IS NOT NULL AND ol.next_follow_up != '' AND ol.next_follow_up <= strftime('%Y-%m-%dT%H:%M:%SZ','now')
                  AND l.email_address IS NOT NULL AND l.email_address != ''
                  AND COALESCE(ol.sequence_id,2)=2
                  AND NOT EXISTS (SELECT 1 FROM replies r WHERE r.dot_number=ol.dot_number)
@@ -2515,12 +2519,12 @@ def reengagement_sweep(conn=None) -> int:
                 continue
             conn.execute(
                 """UPDATE outreach_leads
-                   SET status='follow_up', current_step=0, next_follow_up=datetime('now'), updated_at=datetime('now')
+                   SET status='follow_up', current_step=0, next_follow_up=strftime('%Y-%m-%dT%H:%M:%SZ','now'), updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
                    WHERE dot_number=?""",
                 (row["dot_number"],),
             )
             conn.execute(
-                "INSERT INTO outreach_events(dot_number,event_type,notes,created_at) VALUES(?,?,?,datetime('now'))",
+                "INSERT INTO outreach_events(dot_number,event_type,notes,created_at) VALUES(?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'))",
                 (row["dot_number"], "reengage", "cooling period over — re-entered funnel step 1"),
             )
             count += 1
@@ -2546,19 +2550,19 @@ def positive_escalation(conn=None) -> int:
                FROM replies r
                JOIN outreach_leads ol ON ol.dot_number = r.dot_number
                WHERE r.classification='positive'
-                 AND r.created_at <= datetime('now','-20 hours')
-                 AND r.created_at >= datetime('now','-14 days')
+                 AND r.created_at <= strftime('%Y-%m-%dT%H:%M:%SZ','now','-20 hours')
+                 AND r.created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now','-14 days')
                  AND ol.status NOT IN ('negotiating','signed','active','do_not_contact')
                  AND NOT EXISTS (
                      SELECT 1 FROM outreach_events e
                      WHERE e.dot_number=r.dot_number AND e.event_type='positive_escalation'
-                       AND e.created_at >= datetime('now','-24 hours'))
+                       AND e.created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now','-24 hours'))
                LIMIT 20"""
         ).fetchall()
         count = 0
         for row in rows:
             conn.execute(
-                "INSERT INTO outreach_events(dot_number,event_type,notes,created_at) VALUES(?,?,?,datetime('now'))",
+                "INSERT INTO outreach_events(dot_number,event_type,notes,created_at) VALUES(?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'))",
                 (row["dot_number"], "positive_escalation", f"positive reply unworked since {row['reply_at']}"),
             )
             count += 1
@@ -2622,7 +2626,7 @@ def maybe_auto_queue() -> None:
         today = date.today().isoformat()
         if (get_setting(conn, "last_auto_queue_date") or "") == today:
             return
-        conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('last_auto_queue_date',?,datetime('now'))", (today,))
+        conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('last_auto_queue_date',?,strftime('%Y-%m-%dT%H:%M:%SZ','now'))", (today,))
         conn.commit()
     finally:
         conn.close()
@@ -2715,7 +2719,7 @@ def send_morning_digest(conn: sqlite3.Connection, settings: dict[str, str]) -> b
         SELECT lower(substr(sa.sender_email, instr(sa.sender_email,'@')+1)) d,
                count(sm.id) sent,
                sum(case when sm.bounced_at is not null then 1 else 0 end) bnc
-        FROM sender_accounts sa LEFT JOIN sent_messages sm ON sm.sender_account_id=sa.id AND sm.status='sent' AND sm.created_at >= datetime('now','-3 days')
+        FROM sender_accounts sa LEFT JOIN sent_messages sm ON sm.sender_account_id=sa.id AND sm.status='sent' AND sm.created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now','-3 days')
         WHERE sa.provider='ses' GROUP BY d
         """
     ).fetchall()
@@ -2971,7 +2975,7 @@ def check_send_stall(conn, settings: dict[str, str]) -> None:
                 stalled = True
         if stalled:
             conn.execute(
-                "INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('stall_alert_date',?,datetime('now'))", (today,)
+                "INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('stall_alert_date',?,strftime('%Y-%m-%dT%H:%M:%SZ','now'))", (today,)
             )
             conn.commit()
             send_notification(
@@ -3084,7 +3088,7 @@ def status_change_funnel_sweep() -> int:
         rows_out = conn.execute(
             """SELECT sh.dot_number, sh.new_value, sh.changed_at, ol.sequence_id FROM fmcsa.status_history sh
                JOIN outreach_leads ol ON ol.dot_number = sh.dot_number
-               WHERE sh.field='authority_status' AND sh.changed_at >= datetime('now','-2 days')
+               WHERE sh.field='authority_status' AND sh.changed_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now','-2 days')
                  AND ol.status NOT IN ('signed','active','not_interested','do_not_contact','closed')
                ORDER BY sh.changed_at DESC LIMIT 500"""
         ).fetchall()
@@ -3352,7 +3356,7 @@ def enforce_domain_health(conn: sqlite3.Connection) -> list[str]:
         stat = conn.execute(
             f"""SELECT count(*) total, sum(case when bounced_at is not null then 1 else 0 end) bnc
                 FROM sent_messages WHERE status='sent' AND sender_account_id IN ({placeholders})
-                AND created_at >= datetime('now','-3 days')""",
+                AND created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now','-3 days')""",
             ids,
         ).fetchone()
         total = int(stat["total"] or 0) if stat else 0
@@ -3390,7 +3394,7 @@ def enforce_status_health(conn: sqlite3.Connection) -> list[str]:
                       sum(case when sm.bounced_at is not null then 1 else 0 end) bnc,
                       sum(case when sm.complained_at is not null then 1 else 0 end) cmp
                FROM sent_messages sm JOIN fmcsa.leads l ON l.dot_number = sm.dot_number
-               WHERE sm.status='sent' AND sm.created_at >= datetime('now','-3 days')
+               WHERE sm.status='sent' AND sm.created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now','-3 days')
                GROUP BY lower(coalesce(l.authority_status,''))"""
         ).fetchall()
         for row in stats:
@@ -3500,6 +3504,12 @@ def record_inbound_message(conn: sqlite3.Connection, sender: str, subject: str, 
         "INSERT INTO replies(dot_number,sender,subject,snippet,account_email,classification,body,inbound_msg_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
         (reply_dot, sender, decode_mime_header(subject or "")[:200], snippet, account_email, cls, (payload_text or "")[:20000], (mid or "")[:200], now_iso()),
     )
+    if auto_negative and "@" in (sender or ""):
+        try:
+            suppress_email(conn, sender, "negative reply auto-suppressed")
+            record_event(conn, reply_dot, "negative_reply_suppressed", "email", None, None, f"Auto-suppressed {sender} — negative reply")
+        except Exception:
+            pass
     try:
         fire_webhook(settings, "reply_received", {"dot_number": reply_dot, "sender": sender, "classification": cls, "snippet": snippet[:200]})
     except Exception:
@@ -3671,18 +3681,66 @@ def poll_ses_events(payload: dict[str, Any] | None = None):
         conn.close()
 
 
+
+_SNS_SIGN_FIELDS_NOTIF = ("Message", "MessageId", "Subject", "Timestamp", "TopicArn", "Type")
+_SNS_SIGN_FIELDS_SUB = ("Message", "MessageId", "SubscribeURL", "Timestamp", "Token", "TopicArn", "Type")
+
+
+def verify_sns_signature(payload: dict) -> bool:
+    """Verify an SNS message signature against its signing cert. Fail closed."""
+    try:
+        import urllib.request
+        from urllib.parse import urlparse
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+        cert_url = payload.get("SigningCertURL") or ""
+        pu = urlparse(cert_url)
+        if pu.scheme != "https" or not (pu.hostname or "").endswith("sns.amazonaws.com"):
+            return False
+        sig_b64 = payload.get("Signature") or ""
+        if not sig_b64:
+            return False
+        import base64
+        sig = base64.b64decode(sig_b64)
+        req = urllib.request.Request(cert_url, headers={"User-Agent": "fmcsa-lead-engine/1.0"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            pem = resp.read(20000)
+        cert = x509.load_pem_x509_certificate(pem)
+        fields = _SNS_SIGN_FIELDS_SUB if payload.get("Type") in ("SubscriptionConfirmation", "UnsubscribeConfirmation") else _SNS_SIGN_FIELDS_NOTIF
+        parts = []
+        for f in fields:
+            v = payload.get(f)
+            if v:
+                parts.append(f + "\n" + str(v) + "\n")
+        string_to_sign = "".join(parts).encode()
+        cert.public_key().verify(sig, string_to_sign, padding.PKCS1v15(), hashes.SHA1())
+        return True
+    except Exception:
+        return False
+
 @router.post("/api/ses/events")
 async def receive_ses_events(request: Request):
     expected = os.environ.get("SES_WEBHOOK_TOKEN") or ses_settings().get("webhook_token")
     if not expected or request.query_params.get("token") != expected:
         raise HTTPException(status_code=401, detail="Invalid SES webhook token")
     payload = await request.json()
+    if not verify_sns_signature(payload):
+        raise HTTPException(status_code=401, detail="Invalid SNS signature")
+    msg_id = (payload.get("MessageId") or "")[:200]
     conn = connect()
     suppressed = 0
     event_type = payload.get("Type") or "unknown"
     detail: dict[str, Any] = {}
     try:
         conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        conn.execute("CREATE TABLE IF NOT EXISTS sns_dedupe (message_id TEXT PRIMARY KEY, created_at TEXT)")
+        if msg_id:
+            if conn.execute("SELECT 1 FROM sns_dedupe WHERE message_id=?", (msg_id,)).fetchone():
+                conn.commit()
+                return {"ok": True, "event_type": event_type, "suppressed": 0, "deduplicated": True}
+            conn.execute("INSERT INTO sns_dedupe(message_id,created_at) VALUES(?,?)", (msg_id, now_iso()))
+            conn.execute("DELETE FROM sns_dedupe WHERE created_at < strftime('%Y-%m-%dT%H:%M:%SZ','now','-7 days')")
         raw = json.dumps(payload)[:20000]
         conn.execute("INSERT INTO ses_events(event_type,payload,created_at) VALUES(?,?,?)", (event_type, raw, now_iso()))
         if payload.get("Type") == "SubscriptionConfirmation":
@@ -3941,7 +3999,7 @@ def list_replies(limit: int = 50):
             """,
             (limit,),
         )
-        unread = conn.execute("SELECT count(*) FROM replies WHERE created_at >= datetime('now','-2 days')").fetchone()[0]
+        unread = conn.execute("SELECT count(*) FROM replies WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now','-2 days')").fetchone()[0]
         return {"rows": data, "recent_count": int(unread)}
     finally:
         conn.close()
@@ -4091,7 +4149,7 @@ def ses_analytics(period: str = "all"):
                    sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened,
                    sum(case when replied_at is not null then 1 else 0 end) replied,
                    sum(case when bounced_at is not null then 1 else 0 end) bounced
-            FROM sent_messages WHERE status='sent' AND created_at >= datetime('now','-14 days')
+            FROM sent_messages WHERE status='sent' AND created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now','-14 days')
             GROUP BY day ORDER BY day DESC
             """,
         )
@@ -4469,7 +4527,7 @@ def open_heatmap():
         rows_out = conn.execute(
             """
             SELECT opened_at FROM sent_messages
-            WHERE opened_at IS NOT NULL AND coalesce(bot_open,0)=0 AND opened_at >= datetime('now','-45 days')
+            WHERE opened_at IS NOT NULL AND coalesce(bot_open,0)=0 AND opened_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now','-45 days')
             """
         ).fetchall()
         # hour x weekday grid, times stored UTC — convert to CT (UTC-6 standard)
@@ -4710,7 +4768,7 @@ def analytics_by_status(days: int = 30):
             for pr in conn.execute(
                 """SELECT lower(coalesce(l.authority_status,'')) st, count(*) c
                    FROM replies rp JOIN fmcsa.leads l ON l.dot_number = rp.dot_number
-                   WHERE rp.classification IN ('positive','positive-auto') AND rp.created_at >= datetime('now', ?)
+                   WHERE rp.classification IN ('positive','positive-auto') AND rp.created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now', ?)
                    GROUP BY lower(coalesce(l.authority_status,''))""",
                 (cutoff,),
             ).fetchall():
@@ -4724,7 +4782,7 @@ def analytics_by_status(days: int = 30):
                       sum(case when sm.complained_at is not null then 1 else 0 end) complaints,
                       sum(case when sm.replied_at is not null then 1 else 0 end) replies
                FROM sent_messages sm JOIN fmcsa.leads l ON l.dot_number = sm.dot_number
-               WHERE sm.status='sent' AND sm.created_at >= datetime('now', ?)
+               WHERE sm.status='sent' AND sm.created_at >= strftime('%Y-%m-%dT%H:%M:%SZ','now', ?)
                GROUP BY lower(coalesce(l.authority_status,''))""",
             (cutoff,),
         ).fetchall():
