@@ -163,7 +163,7 @@ def init_outreach_db() -> None:
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS idx_send_queue_due ON send_queue(status,scheduled_at);
+
             CREATE TABLE IF NOT EXISTS sender_accounts (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 label TEXT NOT NULL DEFAULT '',
@@ -176,11 +176,6 @@ def init_outreach_db() -> None:
                 enabled INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS idx_outreach_status ON outreach_leads(status);
-            CREATE INDEX IF NOT EXISTS idx_events_dot ON outreach_events(dot_number, created_at);
-            CREATE INDEX IF NOT EXISTS idx_sent_messages_created ON sent_messages(created_at);
-            CREATE INDEX IF NOT EXISTS idx_sent_dot ON sent_messages(dot_number);
-            CREATE INDEX IF NOT EXISTS idx_queue_status ON send_queue(status);
             """
         )
         sent_columns = {row["name"] for row in conn.execute("PRAGMA table_info(sent_messages)")}
@@ -224,10 +219,19 @@ def init_outreach_db() -> None:
         for column, statement in lead_migrations.items():
             if column not in lead_cols:
                 conn.execute(statement)
-        try:
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_outreach_followup ON outreach_leads(next_follow_up)")
-        except Exception:
-            pass
+        for idx_sql in (
+            "CREATE INDEX IF NOT EXISTS idx_outreach_status ON outreach_leads(status)",
+            "CREATE INDEX IF NOT EXISTS idx_events_dot ON outreach_events(dot_number, created_at)",
+            "CREATE INDEX IF NOT EXISTS idx_sent_messages_created ON sent_messages(created_at)",
+            "CREATE INDEX IF NOT EXISTS idx_sent_dot ON sent_messages(dot_number)",
+            "CREATE INDEX IF NOT EXISTS idx_queue_status ON send_queue(status)",
+            "CREATE INDEX IF NOT EXISTS idx_outreach_followup ON outreach_leads(next_follow_up)",
+            "CREATE INDEX IF NOT EXISTS idx_send_queue_due ON send_queue(status,scheduled_at)",
+        ):
+            try:
+                conn.execute(idx_sql)
+            except Exception:
+                pass
         account_columns = {row["name"] for row in conn.execute("PRAGMA table_info(sender_accounts)")}
         if "warmup_enabled" not in account_columns:
             conn.execute("ALTER TABLE sender_accounts ADD COLUMN warmup_enabled INTEGER NOT NULL DEFAULT 0")
