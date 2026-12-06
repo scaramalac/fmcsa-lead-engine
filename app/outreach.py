@@ -221,6 +221,10 @@ def init_outreach_db() -> None:
         for column, statement in lead_migrations.items():
             if column not in lead_cols:
                 conn.execute(statement)
+        if conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='inbound_leads'").fetchone():
+            inbound_cols = {row["name"] for row in conn.execute("PRAGMA table_info(inbound_leads)")}
+            if "welcomed_at" not in inbound_cols:
+                conn.execute("ALTER TABLE inbound_leads ADD COLUMN welcomed_at TEXT")
         for idx_sql in (
             "CREATE INDEX IF NOT EXISTS idx_outreach_status ON outreach_leads(status)",
             "CREATE INDEX IF NOT EXISTS idx_events_dot ON outreach_events(dot_number, created_at)",
@@ -290,6 +294,7 @@ def init_outreach_db() -> None:
                 message TEXT NOT NULL DEFAULT '',
                 status TEXT NOT NULL DEFAULT 'new',
                 notes TEXT NOT NULL DEFAULT '',
+                welcomed_at TEXT,
                 created_at TEXT NOT NULL
             )
             """
@@ -1102,6 +1107,24 @@ def lead_events(dot_number: str):
 _inbound_rate: dict[str, list[float]] = {}
 
 
+
+def _inbound_welcome_body(name):
+    first = name.split()[0] if name.split() else name
+    return f"""Hi {first},
+
+Thanks for applying — your application just landed on my desk, and I mean that literally: I review every single one personally.
+
+Here's what happens next: I'll look at your setup and authority situation today, and if it's a fit you'll hear from me directly within one business day — usually much faster. If you want to skip the wait, call or text me right now: (708) 607-2742.
+
+In the meantime, the numbers worth knowing: you keep 88% of gross, every deduction is disclosed before you sign (trailer $275/wk, insurance $375/wk, no escrow), and our trucks target $12,000-$15,000 weekly gross.
+
+Talk soon,
+Stan
+Truck Provider
+Call/text: (708) 607-2742
+https://truck-provider.com"""
+
+
 @router.post("/api/inbound-leads")
 async def create_inbound_lead(request: Request):
     try:
@@ -1166,33 +1189,6 @@ async def create_inbound_lead(request: Request):
             send_notification(conn, settings, f"New inbound application: {name}", nbody)
         except Exception:
             pass
-        if email:
-            try:
-                from app.ses import mail_client, send_email, ses_settings
-                settings2 = ses_settings(conn)
-                acct = conn.execute(
-                    "SELECT * FROM sender_accounts WHERE enabled=1 AND provider='ses' AND sender_email LIKE '%@truck-provider.com' ORDER BY id LIMIT 1"
-                ).fetchone()
-                if not acct:
-                    acct = conn.execute("SELECT * FROM sender_accounts WHERE enabled=1 AND provider='ses' ORDER BY id LIMIT 1").fetchone()
-                first = name.split()[0] if name.split() else name
-                body = f"""Hi {first},
-
-Thanks for applying — your application just landed on my desk, and I mean that literally: I review every single one personally.
-
-Here's what happens next: I'll look at your setup and authority situation today, and if it's a fit you'll hear from me directly within one business day — usually much faster. If you want to skip the wait, call or text me right now: (708) 607-2742.
-
-In the meantime, the numbers worth knowing: you keep 88% of gross, every deduction is disclosed before you sign (trailer $275/wk, insurance $375/wk, no escrow), and our trucks target $12,000-$15,000 weekly gross.
-
-Talk soon,
-Stan
-Truck Provider
-Call/text: (708) 607-2742
-https://truck-provider.com"""
-                client = mail_client(settings2)
-                send_email(client, settings2, email, "Your Truck Provider application — got it", body, account=dict(acct) if acct else None)
-            except Exception as exc:
-                print(f"inbound auto-responder failed for {email}: {type(exc).__name__}: {exc}", flush=True)
         return {"ok": True, "id": cur.lastrowid}
     finally:
         conn.close()
@@ -1219,6 +1215,22 @@ def update_inbound_status(lead_id: int, payload: dict[str, Any]):
             "UPDATE inbound_leads SET status=?, notes=COALESCE(NULLIF(?,''),notes) WHERE id=?",
             (status, notes, lead_id),
         )
+        if status in ("contacted", "in_progress", "signed"):
+            row = conn.execute("SELECT name, email, welcomed_at FROM inbound_leads WHERE id=?", (lead_id,)).fetchone()
+            if row and row["email"] and not row["welcomed_at"]:
+                try:
+                    from app.ses import mail_client, send_email, ses_settings
+                    settings2 = ses_settings(conn)
+                    acct = conn.execute(
+                        "SELECT * FROM sender_accounts WHERE enabled=1 AND provider='ses' AND sender_email LIKE '%@truck-provider.com' ORDER BY id LIMIT 1"
+                    ).fetchone()
+                    if not acct:
+                        acct = conn.execute("SELECT * FROM sender_accounts WHERE enabled=1 AND provider='ses' ORDER BY id LIMIT 1").fetchone()
+                    client = mail_client(settings2)
+                    send_email(client, settings2, row["email"], "Your Truck Provider application — got it", _inbound_welcome_body(row["name"]), account=dict(acct) if acct else None)
+                    conn.execute("UPDATE inbound_leads SET welcomed_at=? WHERE id=?", (now_iso(), lead_id))
+                except Exception as exc:
+                    print(f"inbound welcome failed for lead {lead_id}: {type(exc).__name__}: {exc}", flush=True)
         conn.commit()
         return {"ok": True}
     finally:

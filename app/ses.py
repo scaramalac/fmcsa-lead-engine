@@ -1593,6 +1593,7 @@ def normalize_plus_address(email: str) -> str:
 
 
 def mark_reply_by_dot(conn: sqlite3.Connection, dot: str, sender: str, ooo: bool, text: str = "") -> str:
+    _ensure_schema(conn)
     """Header-verified reply: same effects as mark_reply/mark_reply_ooo but keyed on the
     thread-matched dot instead of the sender address."""
     match = conn.execute(
@@ -1623,6 +1624,7 @@ def mark_reply_by_dot(conn: sqlite3.Connection, dot: str, sender: str, ooo: bool
 
 
 def mark_reply(conn: sqlite3.Connection, sender: str) -> str:
+    _ensure_schema(conn)
     match = conn.execute(
         "SELECT * FROM sent_messages WHERE lower(recipient)=lower(?) AND status='sent' ORDER BY id DESC LIMIT 1",
         (sender,),
@@ -1646,6 +1648,7 @@ def mark_reply(conn: sqlite3.Connection, sender: str) -> str:
 
 
 def mark_reply_ooo(conn: sqlite3.Connection, sender: str, text: str = "") -> str:
+    _ensure_schema(conn)
     """OOO variant: do NOT count as a reply, do NOT cancel the sequence.
     Instead: pause — shift all pending steps by a uniform offset (spacing preserved),
     set paused_until on the lead, and auto-resume."""
@@ -4132,8 +4135,12 @@ def _sns_fetch_cert(cert_url: str) -> bytes | None:
     from urllib.parse import urlparse
     pu = urlparse(cert_url)
     host = pu.hostname or ""
-    # exact host shape: sns.<region>.amazonaws.com — nothing else
+    # exact host shape: sns.<region>.amazonaws.com — nothing else; reject userinfo, non-default port, non-https
     if pu.scheme != "https" or not re.fullmatch(r"sns\.[a-z0-9-]+\.amazonaws\.com", host):
+        return None
+    if pu.username or pu.password or (pu.port not in (None, 443)):
+        return None
+    if "@" in pu.netloc or pu.netloc.endswith(".") or host != pu.netloc.split(":")[0]:
         return None
     now = time.time()
     cached = _SNS_CERT_CACHE.get(cert_url)
@@ -4141,7 +4148,11 @@ def _sns_fetch_cert(cert_url: str) -> bytes | None:
         return cached[1]
     try:
         req = urllib.request.Request(cert_url, headers={"User-Agent": "fmcsa-lead-engine/1.0"})
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req2, fp, code, msg, headers, newurl):
+                return None
+        _opener = urllib.request.build_opener(_NoRedirect())
+        with _opener.open(req, timeout=10) as resp:
             pem = resp.read(20000)
         _SNS_CERT_CACHE[cert_url] = (now + 86400, pem)
         return pem
