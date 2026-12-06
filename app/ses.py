@@ -541,7 +541,12 @@ def require_primary_admin(request: Request) -> str:
 
 @router.get("/api/ses/settings")
 def read_ses_settings():
-    return ses_settings()
+    data = ses_settings()
+    # never expose secret-bearing keys over the API, even to the operator UI — the UI never uses them
+    if data.get("webhook_token"):
+        data["webhook_token"] = ""
+        data["webhook_token_configured"] = "1"
+    return data
 
 
 # Default-deny: every settings key is admin-only unless explicitly user-editable.
