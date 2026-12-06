@@ -26,25 +26,18 @@
 
     <div class="main-layout">
     <nav class="app-nav" aria-label="Workspace navigation">
-      <div class="nav-group">Daily work</div>
       <button class="nav-tab active" data-view="dashboardView"><span class="nav-ico">▦</span>Dashboard</button>
-      <button class="nav-tab" data-view="inboxView"><span class="nav-ico">✉</span>Inbox <span id="inboxCount" class="nav-count"></span></button>
-      <button class="nav-tab" data-view="calllistView"><span class="nav-ico">☎</span>Call list <span id="callListCount" class="nav-count"></span></button>
-      <button class="nav-tab" data-view="tasksView"><span class="nav-ico">✓</span>Tasks <span id="tasksCount" class="nav-count"></span></button>
+      <button class="nav-tab" data-section="inbox"><span class="nav-ico">✉</span>Inbox <span id="inboxCount" class="nav-count"></span></button>
+      <button class="nav-tab" data-section="todo"><span class="nav-ico">☎</span>To-do <span id="todoCount" class="nav-count"></span></button>
       <button class="nav-tab" data-view="pipelineView"><span class="nav-ico">⧉</span>Pipeline</button>
-      <div class="nav-group">Prospecting</div>
-      <button class="nav-tab" data-view="leadsView"><span class="nav-ico">⌕</span>Lead search</button>
-      <button class="nav-tab" data-view="outreachView"><span class="nav-ico">⇥</span>Outreach queue <span id="queueCount" class="nav-count"></span></button>
-      <button class="nav-tab" data-view="inboundView"><span class="nav-ico">⇤</span>Inbound leads <span id="inboundCount" class="nav-count"></span></button>
-      <div class="nav-group">Campaigns</div>
-      <button class="nav-tab" data-view="templatesView"><span class="nav-ico">✉</span>Templates & funnels</button>
-      <button class="nav-tab" data-view="broadcastsView"><span class="nav-ico">⇉</span>Broadcasts</button>
+      <button class="nav-tab" data-section="leads"><span class="nav-ico">⌕</span>Leads</button>
+      <button class="nav-tab" data-section="campaigns"><span class="nav-ico">✉</span>Campaigns</button>
       <button class="nav-tab" data-view="analyticsView"><span class="nav-ico">∿</span>Analytics</button>
-      <div class="nav-group">System</div>
-      <button class="nav-tab" data-view="settingsView"><span class="nav-ico">⚙</span>Settings</button>
-      <button class="nav-tab" data-view="activityView"><span class="nav-ico">≡</span>Activity</button>
+      <button class="nav-tab" data-section="settings"><span class="nav-ico">⚙</span>Settings</button>
     </nav>
     <div class="content-col">
+
+    <div class="section-tabs hidden" id="sectionTabs" role="tablist"></div>
 
     <section class="view-section" id="dashboardView">
       <div class="dash-grid">
@@ -340,7 +333,7 @@
       <div class="queue-summary" id="queueSummary"></div>
       <div id="todayPreview" class="today-preview" style="display:none"></div>
       <div id="dueTasksStrip" class="due-tasks-strip" style="display:none"></div>
-      <div class="warm-leads-box" id="warmLeadsBox" style="display:none"><div class="warm-head">Warm leads moved to the <strong>Call list</strong> tab — <a href="#calllist" data-goto-view="calllistView">open call list</a> · <a href="/api/ses/warm-leads.csv">download CSV</a></div></div>
+      <div class="warm-leads-box" id="warmLeadsBox" style="display:none"><div class="warm-head">Warm leads moved to the <strong>Call list</strong> tab — <a href="#todo/calls" data-goto-view="calllistView">open call list</a> · <a href="/api/ses/warm-leads.csv">download CSV</a></div></div>
       <div class="bulk-bar hidden" id="queueBulkBar">
         <span id="queueBulkCount" class="bulk-count">0 selected</span>
         <button id="bulkContacted" class="button secondary small">Mark contacted</button>
@@ -749,7 +742,7 @@
   <nav class="mobile-tabbar" id="mobileTabbar">
     <button data-view="dashboardView" class="mtab active"><span>▦</span>Home</button>
     <button data-view="inboxView" class="mtab"><span>✉</span>Inbox</button>
-    <button data-view="calllistView" class="mtab"><span>☎</span>Calls</button>
+    <button data-section="todo" class="mtab"><span>☎</span>To-do</button>
     <button data-view="pipelineView" class="mtab"><span>⧉</span>Pipeline</button>
     <button data-view="more" class="mtab" id="mtabMore"><span>≡</span>More</button>
   </nav>

@@ -952,3 +952,11 @@ html.dark .health-red { background: #4c1d1d; color: #fca5a5; }
   .app-nav.nav-open { transform: translateX(0); position: fixed; top: 0; bottom: 0; left: 0; right: auto; width: 240px; max-height: none; height: 100dvh; }
   body.nav-open::after { z-index: 940; }
 }
+
+/* section tab strips (merged sidebar pages) */
+.section-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin-bottom: 16px; overflow-x: auto; }
+.section-tab { background: none; border: none; border-bottom: 2px solid transparent; padding: 9px 16px; cursor: pointer; font: inherit; font-size: 14px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+.section-tab:hover { color: var(--ink); }
+.section-tab.active { color: var(--brand); border-bottom-color: var(--brand); }
+.stab-count { display: inline-block; min-width: 18px; padding: 1px 6px; margin-left: 4px; border-radius: 9px; background: var(--brand); color: #fff; font-size: 11px; font-weight: 700; text-align: center; }
+.stab-count:empty { display: none; }

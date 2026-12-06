@@ -486,7 +486,7 @@ async function ensureCrmMeta(force=false) {
 }
 function updateQueueCount() {
   const total = Object.values(crmMeta.counts || {}).reduce((a,b) => a + Number(b || 0), 0);
-  els.queueCount.textContent = total ? fmtNum(total) : '';
+  setTabCount('outreachView', total || 0);
   const current = els.bulkSequence.value;
   const activeSequences = (crmMeta.sequences || []).filter(s => s.active);
   els.bulkSequence.innerHTML = '<option value="">No funnel</option>' + activeSequences.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
@@ -1609,7 +1609,7 @@ async function loadInboundLeads() {
   const data = await fetchJson('/api/inbound-leads');
   const rows = data.rows || [];
   const newCount = rows.filter(r => r.status === 'new').length;
-  if (els.inboundCount) els.inboundCount.textContent = newCount ? String(newCount) : '';
+  setTabCount('inboundView', newCount || 0);
   const filter = els.inboundStatusFilter ? els.inboundStatusFilter.value : 'all';
   const visible = filter === 'all' ? rows : rows.filter(r => r.status === filter);
   if (!visible.length) {
@@ -1689,8 +1689,7 @@ async function loadCallList() {
   try {
     const data = await fetchJson('/api/outreach/call-list');
     callListRows = data.rows || [];
-    const badge = $('callListCount');
-    if (badge) badge.textContent = callListRows.length || '';
+    setTabCount('calllistView', callListRows.length || 0);
     if (!callListRows.length) {
       queue.innerHTML = '<div class="empty">No warm leads right now — they appear here when carriers open your emails.</div>';
       $('callListActive').innerHTML = '<div class="empty">Nothing to dial.</div>';
@@ -1774,13 +1773,80 @@ function renderCallListActive() {
   });
 }
 
-const VIEW_HASHES = {dashboardView:'dashboard', inboxView:'inbox', calllistView:'calls', tasksView:'tasks', pipelineView:'pipeline', leadsView:'leads', outreachView:'queue', inboundView:'inbound', templatesView:'templates', broadcastsView:'broadcasts', analyticsView:'analytics', settingsView:'settings', activityView:'activity'};
+const SECTIONS = {
+  inbox: { tabs: [
+    { view: 'inboxView', hash: 'replies', label: 'Replies' },
+    { view: 'inboundView', hash: 'applications', label: 'Inbound applications' },
+  ]},
+  todo: { tabs: [
+    { view: 'calllistView', hash: 'calls', label: 'Calls' },
+    { view: 'tasksView', hash: 'tasks', label: 'Tasks' },
+  ]},
+  leads: { tabs: [
+    { view: 'leadsView', hash: 'search', label: 'Search' },
+    { view: 'outreachView', hash: 'queue', label: 'Outreach queue' },
+  ]},
+  campaigns: { tabs: [
+    { view: 'templatesView', hash: 'funnels', label: 'Funnels & templates' },
+    { view: 'broadcastsView', hash: 'broadcasts', label: 'Broadcasts' },
+  ]},
+  settings: { tabs: [
+    { view: 'settingsView', hash: 'settings', label: 'Settings' },
+    { view: 'activityView', hash: 'activity', label: 'Activity' },
+  ]},
+};
+const VIEW_SECTION = {};
+Object.entries(SECTIONS).forEach(([sec, def]) => def.tabs.forEach(t => { VIEW_SECTION[t.view] = sec; }));
+const VIEW_HASHES = {dashboardView:'dashboard', inboxView:'inbox/replies', inboundView:'inbox/applications', calllistView:'todo/calls', tasksView:'todo/tasks', pipelineView:'pipeline', leadsView:'leads/search', outreachView:'leads/queue', templatesView:'campaigns/funnels', broadcastsView:'campaigns/broadcasts', analyticsView:'analytics', settingsView:'settings/settings', activityView:'settings/activity'};
 const HASH_VIEWS = Object.fromEntries(Object.entries(VIEW_HASHES).map(([k, v]) => [v, k]));
+const OLD_HASH_REDIRECTS = {inbox:'inbox/replies', calls:'todo/calls', tasks:'todo/tasks', leads:'leads/search', queue:'leads/queue', inbound:'inbox/applications', templates:'campaigns/funnels', broadcasts:'campaigns/broadcasts', settings:'settings/settings', activity:'settings/activity', calllist:'todo/calls'};
+const tabCounts = {};
+let tasksDueCount = 0;
+function setTabCount(viewId, n) {
+  tabCounts[viewId] = n || 0;
+  const el = $('tabCount-' + viewId);
+  if (el) el.textContent = n ? fmtNum(n) : '';
+  updateNavBadges();
+}
+function refreshTabCountSpans() {
+  Object.keys(tabCounts).forEach(v => {
+    const el = $('tabCount-' + v);
+    if (el) el.textContent = tabCounts[v] ? fmtNum(tabCounts[v]) : '';
+  });
+}
+function updateNavBadges() {
+  const ic = $('inboxCount');
+  if (ic) ic.textContent = ((tabCounts.inboxView || 0) + (tabCounts.inboundView || 0)) || '';
+  const tc = $('todoCount');
+  if (tc) tc.textContent = (tasksDueCount + (tabCounts.calllistView || 0)) || '';
+}
+function openSection(sec) {
+  const def = SECTIONS[sec];
+  if (!def) return;
+  let view = def.tabs[0].view;
+  try {
+    const last = localStorage.getItem('lastTab-' + sec);
+    if (last && def.tabs.some(t => t.view === last)) view = last;
+  } catch (e) {}
+  switchView(view);
+}
 function switchView(viewId, skipHash) {
   document.querySelectorAll('.modal').forEach(m => m.classList.add('hidden'));
   document.querySelectorAll('.view-section').forEach(v => v.classList.toggle('hidden', v.id !== viewId));
-  document.querySelectorAll('.nav-tab').forEach(t => t.classList.toggle('active', t.dataset.view === viewId));
-  document.querySelectorAll('.mtab').forEach(t => t.classList.toggle('active', t.dataset.view === viewId));
+  const sec = VIEW_SECTION[viewId];
+  const strip = $('sectionTabs');
+  if (sec && strip) {
+    strip.classList.remove('hidden');
+    strip.innerHTML = SECTIONS[sec].tabs.map(t => `<button class="section-tab${t.view === viewId ? ' active' : ''}" data-tabview="${t.view}" role="tab" type="button">${esc(t.label)} <span class="stab-count" id="tabCount-${t.view}"></span></button>`).join('');
+    strip.querySelectorAll('.section-tab').forEach(b => b.addEventListener('click', () => switchView(b.dataset.tabview)));
+    refreshTabCountSpans();
+    try { localStorage.setItem('lastTab-' + sec, viewId); } catch (e) {}
+  } else if (strip) {
+    strip.classList.add('hidden');
+    strip.innerHTML = '';
+  }
+  document.querySelectorAll('.nav-tab').forEach(t => t.classList.toggle('active', t.dataset.view === viewId || (!!sec && t.dataset.section === sec)));
+  document.querySelectorAll('.mtab').forEach(t => t.classList.toggle('active', t.dataset.view === viewId || (!!sec && t.dataset.section === sec)));
   if (!skipHash && VIEW_HASHES[viewId] && location.hash !== '#' + VIEW_HASHES[viewId]) {
     history.pushState(null, '', '#' + VIEW_HASHES[viewId]);
   }
@@ -2250,7 +2316,10 @@ async function populateTagFilter() {
 }
 
 function wireCrmEvents() {
-  document.querySelectorAll('.nav-tab').forEach(btn => btn.addEventListener('click', () => switchView(btn.dataset.view)));
+  document.querySelectorAll('.nav-tab').forEach(btn => btn.addEventListener('click', () => {
+    if (btn.dataset.section) openSection(btn.dataset.section);
+    else switchView(btn.dataset.view);
+  }));
 
   const navToggleBtn = document.getElementById("navToggle");
   const appNav = document.querySelector(".app-nav");
@@ -2572,8 +2641,7 @@ async function loadInbox() {
     if (inboxMatches(r, 'negative')) counts.negative++;
   });
   document.querySelectorAll('#inboxFilters .fc').forEach(el => { el.textContent = counts[el.dataset.fc] ? '(' + counts[el.dataset.fc] + ')' : ''; });
-  const ic = $('inboxCount');
-  if (ic) ic.textContent = counts.needs || '';
+  setTabCount('inboxView', counts.needs || 0);
 
   let rows = inboxRows.filter(r => inboxMatches(r, inboxFilter));
   if (inboxSearch) {
@@ -2755,8 +2823,9 @@ async function loadTasksTab() {
   if (!body) return;
   const data = await fetchJson('/api/outreach/tasks');
   const rows = data.rows || [];
-  const tc = $('tasksCount');
-  if (tc) tc.textContent = rows.length || '';
+  const today0 = new Date().toISOString().slice(0, 10);
+  tasksDueCount = rows.filter(t => t.due_date && t.due_date <= today0).length;
+  setTabCount('tasksView', rows.length || 0);
   if (!rows.length) {
     body.innerHTML = '<tr><td colspan="4" class="empty">No open tasks.</td></tr>';
     return;
@@ -2866,12 +2935,17 @@ function wireGlobalSearch() {
 
 // ── hash routing init ──
 function initHashRouting() {
-  const h = (location.hash || '').replace('#', '');
-  if (h && HASH_VIEWS[h]) switchView(HASH_VIEWS[h], true);
-  window.addEventListener('hashchange', () => {
-    const hh = (location.hash || '').replace('#', '');
-    if (hh && HASH_VIEWS[hh]) switchView(HASH_VIEWS[hh], true);
-  });
+  const routeHash = rawHash => {
+    let hh = (rawHash || '').replace(/^#/, '');
+    if (!hh) return;
+    if (OLD_HASH_REDIRECTS[hh]) {
+      hh = OLD_HASH_REDIRECTS[hh];
+      history.replaceState(null, '', '#' + hh);
+    }
+    if (HASH_VIEWS[hh]) switchView(HASH_VIEWS[hh], true);
+  };
+  routeHash(location.hash);
+  window.addEventListener('hashchange', () => routeHash(location.hash));
 }
 
 // ── mobile tab bar ──
@@ -2884,7 +2958,8 @@ function wireMobileTabbar() {
       document.body.classList.toggle('nav-open', nav?.classList.contains('nav-open'));
       return;
     }
-    switchView(btn.dataset.view);
+    if (btn.dataset.section) openSection(btn.dataset.section);
+    else switchView(btn.dataset.view);
     document.querySelector('.app-nav')?.classList.remove('nav-open');
     document.body.classList.remove('nav-open');
   }));
@@ -2913,6 +2988,24 @@ function wireInbox() {
     } catch (e) { showError(e.message); }
     finally { $('pollInboxBtn2').disabled = false; }
   });
+  // g+letter section navigation (capture phase: consumed before single-letter handlers)
+  let lastGTime = 0;
+  document.addEventListener('keydown', e => {
+    if (e.target.matches('input, textarea, select, [contenteditable]')) { lastGTime = 0; return; }
+    if (e.key === 'g') { lastGTime = Date.now(); return; }
+    if (lastGTime && Date.now() - lastGTime < 1000) {
+      const map = { i: 'inbox', t: 'todo', l: 'leads', p: 'pipelineView' };
+      const tgt = map[e.key];
+      lastGTime = 0;
+      if (tgt) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (tgt.endsWith('View')) switchView(tgt); else openSection(tgt);
+      }
+      return;
+    }
+    lastGTime = 0;
+  }, true);
   // keyboard shortcuts
   document.addEventListener('keydown', e => {
     if (!document.getElementById('inboxView') || document.getElementById('inboxView').classList.contains('hidden')) return;
