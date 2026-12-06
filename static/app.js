@@ -1830,7 +1830,12 @@ function openSection(sec) {
   } catch (e) {}
   switchView(view);
 }
+let lastViewActivation = { view: null, at: 0 };
 function switchView(viewId, skipHash) {
+  const nowMs = Date.now();
+  const alreadyVisible = !document.getElementById(viewId)?.classList.contains('hidden');
+  if (alreadyVisible && lastViewActivation.view === viewId && nowMs - lastViewActivation.at < 400) return;
+  lastViewActivation = { view: viewId, at: nowMs };
   document.querySelectorAll('.modal').forEach(m => m.classList.add('hidden'));
   document.querySelectorAll('.view-section').forEach(v => v.classList.toggle('hidden', v.id !== viewId));
   const sec = VIEW_SECTION[viewId];
