@@ -1854,7 +1854,7 @@ function runSpamCheck() {
 
 
 let auditPage = 0;
-const AUDIT_PAGE_SIZE = 200;
+const AUDIT_PAGE_SIZE = 20;
 async function loadAudit() {
   const box = $('auditFeed');
   if (!box) return;
@@ -1887,7 +1887,7 @@ async function loadAudit() {
 
 
 let activityPage = 0;
-const ACT_PAGE_SIZE = 150;
+const ACT_PAGE_SIZE = 20;
 async function loadActivity() {
   loadAudit().catch(() => {});
   const box = $('activityFeed');
