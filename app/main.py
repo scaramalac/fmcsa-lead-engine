@@ -577,7 +577,7 @@ def audit_log_api(action: str = "", limit: int = 200, offset: int = 0):
             pass
         if "alert" not in actions:
             actions.append("alert")
-        return {"rows": out_rows, "total": total[:250], "actions": actions}
+        return {"rows": out_rows, "total": total, "actions": actions}
     finally:
         conn.close()
 
