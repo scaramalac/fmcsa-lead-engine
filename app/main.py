@@ -195,6 +195,10 @@ def db() -> sqlite3.Connection:
     except Exception:
         pass
     conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA busy_timeout=15000")
+    except Exception:
+        pass
     conn.execute("ATTACH DATABASE ? AS outreachdb", (str(OUTREACH_DB_PATH),))
     return conn
 

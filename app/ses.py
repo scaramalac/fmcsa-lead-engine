@@ -1251,10 +1251,8 @@ def llm_classify_reply(conn, subject: str, text: str) -> str:
         "Reply with ONLY the category word.\n\nEmail:\n" + snippet
     )
     out = llm_generate(conn, prompt, temperature=0, num_predict=16).strip().lower().strip(". ")
-    for label in valid:
-        if out == label or out.startswith(label):
-            return label
-    return ""
+    m = re.match(r"^(positive|negative|not_interested|ooo|wrong_person)\b", out)
+    return m.group(1) if m else ""
 
 
 
