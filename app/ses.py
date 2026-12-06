@@ -3716,7 +3716,7 @@ async def receive_ses_events(request: Request):
         conn.close()
 
 
-BOT_UA_RE = re.compile(r"(bot|crawler|spider|scan|barracuda|proofpoint|mimecast|sophos|forcepoint|trendmicro|googleimageproxy|^$)", re.IGNORECASE)
+BOT_UA_RE = re.compile(r"(bot|crawler|spider|scan|barracuda|proofpoint|mimecast|sophos|forcepoint|trendmicro|googleimageproxy|chrome/42\.0\.2311\.135|edge/12\.246|^mozilla/5\.0$|^$)", re.IGNORECASE)
 
 
 @router.get("/api/track/open/{token}.gif")
@@ -3732,13 +3732,13 @@ def track_open(token: str, request: Request):
             if not is_bot and row["created_at"]:
                 try:
                     sent_ts = datetime.fromisoformat(str(row["created_at"]).replace("Z", ""))
-                    if (datetime.utcnow() - sent_ts).total_seconds() < 30:
+                    if (datetime.utcnow() - sent_ts).total_seconds() < 90:
                         is_bot = True
                 except Exception:
                     pass
             conn.execute(
-                "UPDATE sent_messages SET opened_at=coalesce(opened_at,?),open_count=coalesce(open_count,0)+1,last_opened_at=?,bot_open=case when ?=0 then 0 else coalesce(bot_open,0) end,user_agent=case when ?=0 then ? else coalesce(user_agent,?) end WHERE id=?",
-                (ts, ts, 1 if is_bot else 0, 1 if is_bot else 0, ua[:500], ua[:500], row["id"]),
+                "UPDATE sent_messages SET opened_at=coalesce(opened_at,?),open_count=coalesce(open_count,0)+1,last_opened_at=?,bot_open=max(coalesce(bot_open,0),?),user_agent=case when coalesce(user_agent,'')='' then ? else user_agent end WHERE id=?",
+                (ts, ts, 1 if is_bot else 0, ua[:500], row["id"]),
             )
             if first_open and not is_bot:
                 record_event(conn, row["dot_number"], "email_opened", "email", row["template_id"], row["sequence_id"], row["recipient"])
@@ -3940,8 +3940,23 @@ def list_replies(limit: int = 50):
         conn.close()
 
 
+def _period_since(period: str) -> str:
+    if period == "today":
+        return date.today().isoformat() + "T00:00:00Z"
+    if period == "yesterday":
+        return (date.today() - timedelta(days=1)).isoformat() + "T00:00:00Z"
+    if period == "last7":
+        return (date.today() - timedelta(days=7)).isoformat() + "T00:00:00Z"
+    if period == "week":
+        return (date.today() - timedelta(days=date.today().weekday())).isoformat() + "T00:00:00Z"
+    if period == "month":
+        return date.today().replace(day=1).isoformat() + "T00:00:00Z"
+    return "2000-01-01"
+
+
 @router.get("/api/ses/analytics")
-def ses_analytics():
+def ses_analytics(period: str = "all"):
+    since = _period_since(period)
     conn = connect()
     try:
         per_template = rows(
@@ -3955,9 +3970,10 @@ def ses_analytics():
                    sum(case when sm.replied_at is not null then 1 else 0 end) replied,
                    sum(case when sm.bounced_at is not null then 1 else 0 end) bounced
             FROM sent_messages sm LEFT JOIN templates t ON t.id=sm.template_id
-            WHERE sm.status='sent'
+            WHERE sm.status='sent' AND sm.created_at >= ?
             GROUP BY sm.template_id ORDER BY sent DESC
             """,
+            (since,),
         )
         for row in per_template:
             total = int(row["sent"] or 0)
@@ -3971,9 +3987,10 @@ def ses_analytics():
             SELECT subject, count(*) sent,
                    sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened,
                    sum(case when replied_at is not null then 1 else 0 end) replied
-            FROM sent_messages WHERE status='sent' AND subject IS NOT NULL AND subject != ''
+            FROM sent_messages WHERE status='sent' AND subject IS NOT NULL AND subject != '' AND created_at >= ?
             GROUP BY subject ORDER BY sent DESC LIMIT 25
             """,
+            (since,),
         )
         for row in per_subject:
             total = int(row["sent"] or 0)
@@ -3989,9 +4006,10 @@ def ses_analytics():
                             ELSE 'corporate domain' END domtype,
                        case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end ho,
                        case when replied_at is not null then 1 else 0 end rep
-                FROM sent_messages WHERE status='sent'
+                FROM sent_messages WHERE status='sent' AND created_at >= ?
             ) GROUP BY domtype ORDER BY sent DESC
             """,
+            (since,),
         )
         for row in per_domain_type:
             total = int(row["sent"] or 0)
@@ -4008,10 +4026,11 @@ def ses_analytics():
                        sum(case when replied_at is not null then 1 else 0 end) replied
                 FROM sent_messages
                 WHERE status='sent' AND body_hash IS NOT NULL AND body_hash != ''
-                  AND created_at >= datetime('now','-14 days')
+                  AND created_at >= ?
                 GROUP BY template_id, body_hash HAVING count(*) >= 5
             ) v ORDER BY v.template_id, v.sent DESC
             """,
+            (since,),
         )
         for row in per_variant:
             total = int(row["sent"] or 0)
@@ -4026,10 +4045,11 @@ def ses_analytics():
                    sum(case when sm.replied_at is not null then 1 else 0 end) replied,
                    max(sa.enabled) enabled, max(sa.daily_limit) daily_limit
             FROM sender_accounts sa
-            LEFT JOIN sent_messages sm ON sm.sender_account_id=sa.id AND sm.status='sent' AND sm.created_at >= datetime('now','-7 days')
+            LEFT JOIN sent_messages sm ON sm.sender_account_id=sa.id AND sm.status='sent' AND sm.created_at >= ?
             WHERE sa.provider='ses'
             GROUP BY sa.id ORDER BY sent DESC
             """,
+            (since,),
         )
         for row in per_identity:
             total = int(row["sent"] or 0)
@@ -4053,8 +4073,9 @@ def ses_analytics():
                    sum(case when replied_at is not null then 1 else 0 end) replied,
                    sum(case when bounced_at is not null then 1 else 0 end) bounced,
                    sum(case when complained_at is not null then 1 else 0 end) complained
-            FROM sent_messages WHERE status='sent'
+            FROM sent_messages WHERE status='sent' AND created_at >= ?
             """,
+            (since,),
         ).fetchone()
         per_day = rows(
             conn,
@@ -4078,10 +4099,11 @@ def ses_analytics():
                    sum(case when sm.bounced_at is not null then 1 else 0 end) bounced,
                    sum(case when sm.opened_at is not null and coalesce(sm.bot_open,0)=0 then 1 else 0 end) opened
             FROM sender_accounts sa
-            LEFT JOIN sent_messages sm ON sm.sender_account_id=sa.id AND sm.status='sent' AND sm.created_at >= datetime('now','-3 days')
+            LEFT JOIN sent_messages sm ON sm.sender_account_id=sa.id AND sm.status='sent' AND sm.created_at >= ?
             WHERE sa.provider='ses'
             GROUP BY domain ORDER BY sent DESC
             """,
+            (since,),
         )
         for row in per_domain:
             total = int(row["sent"] or 0)
@@ -4093,8 +4115,8 @@ def ses_analytics():
                 row["blacklisted_on"] = [r["list_name"] for r in bl_rows]
             except Exception:
                 row["blacklisted_on"] = []
-        step1_sent = conn.execute("SELECT count(*) FROM sent_messages WHERE status='sent' AND coalesce(step_order,1)<=1").fetchone()[0]
-        cls = {(r["classification"] or "unclassified"): r["n"] for r in conn.execute("SELECT classification, count(*) n FROM replies GROUP BY classification")}
+        step1_sent = conn.execute("SELECT count(*) FROM sent_messages WHERE status='sent' AND coalesce(step_order,1)<=1 AND created_at >= ?", (since,)).fetchone()[0]
+        cls = {(r["classification"] or "unclassified"): r["n"] for r in conn.execute("SELECT classification, count(*) n FROM replies WHERE created_at >= ? GROUP BY classification", (since,))}
         dnc = conn.execute("SELECT count(*) FROM outreach_leads WHERE status='do_not_contact'").fetchone()[0]
         inbound_new = conn.execute("SELECT count(*) FROM inbound_leads WHERE status='new'").fetchone()[0]
         inbound_total = conn.execute("SELECT count(*) FROM inbound_leads").fetchone()[0]
@@ -4176,7 +4198,7 @@ def ses_analytics():
             t = int(row["sent"] or 0)
             row["open_rate"] = round(100.0 * int(row["opened"] or 0) / t, 1) if t else 0.0
             row["reply_rate"] = round(100.0 * int(row["replied"] or 0) / t, 1) if t else 0.0
-        return {"per_template": per_template, "per_subject": per_subject, "per_domain_type": per_domain_type, "per_variant": per_variant, "per_identity": per_identity, "totals": dict(totals) if totals else {}, "per_day": per_day, "queue": queue_stat, "per_domain": per_domain, "funnel": funnel, "per_week": per_week, "per_state": per_state, "per_step": per_step, "per_hour": per_hour}
+        return {"period": period, "since": since, "per_template": per_template, "per_subject": per_subject, "per_domain_type": per_domain_type, "per_variant": per_variant, "per_identity": per_identity, "totals": dict(totals) if totals else {}, "per_day": per_day, "queue": queue_stat, "per_domain": per_domain, "funnel": funnel, "per_week": per_week, "per_state": per_state, "per_step": per_step, "per_hour": per_hour}
     finally:
         conn.close()
 

@@ -797,7 +797,8 @@ async function loadOutreachQueue() {
 let templateStatsCache = {};
 async function refreshTemplateStats() {
   try {
-    const data = await fetchJson('/api/ses/analytics');
+    const ap = ($('anaPeriod') && $('anaPeriod').value) || 'all';
+    const data = await fetchJson('/api/ses/analytics?period=' + encodeURIComponent(ap));
     templateStatsCache = {};
     (data.per_template || []).forEach(r => { if (r.template_id) templateStatsCache[r.template_id] = r; });
   } catch (e) { /* non-fatal */ }
@@ -1192,7 +1193,8 @@ async function addSenderAccount() {
 async function loadSesAnalytics() {
   if (!els.sesAnalytics) return;
   try {
-    const data = await fetchJson('/api/ses/analytics');
+    const ap = ($('anaPeriod') && $('anaPeriod').value) || 'all';
+    const data = await fetchJson('/api/ses/analytics?period=' + encodeURIComponent(ap));
     const t = data.totals || {};
     const q = data.queue || {};
     const f = data.funnel || {};
@@ -2986,7 +2988,8 @@ async function loadStatusAnalytics() {
   const host = $('statusAnalytics');
   if (!host) return;
   try {
-    const d = await fetchJson('/api/ses/analytics-by-status?days=30');
+    const apDays = {today: 1, last7: 7, week: 7, month: 31, all: 3650}[($('anaPeriod') && $('anaPeriod').value) || 'all'] || 30;
+    const d = await fetchJson('/api/ses/analytics-by-status?days=' + apDays);
     if (!d.rows || !d.rows.length) { host.innerHTML = '<div class="empty">No sends in the last 30 days yet.</div>'; return; }
     host.innerHTML = '<table class="data-table"><thead><tr><th>Status</th><th>Sends</th><th>Bounces</th><th>Complaints</th><th>Replies</th><th>Positive</th><th>Bounce %</th><th>Reply %</th></tr></thead><tbody>' +
       d.rows.map(r => `<tr><td>${esc(r.status)}</td><td>${r.sends}</td><td>${r.bounces}</td><td>${r.complaints}</td><td>${r.replies}</td><td>${r.positive}</td><td style="color:${r.bounce_rate > 3 ? 'var(--red,#c00)' : 'inherit'}">${r.bounce_rate}%</td><td>${r.reply_rate}%</td></tr>`).join('') +
