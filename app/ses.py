@@ -3855,11 +3855,12 @@ def classify_reply(payload: dict[str, Any]):
             if enrolled:
                 branch_row = conn.execute("SELECT name FROM sequences WHERE id=?", (enrolled,)).fetchone()
                 branch_name = branch_row["name"] if branch_row else ""
-            if classification in ("negative", "wrong_person") and "@" in (reply["sender"] or ""):
-                try:
-                    suppress_email(conn, reply["sender"], f"manual {classification} classification")
-                except Exception:
-                    pass
+        if classification in ("negative", "wrong_person") and "@" in (reply["sender"] or ""):
+            try:
+                suppress_email(conn, reply["sender"], f"manual {classification} classification")
+                record_event(conn, dot, "manual_classify_suppressed", "email", None, None, f"Suppressed {reply['sender']} — manual {classification}")
+            except Exception:
+                pass
         record_event(conn, dot, f"reply_classified_{classification}", "email", None, None, f"Reply from {reply['sender']} classified {classification}" + (f", enrolled in {branch_name}" if branch_name else ""))
         if classification == "positive":
             import threading

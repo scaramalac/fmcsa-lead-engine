@@ -51,7 +51,7 @@ def save_onboarding(dot: str, payload: dict):
         try:
             vals["revenue"] = float(payload.get("revenue") or 0)
         except (TypeError, ValueError):
-            vals["revenue"] = 0.0
+            raise HTTPException(status_code=400, detail="revenue must be a number")
         if vals["revenue"] < 0 or vals["revenue"] > 10_000_000:
             raise HTTPException(status_code=400, detail="revenue must be between 0 and 10,000,000")
         if vals["agreement_signed"] and not vals["signed_date"]:

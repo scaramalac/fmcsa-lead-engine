@@ -518,7 +518,7 @@ def export_csv(
         aconn = _sq.connect(str(OUTREACH_DB_PATH), timeout=15)
         aconn.row_factory = _sq.Row
         try:
-            authx.audit(aconn, current_email(request) if "current_email" in dir() else "", "export_csv", f"scope {scope}, {len(rows)} rows")
+            authx.audit(aconn, current_email(request), "export_csv", f"scope {scope}, {len(rows)} rows")
         finally:
             aconn.close()
     except Exception:
