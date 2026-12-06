@@ -2497,9 +2497,11 @@ async function loadSendHealth() {
     const cmpRate = sent ? (cmp / sent * 100) : 0;
     const bncCls = bncRate >= 3 ? 'health-red' : bncRate >= 2 ? 'health-amber' : 'health-green';
     const cmpCls = cmpRate >= 0.08 ? 'health-red' : cmpRate >= 0.05 ? 'health-amber' : 'health-green';
+    const openRate = stats.open_rate != null ? stats.open_rate : (sent && stats.opened != null ? (stats.opened / sent * 100) : 0);
+    const clickRate = sent ? ((stats.clicked || 0) / sent * 100) : 0;
     el.innerHTML = `
       <div class="health-row"><span>${prog.sent_today || 0} sent today of ${planned} planned</span><div class="sp-track" style="flex:1"><div class="sp-fill" style="width:${pct}%"></div></div></div>
-      <div class="health-row"><span class="health-pill ${bncCls}">Bounce rate ${bncRate.toFixed(1)}%${bncRate >= 3 ? ' — near 5% limit, review list quality' : ''}</span><span class="health-pill ${cmpCls}">Complaint rate ${cmpRate.toFixed(2)}%${cmpRate >= 0.08 ? ' — at limit' : ''}</span><span class="muted">${prog.pending_in_queue ? prog.pending_in_queue.toLocaleString() + ' in queue' : ''} · ${prog.window_open ? 'window open' : 'window closed'}</span></div>`;
+      <div class="health-row"><span class="health-pill ${bncCls}">Bounce rate ${bncRate.toFixed(1)}%${bncRate >= 3 ? ' — near 5% limit, review list quality' : ''}</span><span class="health-pill ${cmpCls}">Complaint rate ${cmpRate.toFixed(2)}%${cmpRate >= 0.08 ? ' — at limit' : ''}</span><span class="health-pill health-green">Open rate ${openRate.toFixed(1)}%</span><span class="health-pill health-green">Click rate ${clickRate.toFixed(1)}%</span><span class="muted">${prog.pending_in_queue ? prog.pending_in_queue.toLocaleString() + ' in queue' : ''} · ${prog.window_open ? 'window open' : 'window closed'}</span></div>`;
   } catch (e) {
     el.innerHTML = '<div class="dash-empty">Sending health unavailable.</div>';
   }
