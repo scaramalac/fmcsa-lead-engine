@@ -1883,6 +1883,7 @@ function switchView(viewId, skipHash) {
   } else if (viewId === 'sendingView' || viewId === 'settingsView') {
     loadSesStatus(false).catch(() => {});
     loadSenderAccounts();
+    loadPostmaster().catch(() => {});
     loadSesDomains();
     loadAutomationSettings().catch(() => {});
   } else if (viewId === 'analyticsView') {
@@ -2325,6 +2326,29 @@ function wireCrmEvents() {
     if (btn.dataset.section) openSection(btn.dataset.section);
     else switchView(btn.dataset.view);
   }));
+
+async function loadPostmaster() {
+  const box = $('postmasterBox');
+  if (!box) return;
+  try {
+    const d = await fetchJson('/api/ses/postmaster-stats');
+    if (!d.linked) {
+      box.innerHTML = `<p class="help-text">Not linked — one-time step: click below while logged into the Google account that verified the domains in Postmaster Tools.</p><a class="button primary" href="/auth/postmaster/start">Link Google Postmaster</a>`;
+      return;
+    }
+    if (!d.rows || !d.rows.length) {
+      box.innerHTML = '<p class="help-text">Linked — first stats appear after the next daily pull (Postmaster data lags ~2 days).</p>';
+      return;
+    }
+    const byDomain = {};
+    d.rows.forEach(r => { if (!byDomain[r.domain]) byDomain[r.domain] = r; });
+    box.innerHTML = '<table class="data-table"><thead><tr><th>Domain</th><th>Date</th><th>Spam rate</th><th>Reputation</th><th>SPF</th><th>DKIM</th><th>DMARC</th></tr></thead><tbody>' +
+      Object.values(byDomain).map(r => `<tr><td>${esc(r.domain)}</td><td>${esc(r.date)}</td><td>${r.spam_rate != null ? (r.spam_rate * 100).toFixed(2) + '%' : '—'}</td><td>${esc(r.reputation || '—')}</td><td>${r.spf != null ? Math.round(r.spf * 100) + '%' : '—'}</td><td>${r.dkim != null ? Math.round(r.dkim * 100) + '%' : '—'}</td><td>${r.dmarc != null ? Math.round(r.dmarc * 100) + '%' : '—'}</td></tr>`).join('') +
+      '</tbody></table>';
+  } catch (e) {
+    box.innerHTML = '<p class="help-text">Could not load Postmaster stats.</p>';
+  }
+}
 
   const navToggleBtn = document.getElementById("navToggle");
   const appNav = document.querySelector(".app-nav");

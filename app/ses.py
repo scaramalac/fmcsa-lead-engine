@@ -3557,6 +3557,21 @@ def upsert_sender_account(request: Request, payload: dict[str, Any]):
         conn.close()
 
 
+@router.get("/api/ses/postmaster-stats")
+def postmaster_stats_api(request: Request):
+    conn = connect()
+    try:
+        rows = conn.execute(
+            "SELECT domain, date, spam_rate, reputation, spf, dkim, dmarc, encryption FROM postmaster_stats ORDER BY date DESC, domain LIMIT 200"
+        ).fetchall()
+        linked = bool(conn.execute("SELECT 1 FROM settings WHERE key='postmaster_refresh_token'").fetchone())
+        return {"linked": linked, "rows": [dict(r) for r in rows]}
+    except Exception as exc:
+        return {"linked": False, "rows": [], "error": str(exc)[:100]}
+    finally:
+        conn.close()
+
+
 @router.delete("/api/ses/sender-accounts/{account_id}")
 def delete_sender_account(account_id: int, request: Request):
     require_primary_admin(request)
@@ -3587,6 +3602,12 @@ def maybe_deliverability_checks(conn):
         report = deliverability.daily_auth_check(conn, fire_alert=fire_alert)
         for r in report:
             print(f"AUTH CHECK {r['domain']}: spf={r['spf']} dkim={r['dkim']} dmarc={r['dmarc']}", flush=True)
+        try:
+            from app import postmaster as _pm
+            pmres = _pm.pull_daily(conn, fire_alert=fire_alert)
+            print(f"POSTMASTER pull: {pmres}", flush=True)
+        except Exception as pm_exc:
+            print(f"POSTMASTER pull error: {pm_exc}", flush=True)
     except Exception as exc:
         print(f"DELIVERABILITY CHECK ERROR: {exc}", flush=True)
     try:

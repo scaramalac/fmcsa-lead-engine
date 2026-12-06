@@ -115,6 +115,38 @@ def auth_login():
 def auth_callback(request: Request, code: str = "", error: str = "", state: str = ""):
     if error or not code:
         return HTMLResponse(f"Sign-in failed: {error or 'no code returned'}", status_code=400)
+    if state.startswith("pm-"):
+        pm_expected = request.cookies.get("fmcsa_pm_state") or ""
+        if not pm_expected or pm_expected != state:
+            return HTMLResponse("Postmaster linking failed: invalid state — please restart from Settings.", status_code=400)
+        try:
+            from app import postmaster as _pm
+            data = urllib.parse.urlencode(
+                {
+                    "code": code,
+                    "client_id": os.environ["GOOGLE_OAUTH_CLIENT_ID"],
+                    "client_secret": os.environ["GOOGLE_OAUTH_CLIENT_SECRET"],
+                    "redirect_uri": f"{AUTH_BASE}/auth/callback",
+                    "grant_type": "authorization_code",
+                }
+            ).encode()
+            req = urllib.request.Request("https://oauth2.googleapis.com/token", data=data)
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                tokens = json.loads(resp.read().decode())
+            rt = tokens.get("refresh_token") or ""
+            if not rt:
+                return HTMLResponse("Google did not return a refresh token — try again and make sure to approve the consent screen.", status_code=502)
+            from app.outreach import connect as _oconnect
+            conn = _oconnect()
+            try:
+                _pm.ensure_table(conn)
+                _pm.store_refresh_token(conn, rt)
+                result = _pm.pull_daily(conn)
+            finally:
+                conn.close()
+            return HTMLResponse(f"<html><body style='font-family:sans-serif;max-width:560px;margin:80px auto'><h2>Postmaster linked</h2><p>Daily pull connected. First pull: {result}</p><p><a href='/'>Back to portal</a></p></body></html>")
+        except Exception as exc:
+            return HTMLResponse(f"Postmaster linking failed: {str(exc)[:200]}", status_code=502)
     expected_state = request.cookies.get("fmcsa_oauth_state") or ""
     if not expected_state or not state or expected_state != state:
         return HTMLResponse("Sign-in failed: invalid or missing OAuth state — please try again.", status_code=400)
@@ -157,6 +189,20 @@ def auth_callback(request: Request, code: str = "", error: str = "", state: str 
     response = RedirectResponse("/", status_code=302)
     response.set_cookie("fmcsa_google", sign_session(email, session_id, expiry), max_age=30 * 24 * 3600, httponly=True, samesite="lax", secure=True)
     return response
+
+
+@router.get("/auth/postmaster/start")
+def postmaster_start(request: Request):
+    email = current_identity(request)
+    if not email:
+        return RedirectResponse("/auth/login", status_code=302)
+    import secrets as _sec
+    state = "pm-" + _sec.token_urlsafe(18)
+    from app import postmaster as _pm
+    url = _pm.consent_url(f"{AUTH_BASE}/auth/callback", state)
+    resp = RedirectResponse(url, status_code=302)
+    resp.set_cookie("fmcsa_pm_state", state, max_age=600, httponly=True, samesite="lax", secure=True)
+    return resp
 
 
 @router.get("/auth/logout")
