@@ -146,8 +146,24 @@ def evaluate(conn, settings, fmcsa_path: str) -> dict:
     if in_window:
         due = conn.execute("SELECT count(*) FROM send_queue WHERE status='pending' AND scheduled_at<=?", (now_iso(),)).fetchone()[0]
         last = conn.execute("SELECT max(updated_at) m FROM send_queue WHERE status IN ('sent','failed','cancelled')").fetchone()["m"]
+        # cap-throttled idleness is not a stall: if this hour's pacing budget (or the
+        # daily budget) is already spent, the worker is correct to sit idle.
+        caps_exhausted = False
+        try:
+            from app.ses import sends_this_hour, hourly_send_budget, daily_send_budget, ct_midnight_utc
+            total_budget = daily_send_budget(conn, settings)
+            already_today = int((conn.execute("SELECT count(*) c FROM sent_messages WHERE status='sent' AND created_at>=?", (ct_midnight_utc(),)).fetchone()["c"] or 0))
+            in_flight = int((conn.execute("SELECT count(*) c FROM send_queue WHERE status='processing'").fetchone()["c"] or 0))
+            if already_today + in_flight >= total_budget:
+                caps_exhausted = True
+            else:
+                hour_budget = hourly_send_budget(settings, total_budget, already_today)
+                if sends_this_hour(conn) + in_flight >= hour_budget:
+                    caps_exhausted = True
+        except Exception:
+            caps_exhausted = False
         stall = False
-        if due:
+        if due and not caps_exhausted:
             if not last:
                 stall = True
             else:
