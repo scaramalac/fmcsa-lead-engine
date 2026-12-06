@@ -3067,7 +3067,7 @@ def apply_behavior_tags(conn) -> int:
             tag = "engaged" if int(r["c"]) >= 2 else "warm"
             if merge_tag(r["dot_number"], tag):
                 changed += 1
-        for r in conn.execute("SELECT DISTINCT dot_number FROM sent_messages WHERE clicked_at IS NOT NULL").fetchall():
+        for r in conn.execute("SELECT DISTINCT dot_number FROM sent_messages WHERE clicked_at IS NOT NULL AND coalesce(bot_click,0)=0").fetchall():
             if merge_tag(r["dot_number"], "clicked"):
                 changed += 1
         for r in conn.execute("SELECT DISTINCT dot_number FROM replies").fetchall():
@@ -3197,7 +3197,7 @@ def compute_lead_scores(conn) -> int:
                 (dot,),
             ).fetchone()
             clicks_row = conn.execute(
-                "SELECT coalesce(sum(click_count),0) c FROM sent_messages WHERE dot_number=?", (dot,)
+                "SELECT coalesce(sum(click_count),0) c FROM sent_messages WHERE dot_number=? AND coalesce(bot_click,0)=0", (dot,)
             ).fetchone()
             replies = conn.execute("SELECT classification FROM replies WHERE dot_number=?", (dot,)).fetchall()
             fit = conn.execute("SELECT power_units, authority_status, authority_grant_date, email_address FROM fmcsa.leads WHERE dot_number=?", (dot,)).fetchone()
@@ -3216,7 +3216,7 @@ def compute_lead_scores(conn) -> int:
             mult = 1.0
             if engagement > 0:
                 last = conn.execute(
-                    "SELECT max(coalesce(replied_at,''), coalesce(clicked_at,''), coalesce(opened_at,'')) latest FROM sent_messages WHERE dot_number=?",
+                    "SELECT max(coalesce(replied_at,''), coalesce(clicked_at,''), coalesce(opened_at,'')) latest FROM sent_messages WHERE dot_number=? AND coalesce(bot_open,0)=0 AND coalesce(bot_click,0)=0",
                     (dot,),
                 ).fetchone()
                 latest = (last["latest"] if last else "") or ""
@@ -4228,7 +4228,7 @@ def track_open(token: str, request: Request):
 
 
 @router.get("/api/click/{token}")
-def track_click(token: str, u: str = ""):
+def track_click(token: str, request: Request, u: str = ""):
     from fastapi.responses import RedirectResponse
     conn = connect()
     valid_token = False
@@ -4238,12 +4238,36 @@ def track_click(token: str, u: str = ""):
             valid_token = True
             ts = now_iso()
             first_click = not row["clicked_at"]
-            conn.execute(
-                "UPDATE sent_messages SET clicked_at=coalesce(clicked_at,?),click_count=coalesce(click_count,0)+1 WHERE id=?",
-                (ts, row["id"]),
-            )
-            if first_click:
+            ua = (request.headers.get("user-agent") or "").strip()
+            is_bot = bool(BOT_UA_RE.search(ua))
+            if not is_bot and row["created_at"]:
+                try:
+                    sent_ts = datetime.fromisoformat(str(row["created_at"]).replace("Z", ""))
+                    if (datetime.utcnow() - sent_ts).total_seconds() < 90:
+                        is_bot = True
+                except Exception:
+                    pass
+            prev_bot = int(row["bot_click"] or 0) if "bot_click" in row.keys() else 0
+            if not is_bot:
+                new_bot = 0  # human click clears the flag permanently
+            elif prev_bot == 0 and row["clicked_at"]:
+                new_bot = 0  # human clicked before; later scanner noise must not re-flag
+            else:
+                new_bot = 1
+            try:
+                conn.execute(
+                    "UPDATE sent_messages SET clicked_at=coalesce(clicked_at,?),click_count=coalesce(click_count,0)+1,bot_click=?,click_user_agent=case when coalesce(click_user_agent,'')='' then ? else click_user_agent end WHERE id=?",
+                    (ts, new_bot, ua[:500], row["id"]),
+                )
+            except Exception:
+                conn.execute(
+                    "UPDATE sent_messages SET clicked_at=coalesce(clicked_at,?),click_count=coalesce(click_count,0)+1 WHERE id=?",
+                    (ts, row["id"]),
+                )
+            if first_click and not is_bot:
                 record_event(conn, row["dot_number"], "email_clicked", "email", row["template_id"], row["sequence_id"], row["recipient"])
+            elif first_click:
+                record_event(conn, row["dot_number"], "email_clicked_bot", "email", row["template_id"], row["sequence_id"], row["recipient"])
             conn.commit()
     finally:
         conn.close()
@@ -4440,7 +4464,7 @@ def ses_analytics(period: str = "all"):
                    count(*) sent,
                    sum(case when sm.opened_at is not null and coalesce(sm.bot_open,0)=0 then 1 else 0 end) opened,
                    sum(coalesce(sm.open_count,0)) total_opens,
-                   sum(case when sm.clicked_at is not null then 1 else 0 end) clicked,
+                   sum(case when sm.clicked_at is not null and coalesce(sm.bot_click,0)=0 then 1 else 0 end) clicked,
                    sum(case when sm.replied_at is not null then 1 else 0 end) replied,
                    sum(case when sm.bounced_at is not null then 1 else 0 end) bounced
             FROM sent_messages sm LEFT JOIN templates t ON t.id=sm.template_id
@@ -4543,7 +4567,7 @@ def ses_analytics(period: str = "all"):
             SELECT count(*) sent,
                    sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened,
                    sum(coalesce(open_count,0)) total_opens,
-                   sum(case when clicked_at is not null then 1 else 0 end) clicked,
+                   sum(case when clicked_at is not null and coalesce(bot_click,0)=0 then 1 else 0 end) clicked,
                    sum(case when replied_at is not null then 1 else 0 end) replied,
                    sum(case when bounced_at is not null then 1 else 0 end) bounced,
                    sum(case when complained_at is not null then 1 else 0 end) complained
@@ -5028,7 +5052,7 @@ def period_stats(period: str = "today"):
         oc = conn.execute(
             """
             SELECT sum(case when opened_at is not null and opened_at>=? and opened_at<? and coalesce(bot_open,0)=0 then 1 else 0 end) opened,
-                   sum(case when clicked_at is not null and clicked_at>=? and clicked_at<? then 1 else 0 end) clicked
+                   sum(case when clicked_at is not null and coalesce(bot_click,0)=0 and clicked_at>=? and clicked_at<? then 1 else 0 end) clicked
             FROM sent_messages WHERE status='sent'
             """,
             (since, until or "2999-01-01", since, until or "2999-01-01"),

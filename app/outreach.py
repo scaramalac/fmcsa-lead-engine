@@ -191,6 +191,8 @@ def init_outreach_db() -> None:
             "click_count": "ALTER TABLE sent_messages ADD COLUMN click_count INTEGER NOT NULL DEFAULT 0",
             "rfc_message_id": "ALTER TABLE sent_messages ADD COLUMN rfc_message_id TEXT NOT NULL DEFAULT ''",
             "bot_open": "ALTER TABLE sent_messages ADD COLUMN bot_open INTEGER NOT NULL DEFAULT 0",
+            "bot_click": "ALTER TABLE sent_messages ADD COLUMN bot_click INTEGER NOT NULL DEFAULT 0",
+            "click_user_agent": "ALTER TABLE sent_messages ADD COLUMN click_user_agent TEXT NOT NULL DEFAULT ''",
             "complained_at": "ALTER TABLE sent_messages ADD COLUMN complained_at TEXT",
         "user_agent": "ALTER TABLE sent_messages ADD COLUMN user_agent TEXT",
         "body_hash": "ALTER TABLE sent_messages ADD COLUMN body_hash TEXT",
