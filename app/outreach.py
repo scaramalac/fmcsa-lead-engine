@@ -1548,7 +1548,7 @@ def preview_raw(payload: dict):
             raise HTTPException(status_code=404, detail="no sample lead found")
         ld = dict(lead)
         extra = {"sender_name": "Stan", "sender_postal_address": "Truck Provider, 601 N East, Gardner, IL 60424", "previous_subject": "New authority — capacity question"}
-        fl = conn.execute("SELECT ai_first_line FROM outreach_leads WHERE dot_number=?", (dot_number,)).fetchone()
+        fl = conn.execute("SELECT ai_first_line FROM outreach_leads WHERE dot_number=?", (ld.get("dot_number") or "",)).fetchone()
         if fl and fl["ai_first_line"]:
             extra["ai_first_line"] = fl["ai_first_line"] + chr(10) + chr(10)
         subject = spintax(render_text((payload.get("subject") or ""), ld, extra))

@@ -334,7 +334,7 @@ async function openDetail(dot) {
       </div>
 
       <div class="detail-section"><h3>Tasks &amp; reminders</h3>
-        <div class="task-add"><input id="taskNote" placeholder="e.g. Call about flatbed availability" /><input id="taskDue" type="date" /><button id="addTaskBtn" class="button secondary">Add</button></div>
+        <div class="task-add"><input id="taskNote" placeholder="e.g. Call about flatbed availability" /><input id="taskDue" type="date" /><button id="drawerAddTaskBtn" class="button secondary">Add</button></div>
         <div id="leadTasks" class="task-list">Loading…</div>
       </div>
 
@@ -717,15 +717,19 @@ function wireDetailCrm(lead) {
   const templateSelect = $('previewTemplate');
   templateSelect?.addEventListener('change', () => loadTemplatePreview(dot, templateSelect.value));
   if (templateSelect?.value) loadTemplatePreview(dot, templateSelect.value);
-  $('addTaskBtn')?.addEventListener('click', async () => {
+  $('drawerAddTaskBtn')?.addEventListener('click', async (ev) => {
     const note = ($('taskNote')?.value || '').trim();
     if (!note) return showToast('Write the task first');
+    const btn = ev.currentTarget;
+    if (btn._busy) return;
+    btn._busy = true;
     try {
       await postJson('/api/outreach/tasks', {dot_number: dot, note, due_date: $('taskDue')?.value || ''});
       $('taskNote').value = '';
       showToast('Task added');
       loadLeadTasks(dot);
     } catch (e) { showError(e.message); }
+    finally { btn._busy = false; }
   });
   loadOutreachEvents(dot);
   loadLeadTasks(dot);
@@ -2021,6 +2025,7 @@ async function loadDashboard() {
     const newInbound = (inbound.rows || []).filter(r => r.status === 'new');
     const period = ($('dashPeriod') && $('dashPeriod').value) || 'today';
     const ps = await fetchJson('/api/ses/period-stats?period=' + period).catch(() => null);
+    loadSendHealth().catch(() => {});
     const dv = $('dashboardView');
     if (dv) {
       const old1 = $('unworkedStrip'); if (old1) old1.remove();
@@ -2061,8 +2066,10 @@ async function loadDashboard() {
       el.addEventListener('click', () => switchView(el.dataset.goto));
     });
 
+    const oldGross = $('signedFleetNote'); if (oldGross) oldGross.remove();
     if (signed && signed.count) {
       const grossLine = document.createElement('div');
+      grossLine.id = 'signedFleetNote';
       grossLine.className = 'ana-note';
       grossLine.style.padding = '0 18px 8px';
       grossLine.innerHTML = 'Signed fleet: <strong>' + signed.count + ' carrier' + (signed.count > 1 ? 's' : '') + '</strong> · combined weekly gross <strong>$' + Math.round(signed.total_weekly_gross).toLocaleString() + '</strong> · your 12% ≈ <strong>$' + Math.round(signed.total_weekly_gross * 0.12).toLocaleString() + '/week</strong>';
@@ -2877,17 +2884,21 @@ function wireInbox() {
 // ── tasks wiring ──
 function wireTasks() {
   $('reloadTasksBtn')?.addEventListener('click', () => loadTasksTab().catch(() => {}));
-  $('addTaskBtn')?.addEventListener('click', async () => {
+  $('addTaskBtn')?.addEventListener('click', async (ev) => {
     const note = $('newTaskNote').value.trim();
     const dot = $('newTaskDot').value.trim();
     const dt = $('newTaskDate').value;
     if (!note) return showError('Task needs a note');
+    const btn = ev.currentTarget;
+    if (btn._busy) return;
+    btn._busy = true;
     try {
       await postJson('/api/outreach/tasks', {dot_number: dot, note, due_date: dt || new Date().toISOString().slice(0, 10)});
       $('newTaskNote').value = '';
       showToast('Task added');
       loadTasksTab();
     } catch (e) { showError(e.message); }
+    finally { btn._busy = false; }
   });
 }
 
@@ -3030,8 +3041,7 @@ async function loadOnboarding(dot) {
     if ($('obRevenue')) $('obRevenue').value = o.revenue || '';
     const docs = $('obDocs');
     if (docs) docs.innerHTML = (d.documents || []).map(x => '<a href="/api/outreach/leads/' + encodeURIComponent(dot) + '/documents/' + x.id + '">' + x.filename + '</a>').join(' &middot; ');
-    if ($('obSaveBtn') && !$('obSaveBtn')._wired) {
-      $('obSaveBtn')._wired = 1;
+    if ($('obSaveBtn')) {
       $('obSaveBtn').onclick = async () => {
         await postJson('/api/outreach/leads/' + encodeURIComponent(dot) + '/onboarding', {
           agreement_sent: $('obAgreementSent').checked ? 1 : 0, agreement_signed: $('obAgreementSigned').checked ? 1 : 0,
@@ -3041,8 +3051,7 @@ async function loadOnboarding(dot) {
         showError('Onboarding saved');
       };
     }
-    if ($('obFileInput') && !$('obFileInput')._wired) {
-      $('obFileInput')._wired = 1;
+    if ($('obFileInput')) {
       $('obFileInput').onchange = async () => {
         const f = $('obFileInput').files[0];
         if (!f) return;

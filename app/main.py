@@ -37,6 +37,26 @@ async def security_headers(request, call_next):
     return response
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
+import time as _time
+from collections import defaultdict as _dd
+
+_rate_buckets = _dd(list)
+RATE_LIMIT_PER_MIN = 240
+
+@app.middleware("http")
+async def rate_limit(request, call_next):
+    ip = request.client.host if request.client else "unknown"
+    now = _time.time()
+    bucket = _rate_buckets[ip]
+    # prune older than 60s
+    while bucket and now - bucket[0] > 60:
+        bucket.pop(0)
+    if len(bucket) >= RATE_LIMIT_PER_MIN:
+        from fastapi.responses import JSONResponse
+        return JSONResponse({"detail": "rate limit exceeded"}, status_code=429)
+    bucket.append(now)
+    return await call_next(request)
+
 @app.middleware("http")
 async def no_cache_static(request, call_next):
     response = await call_next(request)

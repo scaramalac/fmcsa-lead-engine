@@ -3192,7 +3192,7 @@ def list_sender_accounts():
         settings = ses_settings(conn)
         ensure_sender_accounts(conn, settings)
         accounts = rows(conn, "SELECT * FROM sender_accounts ORDER BY id")
-        return {"accounts": [{**dict(a), "sent_today": account_sent_today(conn, int(a["id"])), "effective_cap": effective_daily_cap(a)} for a in accounts]}
+        return {"accounts": [{**{k: v for k, v in dict(a).items() if k not in ("app_password", "smtp_username")}, "has_password": bool(dict(a).get("app_password")), "sent_today": account_sent_today(conn, int(a["id"])), "effective_cap": effective_daily_cap(a)} for a in accounts]}
     finally:
         conn.close()
 
@@ -3794,8 +3794,8 @@ def reply_conversation(reply_id: int):
 def classify_reply(payload: dict[str, Any]):
     reply_id = int(payload.get("reply_id") or 0)
     classification = (payload.get("classification") or "").strip().lower()
-    if classification not in {"positive", "negative", "not_interested"}:
-        raise HTTPException(status_code=400, detail="classification must be positive, negative, or not_interested")
+    if classification not in {"positive", "negative", "not_interested", "wrong_person"}:
+        raise HTTPException(status_code=400, detail="classification must be positive, negative, not_interested, or wrong_person")
     conn = connect()
     try:
         conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
@@ -3823,7 +3823,10 @@ def classify_reply(payload: dict[str, Any]):
                     enrolled = int(branch)
                 else:
                     conn.execute("UPDATE outreach_leads SET status='not_interested',updated_at=? WHERE dot_number=?", (ts, dot))
-                    conn.execute("UPDATE send_queue SET status='cancelled',error='negative reply',updated_at=? WHERE dot_number=? AND status='pending'", (ts, ts, dot))
+                    conn.execute("UPDATE send_queue SET status='cancelled',error='negative reply',updated_at=? WHERE dot_number=? AND status='pending'", (ts, dot))
+            elif classification == "wrong_person":
+                conn.execute("UPDATE outreach_leads SET status='wrong_person',updated_at=? WHERE dot_number=?", (ts, dot))
+                conn.execute("UPDATE send_queue SET status='cancelled',error='wrong person',updated_at=? WHERE dot_number=? AND status='pending'", (ts, dot))
             else:
                 conn.execute("UPDATE outreach_leads SET status='not_interested',updated_at=? WHERE dot_number=?", (ts, dot))
                 conn.execute("UPDATE send_queue SET status='cancelled',error='not interested',updated_at=? WHERE dot_number=? AND status='pending'", (ts, dot))

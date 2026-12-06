@@ -52,6 +52,8 @@ def save_onboarding(dot: str, payload: dict):
             vals["revenue"] = float(payload.get("revenue") or 0)
         except (TypeError, ValueError):
             vals["revenue"] = 0.0
+        if vals["revenue"] < 0 or vals["revenue"] > 10_000_000:
+            raise HTTPException(status_code=400, detail="revenue must be between 0 and 10,000,000")
         if vals["agreement_signed"] and not vals["signed_date"]:
             vals["signed_date"] = ts[:10]
         existing = conn.execute("SELECT id FROM onboarding WHERE dot_number=?", (dot,)).fetchone()
