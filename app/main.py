@@ -42,16 +42,18 @@ from collections import defaultdict as _dd
 
 _rate_buckets = _dd(list)
 RATE_LIMIT_PER_MIN = 240
+RATE_LIMIT_GET_PER_MIN = 600
 
 @app.middleware("http")
 async def rate_limit(request, call_next):
     ip = request.client.host if request.client else "unknown"
     now = _time.time()
-    bucket = _rate_buckets[ip]
-    # prune older than 60s
+    key = ip if request.method not in ("GET", "HEAD", "OPTIONS") else ip + ":ro"
+    bucket = _rate_buckets[key]
     while bucket and now - bucket[0] > 60:
         bucket.pop(0)
-    if len(bucket) >= RATE_LIMIT_PER_MIN:
+    limit = RATE_LIMIT_GET_PER_MIN if request.method in ("GET", "HEAD", "OPTIONS") else RATE_LIMIT_PER_MIN
+    if len(bucket) >= limit:
         from fastapi.responses import JSONResponse
         return JSONResponse({"detail": "rate limit exceeded"}, status_code=429)
     bucket.append(now)

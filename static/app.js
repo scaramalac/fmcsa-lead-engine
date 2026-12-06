@@ -2058,6 +2058,8 @@ async function loadDashboard() {
       fetchJson('/api/inbound-leads').catch(() => ({rows: []})),
     ]);
     const signed = await fetchJson('/api/outreach/signed-carriers').catch(() => null);
+    const inboundAll = await fetchJson('/api/inbound-leads').catch(() => null);
+    const inboundNew = inboundAll && inboundAll.rows ? inboundAll.rows.filter(r => r.status === 'new').length : 0;
     const unclassified = (replies.rows || []).filter(r => !r.classification);
     const counts = (meta && meta.counts) || {};
     const hot = (counts.positive || 0) + (counts.interested || 0) + (counts.negotiating || 0);
@@ -2096,7 +2098,7 @@ async function loadDashboard() {
       [unclassified.length, 'replies to classify', unclassified.length ? 'warn' : '', 'inboxView'],
       [ps ? ps.positive : 0, 'positive replies', (ps && ps.positive) ? 'good' : '', 'inboxView'],
       [hot, 'hot pipeline', hot ? 'good' : '', 'pipelineView'],
-      [ps ? ps.inbound : 0, 'inbound applications', (ps && ps.inbound) ? 'good' : '', 'inboundView'],
+      [inboundNew, 'inbound applications', inboundNew ? 'good' : '', 'inboundView'],
       [signed ? signed.count : 0, 'signed carriers', (signed && signed.count) ? 'good' : '', 'pipelineView'],
     ];
     $('dashStats').innerHTML = stats.map(([n, l, cls, view]) =>

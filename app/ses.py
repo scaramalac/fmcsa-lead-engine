@@ -310,6 +310,20 @@ def rewrite_links_for_click_tracking(html_body: str, click_base: str, skip_url: 
     return re.sub(r'(<a\s[^>]*?)href="([^"]+)"', rewrite, html_body)
 
 
+def apply_compliance_footer(body: str, settings: dict[str, str], unsubscribe_url: str = "") -> str:
+    """Idempotently append postal address + unsubscribe link. Applied before sending so the
+    stored copy matches the wire version."""
+    addr = (settings.get("postal_address") or "").strip()
+    if addr and "[Add your postal address]" not in addr and addr not in body:
+        body = body.rstrip() + "\n\n" + addr
+    if unsubscribe_url:
+        if "{{unsubscribe_url}}" in body:
+            body = body.replace("{{unsubscribe_url}}", unsubscribe_url)
+        elif unsubscribe_url not in body:
+            body = body.rstrip() + "\n\nUnsubscribe: " + unsubscribe_url
+    return body
+
+
 def send_email(client, settings: dict[str, str], recipient: str, subject: str, body: str, tracking_pixel_url: str = "", unsubscribe_url: str = "", account: dict[str, Any] | None = None, click_base: str = "", first_send: bool = False, extra_headers: dict[str, str] | None = None) -> str:
     require_sender(settings)
     sender_name = settings.get("sender_name") or "Stan"
@@ -323,14 +337,7 @@ def send_email(client, settings: dict[str, str], recipient: str, subject: str, b
         username = (account["smtp_username"] or account["sender_email"]).strip()
         password = dec_password(account["app_password"] or "").replace(" ", "")
         reply_to = account["reply_to"] or reply_to
-    addr = (settings.get("postal_address") or "").strip()
-    if addr and "[Add your postal address]" not in addr and addr not in body:
-        body = body.rstrip() + "\n\n" + addr
-    if unsubscribe_url:
-        if "{{unsubscribe_url}}" in body:
-            body = body.replace("{{unsubscribe_url}}", unsubscribe_url)
-        elif unsubscribe_url not in body:
-            body = body.rstrip() + "\n\nUnsubscribe: " + unsubscribe_url
+    body = apply_compliance_footer(body, settings, unsubscribe_url)
     html_body = "<html><body>" + html.escape(body).replace("\n", "<br>") + "</body></html>"
     if unsubscribe_url:
         link = html.escape(unsubscribe_url, quote=True)
@@ -750,6 +757,7 @@ def send_now(payload: dict[str, Any], request: Request):
                 account_dict = dict(account) if account else None
                 tracking_token = secrets.token_urlsafe(18)
                 base = request_base_url(request)
+                body = apply_compliance_footer(body, settings, unsubscribe_url(base, tracking_token))
                 message_id = send_email(client, settings, email, subject, body, tracking_pixel_url(request, tracking_token), unsubscribe_url(base, tracking_token), account_dict, first_send=True)
                 ts = now_iso()
                 existing = conn.execute("SELECT dot_number FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
@@ -906,6 +914,7 @@ def run_due_sending(payload: dict[str, Any], request: Request):
                 base = request_base_url(request)
                 acct_email2 = (account_dict or {}).get("sender_email") or settings.get("sender_email") or ""
                 hdrs2, rfc_id2 = thread_headers_for(conn, dot, lead["sequence_id"], int(step["step_order"] or 1), acct_email2)
+                body = apply_compliance_footer(body, settings, unsubscribe_url(base, tracking_token))
                 message_id = send_email(client, settings, email, subject, body, tracking_pixel_url(request, tracking_token), unsubscribe_url(base, tracking_token), account_dict, first_send=int(step["step_order"] or 1) <= 1, extra_headers=hdrs2)
                 ts = now_iso()
                 following = next_step(conn, int(lead["sequence_id"]), int(step["step_order"]))
@@ -981,7 +990,8 @@ def effective_daily_cap(account: dict[str, Any]) -> int:
         return limit
     start = (account["ramp_start"] or account["created_at"] or "")[:10]
     try:
-        days = (date.today() - date.fromisoformat(start)).days
+        from app.clock import now_utc
+        days = (now_utc().date() - date.fromisoformat(start)).days
     except Exception:
         days = 0
     return min(limit, 8 + max(0, days) * 4)
@@ -1824,7 +1834,9 @@ def daily_send_budget(conn: sqlite3.Connection, settings: dict[str, str]) -> int
 def hourly_send_budget(settings: dict[str, str], total_budget: int, sent_today_count: int, now: datetime | None = None) -> int:
     """Pacing budget for the current hour: engagement-weighted share of the day,
     with automatic catch-up so late-day hours don't starve remaining volume."""
-    now = now or datetime.now()
+    if now is None:
+        from app.clock import now_utc
+        now = now_utc()
     start = (settings.get("send_window_start") or "08:00").strip()
     end = (settings.get("send_window_end") or "18:00").strip()
     try:
@@ -1843,7 +1855,8 @@ def hourly_send_budget(settings: dict[str, str], total_budget: int, sent_today_c
 
 
 def sends_this_hour(conn: sqlite3.Connection) -> int:
-    hour_start = datetime.utcnow().replace(minute=0, second=0, microsecond=0)
+    from app.clock import now_utc
+    hour_start = now_utc().replace(minute=0, second=0, microsecond=0)
     r = conn.execute(
         "SELECT count(*) c FROM sent_messages WHERE status='sent' AND created_at>=?",
         (hour_start.isoformat(timespec="seconds") + "Z",),
@@ -1895,6 +1908,8 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
             return {"processed": 0, "items": [], "deferred": f"paced: hourly budget {hour_budget} reached (spreading {total_budget}/day across window)"}
         for _ in range(max(1, min(max_items, 20))):
             ts_now = now_iso()
+            if int((conn.execute("SELECT count(*) c FROM sent_messages WHERE status='sent' AND created_at>=?", (ct_midnight_utc(),)).fetchone()["c"] or 0)) >= total_budget:
+                break
             if sends_this_hour(conn) >= hour_budget:
                 break
             claim = conn.execute(
@@ -2158,6 +2173,7 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                 if unsub_url and "{{unsubscribe_url}}" in final_body:
                     final_body = final_body.replace("{{unsubscribe_url}}", unsub_url)
                 final_subject = (final_subject or "").replace("\r", " ").replace("\n", " ").strip()
+                final_body = apply_compliance_footer(final_body, settings, unsub_url)
                 message_id = send_email(client, settings, claim["recipient"], final_subject, final_body, pixel_url, unsub_url, account_dict, click_base, first_send=int(claim["step_order"] or 0) <= 1, extra_headers=hdrs)
                 ts = now_iso()
                 dot = claim["dot_number"]
@@ -3204,9 +3220,16 @@ def status_change_funnel_sweep() -> int:
                 continue
             seen.add(dot)
             new_key = _status_key(r["new_value"])
+            note_val = f"authority status -> {r['new_value'] or '(blank)'}"
+            already = conn.execute(
+                "SELECT 1 FROM outreach_events WHERE dot_number=? AND event_type='authority_status_changed' AND notes=? LIMIT 1",
+                (dot, note_val),
+            ).fetchone()
+            if already:
+                continue
             conn.execute(
                 "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
-                (dot, "authority_status_changed", "email", f"authority status -> {r['new_value'] or '(blank)'}", ts),
+                (dot, "authority_status_changed", "email", note_val, ts),
             )
             if not switch_on:
                 continue
@@ -4640,6 +4663,8 @@ def reply_to_carrier(payload: dict[str, Any], request: Request):
         base_subject = (rep["subject"] or "").strip()
         if not base_subject.lower().startswith("re:"):
             base_subject = "Re: " + (base_subject or "Your flatbed/step-deck question")
+        if is_blocked(conn, recipient):
+            raise HTTPException(status_code=400, detail="recipient is on the suppression list — reply not sent")
         client = mail_client(settings)
         message_id = send_email(client, settings, recipient, base_subject, body, "", "", account_dict, "", first_send=False, extra_headers=headers)
         ts = now_iso()
@@ -4689,8 +4714,9 @@ def send_progress():
         conn.close()
 
 def ct_midnight_utc() -> str:
+    from app.clock import now_utc
     offset_hours = round((datetime.now() - datetime.utcnow()).total_seconds() / 3600)
-    d = date.today()
+    d = now_utc().date()
     return (datetime(d.year, d.month, d.day) - timedelta(hours=offset_hours)).isoformat(timespec="seconds") + "Z"
 
 @router.get("/api/ses/open-heatmap")

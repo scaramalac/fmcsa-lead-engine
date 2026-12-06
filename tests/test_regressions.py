@@ -94,10 +94,14 @@ def test_can_spam_postal_appended_every_send():
     """Postal address must be appended whenever missing — not only first-touch.
     Verifies the send_email logic does not gate on first_send anymore."""
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "ses.py")).read()
-    m = re.search(r"def send_email\(.*?\n(.*?)\n    html_body", src, re.S)
+    m = re.search(r"def send_email\(.*?\n(.*?)(?:\n    html_body)", src, re.S)
     body = m.group(1)
-    assert 'if first_send:' not in body.split('addr =')[0] + body.split('addr =')[1][:300], \
-        "postal address still gated on first_send — follow-ups lack required address"
+    assert "apply_compliance_footer(" in body, "send_email does not apply the compliance footer"
+    fm = re.search(r"def apply_compliance_footer\(.*?\n(.*?)(?=\ndef )", src, re.S)
+    assert fm, "apply_compliance_footer missing"
+    fbody = fm.group(1)
+    assert 'if first_send' not in fbody, "footer still gated on first_send — follow-ups lack required address"
+    assert "postal_address" in fbody and "unsubscribe" in fbody, "footer must handle postal + unsubscribe"
 
 
 def test_can_spam_templates_have_optout_language():
