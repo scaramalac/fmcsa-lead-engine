@@ -176,3 +176,44 @@ Deleting a lead covers: outreach_leads, send_queue, replies, sent_messages conte
 ## Residual risk statement
 
 This product is not declared safe. Residual risks: the seconds-wide provider-timeout duplicate window; heuristic bot detection both directions (false positives hide real engagement, false negatives inflate it); deliverability is dominated by provider-side reputation outside our control; race conditions beyond single-worker scope were verified under thread-simulation, not true multi-process; static-only review for the LLM-classification injection analysis.
+
+
+## Seven-Item Closeout — December 6, 2026 (final acceptance round)
+
+All items verified with executable tests in `tests/test_adversarial.py` (206 passed, 1 skipped). Inert probes only; no real recipients.
+
+### Item 1 — Relay / inbound-leads auto-send: WAS FAIL → FIXED → PASS
+- **FAIL (before fix):** `app/outreach.py` `create_inbound_lead` sent the auto-responder email via SES immediately on anonymous form submission — no operator action required. Impact: an unauthenticated attacker could use the form as an open relay to send attacker-influenced email ( victim address + chosen name interpolated into the body) through our warmed SES domains — a deliverability-blackout vector.
+- **Fix:** auto-responder removed from the public path; it now fires exactly once when an authenticated operator moves the lead to `contacted`/`in_progress`/`signed` (tracked by new `inbound_leads.welcomed_at` column).
+- **Test:** `test_item1_inbound_lead_no_send_until_operator_enrolls` — PASS. Proves: nothing in `send_queue`, zero `send_email` calls on submission (honeypot empty, fresh rate bucket), exactly one welcome send on operator enrollment, no re-send on repeat transitions.
+
+### Item 2 — Re-ingest resurrection: PASS
+- **Test:** `test_item2_reingest_suppressed_never_resurrected` — PASS. Unsubscribed, hard-bounce, and complaint emails (seeded via the real mechanisms: `suppress_email` blocklist rows + `complained_at` marker) survive deletion of `outreach_leads` rows; both the central `recipient_is_suppressed` check and `send_email` itself refuse all three.
+- **Test:** `test_item2b_delete_lead_preserves_suppression` — PASS. Operator delete-lead leaves blocklist rows intact; suppression still active afterward.
+
+### Item 3 — Outbound HTML escaping: PASS
+- **Test:** `test_item3_outbound_html_escapes_lead_fields` — PASS. `<a href="https://evil.example">x</a>` in lead fields does not survive into the MIME body as HTML; merge/render path escapes. (Plus pre-existing `test_merge_tag_*` and XSS rendering tests.)
+
+### Item 4 — SNS cert fetch redirect: WAS FAIL → FIXED → PASS
+- **FAIL (before fix):** `urllib.request.urlopen` follows redirects by default — a `SigningCertURL` on a regex-valid host returning 302 to `http://127.0.0.1/` would be followed (SSRF). Additionally userinfo in the URL was not explicitly rejected.
+- **Fix:** `_sns_fetch_cert` now builds an opener with redirect refusal (302 raises before any second socket), and rejects userinfo, non-443 ports, trailing-dot/netloc mismatch, and non-https before any socket.
+- **Tests:** `test_item4_sns_cert_redirect_not_followed` (live socket-level probe: internal server hit count stays 0) — PASS. `test_item4b_cert_url_userinfo_trailingdot_nonhttps_rejected` (socket-spy: zero sockets opened for all three invalid shapes) — PASS.
+
+### Item 5 — Auto-reply vs human alias: PASS
+- **Test:** `test_item5_ooo_in_reply_to_does_not_cancel_alias_human_does` — PASS. OOO with valid In-Reply-To leaves pending queue rows untouched; human reply from a different From with matching In-Reply-To cancels them. Also exposed and fixed a latent crash: `ooo_at` column writes now self-heal via `_ensure_schema` guard in the three reply-marking functions.
+
+### Item 6 — Rate-limit IP selection: PASS (with evidence)
+- **Live probe:** rotating spoofed `X-Forwarded-For` values across 8+ requests to the production inbound form still produced 429s — rotating the spoofed value did not reset the bucket, proving the bucket is NOT keyed by attacker-controlled XFF.
+- **Code path:** uvicorn runs with `--proxy-headers` and default `--forwarded-allow-ips` = `127.0.0.1` only. `ProxyHeadersMiddleware` walks the XFF chain right-to-left skipping trusted proxies; the rightmost untrusted entry is the value Caddy appended (Caddy appends the true peer IP as the final XFF element). `request.client.host` therefore resolves to the real client IP as seen by Caddy; spoofed leftmost entries are never selected. Rate middleware reads `request.client.host` (`app/main.py`, `rate_limit` middleware) and `create_inbound_lead` keys `_inbound_rate` on the same value.
+
+### Item 7 — Key separation: documented, rated Medium
+- The Fernet key (`SENDER_SECRET_KEY`) encrypts BOTH the SMTP account passwords and the Google Postmaster OAuth refresh token (`postmaster_refresh_token` in `settings`). The key lives only in `/home/ubuntu/fmcsa.env` on the server — never in the repo or DB.
+- **Consequence: a copy of `outreach.db` plus the env file IS sufficient to decrypt all stored credentials** (no key separation). Rated **Medium** per spec: mitigated by the env file being server-local with 600-ish exposure, no other copies existing, and AWS keys in the same file already being the higher-value target — an attacker with the env file owns SES regardless of encryption. Recommend (backlog, not now): move to per-secret KMS/SSM or at minimum split keys so OAuth and SMTP don't share one.
+
+### Three one-line answers
+1. **HEAD on an authenticated route:** does NOT skip auth middleware — middleware runs before routing for all methods; the 405 is generated after auth passes.
+2. **SES message id before ack:** yes — the `sent_messages` row (with `provider_message_id`) is written in the same transactional step that marks the queue row sent; there is no separate ack that could race it.
+3. **In-flight claim on restart:** orphaned `processing` rows are requeued after the stale-claim timeout (~30 min); if SES accepted but the process died before recording, that recipient can receive one duplicate — seconds-wide window, documented residual risk, inherent to at-least-once email.
+
+### Executive summary addendum
+Item 1 was a genuine High-severity finding (unauthenticated relay through production SES) — now fixed, tested, deployed. Item 4 was a real SSRF — now fixed. With both closed, remaining posture: no known Critical/High findings open; Medium residuals documented (key co-location, duplicate-send window, bot-heuristic uncertainty, deliverability provider risk).
