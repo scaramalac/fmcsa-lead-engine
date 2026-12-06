@@ -397,8 +397,29 @@ def read_ses_settings():
     return ses_settings()
 
 
+ADMIN_ONLY_KEYS = {"allowed_users", "notify_email", "alert_sms_number", "alert_email_enabled", "alert_sms_enabled"}
+
+
 @router.post("/api/ses/settings")
 def write_ses_settings(request: Request, payload: dict[str, Any]):
+    sensitive = ADMIN_ONLY_KEYS & set(payload)
+    if sensitive:
+        try:
+            from app import authx
+            from app.google_auth import current_email
+            conn0 = connect()
+            try:
+                allowed = sorted(authx.allowed_emails(conn0))
+            finally:
+                conn0.close()
+            primary = allowed[0] if allowed else ""
+            caller = current_email(request)
+            if caller != primary:
+                raise HTTPException(status_code=403, detail=f"only the primary admin ({primary}) can change: {', '.join(sorted(sensitive))}")
+        except HTTPException:
+            raise
+        except Exception:
+            pass
     out = save_settings(payload)
     try:
         from app import authx
@@ -2032,6 +2053,7 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                 hdrs, rfc_id = thread_headers_for(conn, claim["dot_number"], claim["sequence_id"], int(claim["step_order"] or 0), acct_email)
                 if unsub_url and "{{unsubscribe_url}}" in final_body:
                     final_body = final_body.replace("{{unsubscribe_url}}", unsub_url)
+                final_subject = (final_subject or "").replace("\r", " ").replace("\n", " ").strip()
                 message_id = send_email(client, settings, claim["recipient"], final_subject, final_body, pixel_url, unsub_url, account_dict, click_base, first_send=int(claim["step_order"] or 0) <= 1, extra_headers=hdrs)
                 ts = now_iso()
                 dot = claim["dot_number"]
@@ -3833,6 +3855,11 @@ def classify_reply(payload: dict[str, Any]):
             if enrolled:
                 branch_row = conn.execute("SELECT name FROM sequences WHERE id=?", (enrolled,)).fetchone()
                 branch_name = branch_row["name"] if branch_row else ""
+            if classification in ("negative", "wrong_person") and "@" in (reply["sender"] or ""):
+                try:
+                    suppress_email(conn, reply["sender"], f"manual {classification} classification")
+                except Exception:
+                    pass
         record_event(conn, dot, f"reply_classified_{classification}", "email", None, None, f"Reply from {reply['sender']} classified {classification}" + (f", enrolled in {branch_name}" if branch_name else ""))
         if classification == "positive":
             import threading

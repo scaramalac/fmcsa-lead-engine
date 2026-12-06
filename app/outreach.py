@@ -1345,7 +1345,9 @@ def ensure_phone_dnc(conn) -> None:
 
 
 def norm_phone(p: str) -> str:
-    digits = "".join(c for c in (p or "") if c.isdigit())
+    import re as _re
+    p = _re.sub(r"\s*(ext\.?|extension|x)\s*\d+\s*$", "", (p or ""), flags=_re.I)
+    digits = "".join(c for c in p if c.isdigit())
     if len(digits) == 11 and digits.startswith("1"):
         digits = digits[1:]
     return digits

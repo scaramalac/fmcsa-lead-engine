@@ -12,11 +12,11 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Request, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.google_auth import auth_configured, router as google_auth_router, valid_google_cookie
+from app.google_auth import auth_configured, router as google_auth_router, valid_google_cookie, current_email
 from app.outreach import OUTREACH_DB_PATH, init_outreach_db, router as outreach_router
 from app.ses import router as ses_router, start_staggered_sender
 
@@ -112,7 +112,8 @@ MAX_BODY_BYTES = 1_000_000
 @app.middleware("http")
 async def body_size_guard(request, call_next):
     cl = request.headers.get("content-length")
-    if cl and cl.isdigit() and int(cl) > MAX_BODY_BYTES:
+    limit = 30 * 1024 * 1024 if "/documents" in request.url.path else MAX_BODY_BYTES
+    if cl and cl.isdigit() and int(cl) > limit:
         return PlainTextResponse("Request body too large", status_code=413)
     return await call_next(request)
 
@@ -465,6 +466,7 @@ def api_filters():
 
 @app.get("/api/export.csv")
 def export_csv(
+    request: Request,
     months: int | None = Query(9),
     fleet_min: int | None = Query(1),
     fleet_max: int | None = Query(5),
@@ -516,7 +518,7 @@ def export_csv(
         aconn = _sq.connect(str(OUTREACH_DB_PATH), timeout=15)
         aconn.row_factory = _sq.Row
         try:
-            authx.audit(aconn, "", "export_csv", f"scope {scope}, {len(rows)} rows")
+            authx.audit(aconn, current_email(request) if "current_email" in dir() else "", "export_csv", f"scope {scope}, {len(rows)} rows")
         finally:
             aconn.close()
     except Exception:
@@ -525,14 +527,22 @@ def export_csv(
 
 
 @app.get("/health")
-def health():
+def health(request: Request):
     import sqlite3 as _sq
+    authed = False
+    try:
+        authed = valid_google_cookie(request)
+    except Exception:
+        authed = False
     try:
         conn = _sq.connect(str(OUTREACH_DB_PATH), timeout=10)
         conn.row_factory = _sq.Row
         try:
             from app import alerts as _alerts
-            return _alerts.health_report(conn, str(OUTREACH_DB_PATH))
+            report = _alerts.health_report(conn, str(OUTREACH_DB_PATH))
+            if not authed and isinstance(report, dict):
+                return {"ok": report.get("ok", False), "ts": report.get("ts")}
+            return report
         finally:
             conn.close()
     except Exception as exc:
