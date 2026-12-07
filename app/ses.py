@@ -1372,16 +1372,28 @@ def decode_mime_header(raw: str) -> str:
         return raw or ""
 
 
+_QUOTE_CUT_RE = re.compile(
+    r"^(On .{0,120}wrote:?\s*$|_{5,}\s*$|-{5,}\s*$|----\s*original message\s*-{0,}|"
+    r"get outlook for|sent from my|from:\s+\S.*|sent:\s+\S.*|to:\s+\S.*|subject:\s+\S.*|"
+    r"\[cid:|caUTION|be careful with this message|this message was sent from|newly registered domain)",
+    re.IGNORECASE,
+)
+
+
 def strip_quoted_reply(text: str) -> str:
-    """Remove quoted original (lines starting with >) and 'On ... wrote:' headers
-    so classification reads only what the human actually typed."""
-    out = []
+    """Keep only what the human actually typed: cut at the first quote marker
+    (>, 'On ... wrote:', Outlook separator lines, Original Message banners, mail-client footers,
+    security-gateway banners). Critical: if our own quoted 'Unsubscribe:' footer survives,
+    negative classification can fire on anyone who merely replies."""
+    out: list[str] = []
     for line in (text or "").splitlines():
         s = line.strip()
         if s.startswith(">"):
-            continue
-        if re.match(r"^On .{0,80}wrote:?$", s):
-            continue
+            break
+        if _QUOTE_CUT_RE.match(s):
+            break
+        if re.match(r"^unsubscribe\s*:\s*https?://", s, re.IGNORECASE):
+            continue  # our own footer echoed inline — never human intent
         out.append(line)
     return "\n".join(out).strip()
 

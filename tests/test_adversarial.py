@@ -1537,3 +1537,28 @@ def test_positive_automation_on_both_ingest_paths():
     j = src.find("def handle_positive_reply")
     hseg = src[j:j + 2600]
     assert "send_notification" in hseg and "positive_sequence_id" in hseg and "INSERT INTO tasks" in hseg
+
+
+def test_quoted_unsubscribe_footer_never_triggers_negative():
+    """a bare reply quoting our own footer must NOT classify negative — proven FP path."""
+    import app.ses as ses
+    outlook_reply = "Sounds good, send me the details\nGet Outlook for iOS<https://aka.ms/o0ukef>\n________________________________\nFrom: Truck Provider\nSent: Monday\nTo: me\nSubject: Re: stuff\n\nUnsubscribe: https://portal.truck-provider.com/api/unsub/xyz"
+    fresh = ses.strip_quoted_reply(outlook_reply)
+    assert "unsubscribe" not in fresh.lower(), f"footer survived stripping: {fresh!r}"
+    assert "Sounds good" in fresh
+    assert not ses.NEGATIVE_REPLY_RE.search(fresh)
+    assert ses.POSITIVE_REPLY_RE.search(fresh)
+
+
+def test_real_negative_still_detected():
+    import app.ses as ses
+    for txt in ["No thanks", "not interested", "please remove me from your list", "STOP"]:
+        fresh = ses.strip_quoted_reply(txt)
+        assert ses.NEGATIVE_REPLY_RE.search(fresh), f"missed real negative: {txt}"
+
+
+def test_gmail_style_quote_stripped():
+    import app.ses as ses
+    reply = "Yes I'm interested\n\nOn Mon, Dec 7, 2026 at 8:01 AM Truck Provider <info@x.com> wrote:\n> original text\n> Unsubscribe: https://x"
+    fresh = ses.strip_quoted_reply(reply)
+    assert "unsubscribe" not in fresh.lower() and "interested" in fresh
