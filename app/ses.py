@@ -371,6 +371,51 @@ ROLE_ADDRESSES = {
 }
 
 
+def domain_dead_no_mx(conn: sqlite3.Connection, domain: str) -> bool:
+    """True only when the domain is definitively dead for email: no MX record AND no A/AAAA.
+    DNS timeouts/errors return False (never suppress on infra hiccups). Results cached 7 days."""
+    domain = (domain or "").strip().lower()
+    if not domain:
+        return False
+    try:
+        conn.execute("CREATE TABLE IF NOT EXISTS mx_cache(domain TEXT PRIMARY KEY, dead INTEGER NOT NULL DEFAULT 0, checked_at TEXT NOT NULL)")
+        row = conn.execute("SELECT dead, checked_at FROM mx_cache WHERE domain=?", (domain,)).fetchone()
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+        if row and row["checked_at"] and row["checked_at"] > cutoff:
+            return bool(row["dead"])
+    except Exception:
+        row = None
+    dead = False
+    try:
+        import dns.resolver
+        import dns.exception
+        resolver = dns.resolver.Resolver()
+        resolver.lifetime = 4.0
+        resolver.timeout = 2.0
+        try:
+            answers = resolver.resolve(domain, "MX")
+            dead = len(list(answers)) == 0
+            if not dead:
+                pass
+        except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
+            try:
+                resolver.resolve(domain, "A")
+                dead = False  # no MX but A exists — some MTAs fall back to A record delivery
+            except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
+                dead = True
+    except Exception:
+        return False  # any infra error — do not suppress
+    try:
+        conn.execute(
+            "INSERT INTO mx_cache(domain,dead,checked_at) VALUES(?,?,?) ON CONFLICT(domain) DO UPDATE SET dead=excluded.dead,checked_at=excluded.checked_at",
+            (domain, 1 if dead else 0, now_iso()),
+        )
+        conn.commit()
+    except Exception:
+        pass
+    return dead
+
+
 def recipient_is_suppressed(conn: sqlite3.Connection, email: str) -> str:
     """Central suppression check for EVERY send path. Fail-closed: any error means suppressed.
     Returns the suppression reason, or '' if clear."""
@@ -395,6 +440,11 @@ def recipient_is_suppressed(conn: sqlite3.Connection, email: str) -> str:
     local = email_l.split("@")[0]
     if local in ROLE_ADDRESSES:
         return "role address (poor engagement, elevated complaint risk)"
+    try:
+        if domain_dead_no_mx(conn, dom):
+            return "dead domain (no MX or A record)"
+    except Exception:
+        pass
     try:
         r = conn.execute(
             "SELECT 1 FROM sent_messages WHERE lower(recipient)=? AND complained_at IS NOT NULL LIMIT 1",

@@ -6,3 +6,4 @@ python-multipart==0.0.34
 boto3==1.44.18
 cryptography==51.0.1
 pytest==9.2.0
+dnspython>=2.4
