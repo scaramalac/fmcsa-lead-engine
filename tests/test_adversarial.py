@@ -1648,3 +1648,21 @@ def test_inbound_application_sends_sms():
     i = src.find("def create_inbound_lead")
     seg = src[i:i + 4200]
     assert "send_sms" in seg and "INBOUND APPLICATION" in seg
+
+
+def test_placement_probe_structure():
+    src = open("app/ses.py").read()
+    assert "def send_placement_probe" in src and "def check_placement_probes" in src
+    assert "placement_probes" in src
+    i = src.find("def check_placement_probes")
+    seg = src[i:i + 3000]
+    assert "[Gmail]/Spam" in seg and "INBOX" in seg
+    assert '(SUBJECT "Placement check' in seg, "imap search must use single-string criteria"
+    # one probe per day guard
+    j = src.find("def send_placement_probe")
+    assert "one probe per day" in src[j:j + 2000]
+    # round robin across identities
+    assert "% len(accounts)" in src[j:j + 2000]
+    # wired in scheduler
+    k = src.find("async def staggered_sender_loop")
+    assert "_probes" in src[k:k + 3800]

@@ -1237,6 +1237,24 @@ async function loadSesAnalytics() {
     if ((f.inbound_total || 0) > 0) h += `<div class="ana-inbound">Landing page: <strong>${f.inbound_new}</strong> new / ${f.inbound_total} total inbound applications — see Inbound leads tab</div>`;
     h += '</div>';
 
+    const pl = data.placement || {};
+    const plc = pl.counts || {};
+    const plTotal = (plc.inbox || 0) + (plc.spam || 0);
+    if (plTotal > 0 || (plc.pending || 0) > 0) {
+      const rate = plTotal ? Math.round(100 * (plc.inbox || 0) / plTotal) : 0;
+      h += '<div class="ana-sec"><h4>Inbox placement probes — ground truth deliverability</h4>';
+      h += `<div class="ana-strip"><div class="ana-stat${rate >= 80 ? '' : ' ana-warn'}"><div class="ana-num">${rate}%</div><div class="ana-lbl">inbox placement</div><div class="ana-note">${plc.inbox || 0} inbox / ${plc.spam || 0} spam / ${plc.pending || 0} pending</div></div></div>`;
+      if ((pl.recent || []).length) {
+        h += '<table class="ana-table"><thead><tr><th>Day</th><th>Sender</th><th>Placement</th></tr></thead><tbody>';
+        pl.recent.slice(0, 7).forEach(r => {
+          const badge = r.result === 'inbox' ? '✅ inbox' : (r.result === 'spam' ? '🚨 SPAM' : r.result);
+          h += `<tr><td>${esc(r.day || '')}</td><td>${esc(r.sender_email || '')}</td><td>${r.result === 'spam' ? '<strong style="color:#dc2626">' + badge + '</strong>' : esc(badge)}</td></tr>`;
+        });
+        h += '</tbody></table>';
+      }
+      h += '<div class="ana-note">Daily automated probe: each sending identity mails your own Gmail in rotation; placement is read back over IMAP. This is the truest measure available without seed panels.</div></div>';
+    }
+
     h += '<div class="ana-sec"><h4>Per-template performance — A/B readout</h4>';
     h += '<table class="ana-table"><thead><tr><th>Template</th><th>Sent</th><th>Open rate</th><th>Click rate</th><th>Reply rate</th><th>Positive</th><th>Converting</th><th>Bounce</th><th></th></tr></thead><tbody>';
     const pts = (data.per_template || []).slice().sort((a, b) => (b.reply_rate - a.reply_rate) || (b.sent - a.sent));

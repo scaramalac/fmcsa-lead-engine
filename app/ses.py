@@ -3188,6 +3188,101 @@ def auto_queue_endpoint():
     return {"added": auto_queue_leads()}
 
 
+def ensure_placement_schema(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS placement_probes(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            token TEXT UNIQUE, sender_account_id INTEGER, sender_email TEXT,
+            probe_inbox TEXT, sent_at TEXT, result TEXT DEFAULT 'pending',
+            folder TEXT DEFAULT '', checked_at TEXT
+        )"""
+    )
+
+
+def send_placement_probe(conn: sqlite3.Connection, settings: dict[str, str]) -> bool:
+    """Daily deliverability ground truth: send a probe from the next SES identity (round-robin)
+    to our own controlled Gmail inbox; check_placement_probes then reads which folder it landed in."""
+    probe_inbox = (get_setting(conn, "placement_probe_inbox") or "stan@truckprovider.com").strip()
+    if (get_setting(conn, "placement_probes_enabled") or "1") not in ("1", "true", "on"):
+        return False
+    today = date.today().isoformat()
+    ensure_placement_schema(conn)
+    if conn.execute("SELECT 1 FROM placement_probes WHERE substr(sent_at,1,10)=?", (today,)).fetchone():
+        return False  # one probe per day
+    accounts = rows(conn, "SELECT * FROM sender_accounts WHERE enabled=1 AND provider='ses' ORDER BY id")
+    if not accounts:
+        return False
+    total = conn.execute("SELECT count(*) c FROM placement_probes").fetchone()["c"]
+    account = accounts[int(total or 0) % len(accounts)]
+    token = "pp" + secrets.token_urlsafe(12)
+    subject = f"Placement check {token}"
+    body = "This is an automated deliverability placement probe. Ignore.\n\nToken: " + token
+    try:
+        client = mail_client(settings)
+        send_email(client, settings, probe_inbox, subject, body, account=dict(account))
+    except Exception as exc:
+        print(f"PLACEMENT PROBE SEND ERROR: {exc}", flush=True)
+        return False
+    conn.execute(
+        "INSERT INTO placement_probes(token,sender_account_id,sender_email,probe_inbox,sent_at) VALUES(?,?,?,?,?)",
+        (token, account["id"], account["sender_email"], probe_inbox, now_iso()),
+    )
+    conn.commit()
+    return True
+
+
+def check_placement_probes(conn: sqlite3.Connection, settings: dict[str, str]) -> int:
+    """IMAP-check the probe inbox for pending probes: INBOX vs Spam folder placement."""
+    ensure_placement_schema(conn)
+    pending = rows(conn, "SELECT * FROM placement_probes WHERE result='pending' AND sent_at < clockts('-10 minutes') AND sent_at > clockts('-2 days')")
+    if not pending:
+        # expire very old pending probes
+        conn.execute("UPDATE placement_probes SET result='lost', checked_at=? WHERE result='pending' AND sent_at <= clockts('-2 days')", (now_iso(),))
+        conn.commit()
+        return 0
+    # find the gmail account matching probe inbox
+    inbox_addrs = {p["probe_inbox"].lower() for p in pending}
+    account = None
+    for acc in rows(conn, "SELECT * FROM sender_accounts WHERE provider != 'ses' ORDER BY id"):
+        if (acc["sender_email"] or "").lower() in inbox_addrs and dec_password(acc["app_password"] or ""):
+            account = acc
+            break
+    if not account:
+        return 0
+    password = dec_password(account["app_password"] or "").replace(" ", "")
+    username = (account["smtp_username"] or account["sender_email"]).strip()
+    imap_host = (account["imap_host"] or "").strip() or "imap.gmail.com"
+    imap_port = int(account["imap_port"] or 993)
+    found = 0
+    try:
+        mailbox = imaplib.IMAP4_SSL(imap_host, imap_port)
+        mailbox.login(username, password)
+        try:
+            folders = {"inbox": "INBOX", "spam": "[Gmail]/Spam"}
+            for p in pending:
+                for label, folder in folders.items():
+                    try:
+                        mailbox.select(f'"{folder}"', readonly=True)
+                        _, data = mailbox.search(None, f'(SUBJECT "Placement check {p["token"]}")')
+                        if data and data[0]:
+                            conn.execute("UPDATE placement_probes SET result=?, folder=?, checked_at=? WHERE id=?", (label, folder, now_iso(), p["id"]))
+                            conn.commit()
+                            found += 1
+                            if label == "spam":
+                                print(f"PLACEMENT ALERT: probe from {p['sender_email']} landed in SPAM", flush=True)
+                            break
+                    except Exception:
+                        continue
+        finally:
+            try:
+                mailbox.logout()
+            except Exception:
+                pass
+    except Exception as exc:
+        print(f"PLACEMENT CHECK ERROR: {exc}", flush=True)
+    return found
+
+
 def escalate_unworked_positive_replies(conn: sqlite3.Connection, settings: dict[str, str]) -> int:
     """Speed-to-lead enforcement: if a positive reply sits unworked (lead still in positive/replied
     status, not advanced to negotiating/signed/active) for 2+ hours during PT business hours,
@@ -3648,6 +3743,18 @@ async def staggered_sender_loop() -> None:
                 pass
             try:
                 await asyncio.to_thread(maybe_send_digest)
+            except Exception:
+                pass
+            try:
+                def _probes():
+                    c = connect()
+                    try:
+                        s = ses_settings(c)
+                        send_placement_probe(c, s)
+                        check_placement_probes(c, s)
+                    finally:
+                        c.close()
+                await asyncio.to_thread(_probes)
             except Exception:
                 pass
             try:
@@ -4855,6 +4962,19 @@ def _period_since(period: str) -> str:
     return "2000-01-01"
 
 
+def placement_summary(conn: sqlite3.Connection) -> dict[str, Any]:
+    try:
+        ensure_placement_schema(conn)
+        rows_ = conn.execute(
+            "SELECT result, count(*) n FROM placement_probes GROUP BY result"
+        ).fetchall()
+        out = {r["result"]: r["n"] for r in rows_}
+        recent = rows(conn, "SELECT sender_email, result, folder, substr(sent_at,1,10) day FROM placement_probes ORDER BY id DESC LIMIT 14")
+        return {"counts": out, "recent": recent}
+    except Exception:
+        return {"counts": {}, "recent": []}
+
+
 @router.get("/api/ses/analytics")
 def ses_analytics(period: str = "all"):
     since = _period_since(period)
@@ -5127,7 +5247,7 @@ def ses_analytics(period: str = "all"):
             t = int(row["sent"] or 0)
             row["open_rate"] = round(100.0 * int(row["opened"] or 0) / t, 1) if t else 0.0
             row["reply_rate"] = round(100.0 * int(row["replied"] or 0) / t, 1) if t else 0.0
-        return {"period": period, "since": since, "per_template": per_template, "per_subject": per_subject, "per_domain_type": per_domain_type, "per_variant": per_variant, "per_identity": per_identity, "totals": dict(totals) if totals else {}, "per_day": per_day, "queue": queue_stat, "per_domain": per_domain, "funnel": funnel, "per_week": per_week, "per_state": per_state, "per_step": per_step, "per_hour": per_hour}
+        return {"period": period, "since": since, "per_template": per_template, "per_subject": per_subject, "per_domain_type": per_domain_type, "per_variant": per_variant, "per_identity": per_identity, "totals": dict(totals) if totals else {}, "per_day": per_day, "queue": queue_stat, "per_domain": per_domain, "funnel": funnel, "placement": placement_summary(conn), "per_week": per_week, "per_state": per_state, "per_step": per_step, "per_hour": per_hour}
     finally:
         conn.close()
 
