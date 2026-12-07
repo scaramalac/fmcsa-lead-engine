@@ -964,3 +964,5 @@ html.dark .health-red { background: #4c1d1d; color: #fca5a5; }
 /* navClose is mobile-drawer only */
 #navClose { display: none; }
 @media (max-width: 900px) { .app-nav.nav-open #navClose { display: block; } }
+
+.reply-flash { outline: 2px solid #f59e0b; outline-offset: 2px; border-radius: 6px; transition: outline-color .4s; }

@@ -2422,7 +2422,22 @@ async function loadPostmaster() {
       const n = notifItems[Number(el.dataset.idx)];
       panel.classList.add('hidden');
       if (n && n.view) switchView(n.view);
-      if (n && n.dot) openDetail(n.dot);
+      if (n && n.reply_id) {
+        setTimeout(() => {
+          const row = els.sesReplies && els.sesReplies.querySelector('[data-reply-id="' + n.reply_id + '"]');
+          if (row) {
+            row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            row.classList.add('reply-flash');
+            setTimeout(() => row.classList.remove('reply-flash'), 2600);
+            const full = row.querySelector('.reply-expand');
+            if (full) full.click();
+          } else if (n.dot) {
+            openDetail(n.dot);
+          }
+        }, 450);
+      } else if (n && n.dot) {
+        openDetail(n.dot);
+      }
     }));
     $('notifMarkRead')?.addEventListener('click', (e) => {
       e.stopPropagation();

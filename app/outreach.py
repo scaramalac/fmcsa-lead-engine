@@ -522,7 +522,7 @@ def notifications(hours: int = 72):
                 items.append({
                     "type": "reply_pos" if r[4] in ("positive", "positive-auto") else "reply_neg" if r[4] in ("negative", "negative-auto", "not_interested") else "reply",
                     "text": f"Reply from {r[2]} — {r[3][:60] or '(no subject)'}",
-                    "dot": r[1], "ts": r[5], "view": "sendingView",
+                    "dot": r[1], "ts": r[5], "view": "inboxView", "reply_id": r[0],
                 })
         except Exception:
             pass
