@@ -76,6 +76,81 @@ app.include_router(onboarding_router)
 ALLOWED_ORIGIN_SUFFIXES = ("truck-provider.com", "localhost", "127.0.0.1")
 
 
+# ── ARTEX/agentic-attack shield (IC3 PSA I-120526) ──
+# Behavioral countermeasures: scanner-UA blocking, recon-path strikes, temp IP bans.
+import re as _sh_re
+
+_SH_HOSTILE_UA = _sh_re.compile(
+    r"artex|auth-pentest|sqlmap|nuclei|nikto|acunetix|masscan|zgrab|hydra|metasploit|"
+    r"nessus|openvas|wpscan|dirbuster|gobuster|feroxbuster|burp|zaproxy|security-scan|"
+    r"authorized-scan|vulnerability|exploit", _sh_re.I)
+
+_SH_RECON_PATH = _sh_re.compile(
+    r"^/(\.env|\.git|\.svn|\.aws|\.ssh|wp-login|wp-admin|wp-content|xmlrpc\.php|"
+    r"phpmyadmin|pma|vendor/|server-status|boaform|cgi-bin|HNAP1|vendor/|\.well-known/(?!openid|webfinger)|"
+    r"actuator|jolokia|solr|struts|thinkphp|laravel|adminer|magento|typo3|drupal|joomla)(/|$|\.|\?)", _sh_re.I)
+
+_sh_strikes: dict[str, list[float]] = _dd(list)
+_sh_bans: dict[str, float] = {}
+SH_BAN_SECONDS = 3600
+SH_STRIKE_WINDOW = 300
+SH_STRIKE_LIMIT = 3
+
+
+def _sh_log(kind: str, ip: str, detail: str) -> None:
+    print(f"SECURITY SHIELD {kind} ip={ip} {detail}", flush=True)
+    try:
+        from app.outreach import connect as _conn_fn, now_iso as _niso
+        c = _conn_fn()
+        try:
+            c.execute(
+                "CREATE TABLE IF NOT EXISTS security_events(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, ip TEXT, detail TEXT, created_at TEXT)"
+            )
+            c.execute(
+                "INSERT INTO security_events(kind,ip,detail,created_at) VALUES(?,?,?,?)",
+                (kind, ip, detail[:300], _niso()),
+            )
+            c.commit()
+        finally:
+            c.close()
+    except Exception:
+        pass
+
+
+@app.middleware("http")
+async def artex_shield(request: Request, call_next):
+    from fastapi.responses import JSONResponse
+    ip = request.client.host if request.client else "unknown"
+    now = _time.time()
+    ban_until = _sh_bans.get(ip, 0)
+    if ban_until > now:
+        return JSONResponse({"detail": "forbidden"}, status_code=403)
+    if ban_until and ban_until <= now:
+        _sh_bans.pop(ip, None)
+    ua = (request.headers.get("user-agent") or "").strip()
+    path = request.url.path
+    hostile = False
+    why = ""
+    if ua and _SH_HOSTILE_UA.search(ua):
+        hostile = True
+        why = f"hostile user-agent: {ua[:80]}"
+    elif _SH_RECON_PATH.match(path):
+        hostile = True
+        why = f"recon path: {path[:80]}"
+    if hostile:
+        strikes = _sh_strikes[ip]
+        while strikes and now - strikes[0] > SH_STRIKE_WINDOW:
+            strikes.pop(0)
+        strikes.append(now)
+        _sh_log("strike", ip, f"{why} (strike {len(strikes)}/{SH_STRIKE_LIMIT})")
+        if len(strikes) >= SH_STRIKE_LIMIT:
+            _sh_bans[ip] = now + SH_BAN_SECONDS
+            _sh_strikes.pop(ip, None)
+            _sh_log("ban", ip, f"banned {SH_BAN_SECONDS}s after repeated hostile probes")
+        return JSONResponse({"detail": "forbidden"}, status_code=403)
+    return await call_next(request)
+
+
 @app.middleware("http")
 async def csrf_origin_guard(request: Request, call_next):
     """State-changing requests with an Origin header must come from our own sites.

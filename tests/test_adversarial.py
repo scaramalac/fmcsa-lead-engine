@@ -1461,3 +1461,32 @@ def test_all_fmcsa_attaches_guarded():
     bare = [ln for ln in src.splitlines() if 'conn.execute("ATTACH DATABASE ? AS fmcsa"' in ln and "def ensure_fmcsa_attached" not in ln]
     # only the one inside the helper itself may remain
     assert len(bare) == 1, f"unguarded ATTACH sites: {len(bare)}"
+
+
+def test_artex_shield_hostile_uas_blocked():
+    src = open("app/main.py").read()
+    assert "artex" in src and "sqlmap" in src and "nuclei" in src
+    import importlib, app.main as _m1
+    importlib.reload(_m1)
+    pattern = _m1._SH_HOSTILE_UA
+    for ua in ["artex-auth-pentest", "sqlmap/1.7", "Mozilla/5.0 nuclei", "security-scan-pro", "Nikto/2.1"]:
+        assert pattern.search(ua), f"{ua} not detected"
+    for good in ["Mozilla/5.0 (iPhone; CPU iPhone OS 17_0)", "GoogleImageProxy", "Mozilla/5.0 Chrome/120"]:
+        assert not pattern.search(good), f"false positive on {good}"
+
+
+def test_artex_shield_recon_paths_blocked():
+    src = open("app/main.py").read()
+    import app.main as _m2
+    pattern = _m2._SH_RECON_PATH
+    for p in ["/.env", "/.git/config", "/wp-login.php", "/xmlrpc.php", "/phpmyadmin/", "/server-status", "/cgi-bin/x"]:
+        assert pattern.match(p), f"{p} not caught"
+    for good in ["/api/ses/stats", "/", "/static/app.js", "/auth/login", "/api/inbox"]:
+        assert not pattern.match(good), f"false positive on {good}"
+
+
+def test_artex_shield_ban_logic():
+    src = open("app/main.py").read()
+    assert "_sh_bans[ip]" in src and "SH_BAN_SECONDS" in src and "SH_STRIKE_LIMIT" in src
+    assert "security_events" in src, "no audit trail for shield events"
+import re  # noqa: E402  (used by shield tests above)
