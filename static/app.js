@@ -2350,25 +2350,20 @@ async function loadPostmaster() {
   }
 }
 
-  const navToggleBtn = document.getElementById("navToggle");
-  const appNav = document.querySelector(".app-nav");
-  if (navToggleBtn && appNav) {
-    navToggleBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      appNav.classList.toggle("nav-open");
-      document.body.classList.toggle("nav-open");
-    });
-    document.addEventListener("click", (e) => {
-      if (appNav.classList.contains("nav-open") && !appNav.contains(e.target) && e.target !== navToggleBtn) {
-        appNav.classList.remove("nav-open");
-        document.body.classList.remove("nav-open");
-      }
-    });
-    appNav.querySelectorAll(".nav-tab").forEach((t) => t.addEventListener("click", () => {
-      appNav.classList.remove("nav-open");
-      document.body.classList.remove("nav-open");
-    }));
-  }
+  // outside-click closer for the mobile drawer; must ignore taps on BOTH menu
+  // buttons or the drawer opens and closes within the same tap.
+  document.addEventListener("click", (e) => {
+    const nav = document.querySelector(".app-nav");
+    if (!nav || !nav.classList.contains("nav-open")) return;
+    if (nav.contains(e.target)) return;
+    if (e.target.closest("#navToggle") || e.target.closest("#mtabMore") || e.target.closest(".mtab")) return;
+    nav.classList.remove("nav-open");
+    document.body.classList.remove("nav-open");
+  });
+  document.querySelector(".app-nav")?.querySelectorAll(".nav-tab").forEach((t) => t.addEventListener("click", () => {
+    document.querySelector(".app-nav")?.classList.remove("nav-open");
+    document.body.classList.remove("nav-open");
+  }));
   $('reloadCallListBtn')?.addEventListener('click', () => loadCallList().catch(e => showToast(e.message)));
   $('importLeadsBtn')?.addEventListener('click', () => { $('importModal')?.classList.remove('hidden'); });
   // ── Notifications center ──
@@ -3004,7 +2999,17 @@ function initHashRouting() {
 
 // ── mobile tab bar ──
 function wireMobileTabbar() {
-  document.querySelectorAll('.mtab').forEach(btn => btn.addEventListener('click', (e) => {
+  document.addEventListener('click', (e) => {
+    const tgl = e.target.closest('#navToggle');
+    if (tgl) {
+      e.stopPropagation();
+      const nav = document.querySelector('.app-nav');
+      nav?.classList.toggle('nav-open');
+      document.body.classList.toggle('nav-open', nav?.classList.contains('nav-open'));
+      return;
+    }
+    const btn = e.target.closest('.mtab');
+    if (!btn) return;
     e.stopPropagation();
     if (btn.dataset.view === 'more') {
       const nav = document.querySelector('.app-nav');
@@ -3016,7 +3021,7 @@ function wireMobileTabbar() {
     else switchView(btn.dataset.view);
     document.querySelector('.app-nav')?.classList.remove('nav-open');
     document.body.classList.remove('nav-open');
-  }));
+  });
 }
 
 // ── inbox wiring ──
