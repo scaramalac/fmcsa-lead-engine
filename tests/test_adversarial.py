@@ -1666,3 +1666,13 @@ def test_placement_probe_structure():
     # wired in scheduler
     k = src.find("async def staggered_sender_loop")
     assert "_probes" in src[k:k + 3800]
+
+
+def test_engagement_timing_followups():
+    src = open("app/ses.py").read()
+    i = src.find("def enqueue_due_funnel_steps")
+    seg = src[i:i + 7000]
+    assert "modal_hour" in seg, "follow-up open-hour targeting missing"
+    assert "len(open_hours) >= 2" in seg, "must require 2+ opens before trusting signal"
+    assert 'step["step_order"]) >= 2' in seg or 'step["step_order"]) >=2' in seg or ">= 2" in seg
+    assert "bot_open,0)=0" in seg, "must use human opens only"

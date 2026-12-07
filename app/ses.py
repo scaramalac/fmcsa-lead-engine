@@ -2771,6 +2771,25 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
             body = render_text(template["body"], lead, extra)
             ts = now_iso()
             scheduled = iso_z(datetime.utcnow().replace(microsecond=0) + timedelta(seconds=random.randint(30, 120) + added * random.randint(15, 40)))
+            # engagement-timing: for follow-ups to leads with 2+ human opens, deliver at the hour
+            # this carrier habitually reads email — lands on top of the inbox instead of buried.
+            if int(step["step_order"]) >= 2:
+                try:
+                    open_hours = [
+                        int(r["h"]) for r in conn.execute(
+                            "SELECT cast(strftime('%H', opened_at) AS INTEGER) h FROM sent_messages WHERE dot_number=? AND opened_at IS NOT NULL AND coalesce(bot_open,0)=0",
+                            (lead["dot_number"],),
+                        ).fetchall()
+                    ]
+                    if len(open_hours) >= 2:
+                        modal_hour = max(set(open_hours), key=open_hours.count)
+                        now_utc = datetime.utcnow()
+                        target = now_utc.replace(hour=modal_hour, minute=random.randint(2, 55), second=random.randint(0, 59), microsecond=0)
+                        if target <= now_utc + timedelta(minutes=2):
+                            target += timedelta(days=1)
+                        scheduled = iso_z(target)
+                except Exception:
+                    pass
             conn.execute(
                 "INSERT INTO send_queue(dot_number,template_id,sequence_id,step_order,recipient,subject,body,status,scheduled_at,attempts,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'pending',?,0,'',?,?)",
                 (lead["dot_number"], variant_id, lead["sequence_id"], int(step["step_order"]), email, subject, body, scheduled, ts, ts),
