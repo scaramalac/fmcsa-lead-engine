@@ -3264,6 +3264,10 @@ def state_engagement_scores(conn: sqlite3.Connection) -> dict[str, float]:
     """Bayesian-smoothed per-state engagement score from actual send outcomes.
     Shrinks small samples toward the global mean so a 2-reply fluke can't dominate ordering."""
     try:
+        try:
+            ensure_fmcsa_attached(conn)
+        except Exception:
+            pass
         total_sent = conn.execute("SELECT count(*) FROM sent_messages WHERE status='sent'").fetchone()[0] or 0
         if total_sent < 500:
             return {}
