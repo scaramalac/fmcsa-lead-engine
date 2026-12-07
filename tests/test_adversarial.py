@@ -283,8 +283,15 @@ def test_unsub_post_endpoint_exists():
 # ---------- bot-open filtering tightened (round 5) ----------
 
 def test_bot_ua_filter_catches_scanners():
-    for ua in ("Proofpoint", "Mimecast scanning", "GoogleImageProxy", "curl/7.68", "python-requests/2.31", ""):
+    for ua in ("Proofpoint", "Mimecast scanning", "curl/7.68", "python-requests/2.31", ""):
         assert ses_mod.BOT_UA_RE.search(ua), f"scanner UA not caught: {ua!r}"
+
+
+def test_gmail_imageproxy_counts_as_human_open():
+    """GoogleImageProxy fires when real Gmail users open — it is NOT a scanner.
+    Sub-90s opens are still flagged bot by the timing rule regardless of UA."""
+    assert not ses_mod.BOT_UA_RE.search("Mozilla/5.0 (Windows NT 5.1; rv:11.0) Gecko Firefox/11.0 (via ggpht.com GoogleImageProxy)"), \
+        "GoogleImageProxy wrongly classified as bot — real Gmail opens get eaten, starving scoring/warm-lead data"
 
 
 def test_bot_ua_filter_passes_humans():
