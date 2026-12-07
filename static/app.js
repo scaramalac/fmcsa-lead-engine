@@ -2740,7 +2740,7 @@ async function selectInboxThread(id, skipListRefresh) {
   const convoHtml = convo.length ? convo.map(m => `
     <div class="thread-msg ${m.direction === 'out' ? 'thread-out' : 'thread-in'}">
       <div class="thread-meta">${m.direction === 'out' ? 'You' : esc(m.sender || r.sender)} · ${esc(fmtCT(m.created_at, true) || '')}</div>
-      <div class="thread-body">${esc((m.body || m.snippet || '').slice(0, 2000))}</div>
+      <div class="thread-body">${esc((m.body || m.snippet || '').slice(0, 30000))}</div>
     </div>`).join('') : `<div class="thread-msg thread-in"><div class="thread-meta">${esc(r.sender)} · ${esc(fmtCT(r.created_at, true))}</div><div class="thread-body">${esc(r.body || r.snippet || '')}</div></div>`;
 
   const oooBar = isOoo ? `<div class="ooo-bar">Out of office — funnel paused${r.paused_until ? ' until <strong>' + esc(String(r.paused_until).slice(0, 10)) + '</strong>' : ''}. <button class="button secondary small" id="oooResumeBtn" type="button">Resume now</button> <button class="button secondary small danger" id="oooStopBtn" type="button">Stop funnel</button></div>` : '';
