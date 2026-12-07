@@ -1535,7 +1535,7 @@ def test_positive_automation_on_both_ingest_paths():
     assert "handle_positive_reply(conn, settings, reply_dot, sender, snippet)" in seg, "S3/SES inbound path missing positive automation"
     # helper must do all three: notify, branch, task
     j = src.find("def handle_positive_reply")
-    hseg = src[j:j + 2600]
+    hseg = src[j:j + 4200]
     assert "send_notification" in hseg and "positive_sequence_id" in hseg and "INSERT INTO tasks" in hseg
 
 
@@ -1562,3 +1562,14 @@ def test_gmail_style_quote_stripped():
     reply = "Yes I'm interested\n\nOn Mon, Dec 7, 2026 at 8:01 AM Truck Provider <info@x.com> wrote:\n> original text\n> Unsubscribe: https://x"
     fresh = ses.strip_quoted_reply(reply)
     assert "unsubscribe" not in fresh.lower() and "interested" in fresh
+
+
+def test_hot_reply_sms_and_phone_extraction():
+    import app.ses as ses
+    src = open("app/ses.py").read()
+    assert "send_sms" in src.split("def record_inbound_message")[0].split("def handle_positive_reply")[1]
+    assert ses.extract_phone_from_text("call me at (555) 123-4567 anytime") == "(555) 123-4567"
+    assert ses.extract_phone_from_text("my cell: 555-123-4567") == "555-123-4567"
+    assert ses.extract_phone_from_text("+1 555.123.4567") != ""
+    assert ses.extract_phone_from_text("no digits here") == ""
+    assert ses.extract_phone_from_text("MC 1234567 dot 7654321") == ""  # no false hits on plain 7-digit runs

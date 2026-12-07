@@ -4030,6 +4030,14 @@ def parse_auth_results(payload_text: str) -> dict[str, str]:
     return out
 
 
+PHONE_IN_TEXT_RE = re.compile(r"(?<!\d)(?:\+?1[\s.\-]?)?\(?\d{3}\)?[\s.\-]\d{3}[\s.\-]\d{4}(?!\d)")
+
+
+def extract_phone_from_text(text: str) -> str:
+    m = PHONE_IN_TEXT_RE.search(text or "")
+    return m.group(0).strip() if m else ""
+
+
 def handle_positive_reply(conn: sqlite3.Connection, settings: dict[str, str], reply_dot: str, sender: str, snippet: str) -> None:
     """Shared hot-lead automation for positive replies, regardless of ingest path:
     instant operator notification + positive-branch enrollment + call task."""
@@ -4041,6 +4049,13 @@ def handle_positive_reply(conn: sqlite3.Connection, settings: dict[str, str], re
     cphone = ""
     if comp_row:
         cphone = (comp_row["cell_phone"] or comp_row["phone"]) or ""
+    sig_phone = extract_phone_from_text(snippet)
+    if sig_phone:
+        cphone = sig_phone  # a phone typed in the reply is fresher than registry data
+        try:
+            conn.execute("UPDATE outreach_leads SET updated_at=? WHERE dot_number=? AND coalesce(phone,'')=''", (now_iso(), reply_dot))
+        except Exception:
+            pass
     try:
         send_notification(
             conn, settings,
@@ -4049,6 +4064,11 @@ def handle_positive_reply(conn: sqlite3.Connection, settings: dict[str, str], re
         )
     except Exception as _ne:
         print(f"HOT REPLY NOTIFY ERROR: {_ne}", flush=True)
+    try:
+        from app.alerts import send_sms
+        send_sms(conn, settings, f"HOT REPLY: {cname} {cphone} — positive reply just in, call now. Portal inbox has details."[:300])
+    except Exception as _se:
+        print(f"HOT REPLY SMS ERROR: {_se}", flush=True)
     try:
         lead_row = conn.execute("SELECT sequence_id FROM outreach_leads WHERE dot_number=?", (reply_dot,)).fetchone()
         pos_branch = None
