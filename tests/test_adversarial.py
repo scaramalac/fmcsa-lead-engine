@@ -1706,3 +1706,21 @@ def test_throttle_backoff_protection():
     i = src.find("def record_throttle")
     seg = src[i:i + 1600]
     assert "min(24, 2 ** (failures - 1))" in seg, "escalating backoff missing"
+
+
+def test_bandit_thompson_selection():
+    import app.ses as ses
+    assert hasattr(ses, "bandit_pick_variant")
+    # with no data both variants compete fairly; with overwhelming evidence winner dominates
+    import sqlite3
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute("CREATE TABLE sent_messages(template_id INTEGER, status TEXT, replied_at TEXT)")
+    for _ in range(200):
+        conn.execute("INSERT INTO sent_messages VALUES(1,'sent',NULL)")
+    for _ in range(200):
+        conn.execute("INSERT INTO sent_messages VALUES(2,'sent','2026-01-01')")
+    conn.commit()
+    wins = sum(1 for _ in range(50) if ses.bandit_pick_variant(conn, 1, 2) == 2)
+    assert wins >= 45, f"bandit should overwhelmingly pick proven winner, got {wins}/50"
+    conn.close()

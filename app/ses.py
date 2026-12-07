@@ -2732,6 +2732,30 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
         conn.close()
 
 
+def bandit_pick_variant(conn: sqlite3.Connection, id_a: int, id_b: int) -> int:
+    """Thompson sampling over reply outcomes: sample each variant's posterior reply-rate
+    distribution and pick the winner — automatically favors proven templates while still
+    exploring uncertain ones. Prior Beta(1,1) = uniform; evidence accrues per send."""
+    def params(tid: int) -> tuple[float, float]:
+        try:
+            r = conn.execute(
+                "SELECT count(*) s, sum(case when replied_at is not null then 1 else 0 end) rp FROM sent_messages WHERE template_id=? AND status='sent'",
+                (tid,),
+            ).fetchone()
+            sent = int(r["s"] or 0)
+            rep = int(r["rp"] or 0)
+        except Exception:
+            sent, rep = 0, 0
+        return rep + 1.0, max(1.0, sent - rep + 1.0)
+    best_id, best_sample = id_a, -1.0
+    for tid in (id_a, id_b):
+        a, b = params(tid)
+        s = random.betavariate(a, b)
+        if s > best_sample:
+            best_sample, best_id = s, tid
+    return best_id
+
+
 def enqueue_due_funnel_steps(batch: int = 3) -> int:
     if not FMCSA_DB_PATH.exists():
         return 0
@@ -2770,10 +2794,10 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
                 ).fetchone()
                 if opened:
                     variant_id = engaged_id
-                elif b_id and random.random() < 0.5:
-                    variant_id = b_id
-            elif b_id and random.random() < 0.5:
-                variant_id = b_id
+                elif b_id:
+                    variant_id = bandit_pick_variant(conn, int(variant_id), int(b_id))
+            elif b_id:
+                variant_id = bandit_pick_variant(conn, int(variant_id), int(b_id))
             template = conn.execute("SELECT * FROM templates WHERE id=? AND active=1", (variant_id,)).fetchone()
             email = (lead.get("email_address") or "").strip()
             if not template or not email or "@" not in email:
