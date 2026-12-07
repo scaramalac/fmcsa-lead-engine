@@ -2182,7 +2182,7 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                 WHERE id=(
                     SELECT id FROM send_queue
                     WHERE status='pending' AND scheduled_at<=?
-                    ORDER BY scheduled_at ASC LIMIT 1
+                    ORDER BY step_order DESC, scheduled_at ASC LIMIT 1
                 ) AND status='pending'
                 RETURNING *
                 """,

@@ -1297,3 +1297,11 @@ def test_delete_lead_blocklists_email(conn):
     assert bl, "delete did not blocklist the email — re-ingest resurrection possible"
     from app.ses import recipient_is_suppressed
     assert recipient_is_suppressed(conn, "erase@example.com")
+
+
+def test_followups_prioritized_over_new_sequence_starts():
+    """queue claim must pick in-flight follow-up steps before new first touches (Stan's rule)."""
+    src = open("app/ses.py").read()
+    i = src.find("SELECT id FROM send_queue")
+    seg = src[i:i + 200]
+    assert "step_order DESC" in seg, "claim does not prioritize follow-up steps — new starts can starve in-flight sequences"
