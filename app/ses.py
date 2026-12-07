@@ -1846,7 +1846,11 @@ def mark_reply_ooo(conn: sqlite3.Connection, sender: str, text: str = "") -> str
     return dot
 
 
-def mark_bounce(conn: sqlite3.Connection, recipient: str) -> bool:
+BOUNCE_PERMANENT_RE = re.compile(r"\b5\d\d\s+5\.|user unknown|no such user|does not exist|mailbox not found|invalid recipient|recipient rejected|address rejected|unknown user|user doesn|no mailbox|undeliverable permanent", re.IGNORECASE)
+BOUNCE_TRANSIENT_RE = re.compile(r"\b4\d\d\s+4\.|mailbox full|over quota|temporarily (deferred|failed|rejected)|try again later|server busy|rate limited|greylist", re.IGNORECASE)
+
+
+def mark_bounce(conn: sqlite3.Connection, recipient: str, payload_text: str = "") -> bool:
     match = conn.execute(
         "SELECT * FROM sent_messages WHERE lower(recipient)=lower(?) AND status='sent' ORDER BY id DESC LIMIT 1",
         (recipient,),
@@ -1855,8 +1859,17 @@ def mark_bounce(conn: sqlite3.Connection, recipient: str) -> bool:
         return False
     ts = now_iso()
     conn.execute("UPDATE sent_messages SET bounced_at=? WHERE id=? AND bounced_at IS NULL", (ts, match["id"]))
-    conn.execute("UPDATE send_queue SET status='cancelled',error='recipient bounced',updated_at=? WHERE lower(recipient)=lower(?) AND status='pending'", (ts, recipient))
-    suppress_email(conn, recipient, "bounced")
+    permanent = True
+    if payload_text:
+        hard = bool(BOUNCE_PERMANENT_RE.search(payload_text))
+        soft = bool(BOUNCE_TRANSIENT_RE.search(payload_text))
+        if soft and not hard:
+            permanent = False
+    if permanent:
+        conn.execute("UPDATE send_queue SET status='cancelled',error='recipient bounced',updated_at=? WHERE lower(recipient)=lower(?) AND status='pending'", (ts, recipient))
+        suppress_email(conn, recipient, "bounced")
+    else:
+        print(f"SOFT BOUNCE: {recipient} — marked but NOT suppressed (transient failure)", flush=True)
     return True
 
 
@@ -1919,7 +1932,7 @@ def imap_poll_once() -> dict[str, Any]:
                             for candidate in candidates:
                                 if candidate.lower() in own:
                                     continue
-                                if mark_bounce(conn, candidate.lower()):
+                                if mark_bounce(conn, candidate.lower(), payload_text):
                                     result["bounces"] += 1
                                     hit = True
                                     break
@@ -1973,6 +1986,11 @@ def imap_poll_once() -> dict[str, Any]:
                                         )
                                     except Exception as _ne:
                                         print(f"HOT REPLY NOTIFY ERROR: {_ne}", flush=True)
+                                    try:
+                                        from app.alerts import send_sms
+                                        send_sms(conn, settings, f"HOT REPLY: {cname0} {cphone0} — positive reply just in, call now."[:300])
+                                    except Exception as _se:
+                                        print(f"HOT REPLY SMS ERROR: {_se}", flush=True)
                                 if auto_positive:
                                     try:
                                         lead_row = conn.execute("SELECT sequence_id FROM outreach_leads WHERE dot_number=?", (reply_dot,)).fetchone()

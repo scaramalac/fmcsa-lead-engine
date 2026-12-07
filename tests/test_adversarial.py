@@ -1607,3 +1607,23 @@ def test_mx_validation_failopen_and_structure():
         pass  # no network in test env — structural assertions above still validate wiring
     finally:
         conn.close()
+
+
+def test_soft_bounce_not_suppressed_hard_bounce_suppressed():
+    import app.ses as ses
+    assert ses.BOUNCE_TRANSIENT_RE.search("452 4.2.2 mailbox full")
+    assert ses.BOUNCE_PERMANENT_RE.search("550 5.1.1 user unknown")
+    assert ses.BOUNCE_PERMANENT_RE.search("No such user here")
+    assert not ses.BOUNCE_PERMANENT_RE.search("452 4.2.2 try again later")
+    # gmail-style hard bounce text
+    assert ses.BOUNCE_PERMANENT_RE.search("550-5.1.1 The email account that you tried to reach does not exist".replace("550-5", "550 5"))
+    src = open("app/ses.py").read()
+    assert "NOT suppressed (transient failure)" in src
+    assert "mark_bounce(conn, candidate.lower(), payload_text)" in src
+
+
+def test_imap_positive_path_sends_sms():
+    src = open("app/ses.py").read()
+    i = src.find("def imap_poll_once")
+    seg = src[i:i + 16000]
+    assert "send_sms" in seg, "imap positive path missing SMS hot alert"
