@@ -1641,3 +1641,10 @@ def test_positive_escalation_structure():
     j = src.find("async def staggered_sender_loop")
     lseg = src[j:j + 3200]
     assert "_escalate" in lseg
+
+
+def test_inbound_application_sends_sms():
+    src = open("app/outreach.py").read()
+    i = src.find("def create_inbound_lead")
+    seg = src[i:i + 4200]
+    assert "send_sms" in seg and "INBOUND APPLICATION" in seg

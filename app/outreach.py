@@ -1208,6 +1208,11 @@ async def create_inbound_lead(request: Request):
                 + "\nView in portal → Inbound leads tab: https://portal.truck-provider.com"
             )
             send_notification(conn, settings, f"New inbound application: {name}", nbody)
+            try:
+                from app.alerts import send_sms
+                send_sms(conn, settings, f"INBOUND APPLICATION: {name} {phone} — filled the form on your site, warmest possible lead. Call now."[:300])
+            except Exception:
+                pass
         except Exception:
             pass
         return {"ok": True, "id": cur.lastrowid}
