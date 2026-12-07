@@ -1515,3 +1515,11 @@ def test_manual_queue_add_dedupes():
     assert "same template sent within" in body, "no recent-send dupe check"
     # ordering: dupe checks must come before queue insertion
     assert body.find("already in send queue") < body.find("INSERT INTO send_queue")
+
+
+def test_positive_reply_triggers_instant_notification():
+    src = open("app/ses.py").read()
+    i = src.find('fire_webhook(settings, "reply_received"')
+    seg = src[i:i + 900]
+    assert 'send_notification(' in seg and "HOT REPLY" in seg, "no instant notification on positive replies — speed-to-lead lost"
+    assert seg.find('cls.startswith("positive")') < seg.find('send_notification(')

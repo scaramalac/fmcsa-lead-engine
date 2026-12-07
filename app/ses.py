@@ -1899,6 +1899,18 @@ def imap_poll_once() -> dict[str, Any]:
                                     (reply_dot, sender, decode_mime_header(msg.get("Subject") or "")[:200], snippet, account["sender_email"], cls, (payload_text or "")[:20000], ((msg.get("Message-ID") or "").strip())[:200], now_iso()),
                                 )
                                 fire_webhook(settings, "reply_received", {"dot_number": reply_dot, "sender": sender, "classification": cls, "snippet": snippet[:200]})
+                                if cls and cls.startswith("positive"):
+                                    try:
+                                        comp_row = conn.execute("SELECT legal_name, phone, cell_phone FROM fmcsa.leads WHERE dot_number=?", (reply_dot,)).fetchone()
+                                        cname = (comp_row["legal_name"] or reply_dot) if comp_row else reply_dot
+                                        cphone = ((comp_row["cell_phone"] or comp_row["phone"]) if comp_row else "") or ""
+                                        send_notification(
+                                            conn, settings,
+                                            f"HOT REPLY: {cname}",
+                                            f"Positive reply just arrived — respond fast while hot.\n\nCompany: {cname}\nPhone: {cphone}\nFrom: {sender}\n\nThey wrote:\n{snippet[:600]}\n\nOpen the inbox to reply.",
+                                        )
+                                    except Exception as _ne:
+                                        print(f"HOT REPLY NOTIFY ERROR: {_ne}", flush=True)
                                 if auto_positive:
                                     try:
                                         lead_row = conn.execute("SELECT sequence_id FROM outreach_leads WHERE dot_number=?", (reply_dot,)).fetchone()
