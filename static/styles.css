@@ -960,3 +960,7 @@ html.dark .health-red { background: #4c1d1d; color: #fca5a5; }
 .section-tab.active { color: var(--brand); border-bottom-color: var(--brand); }
 .stab-count { display: inline-block; min-width: 18px; padding: 1px 6px; margin-left: 4px; border-radius: 9px; background: var(--brand); color: #fff; font-size: 11px; font-weight: 700; text-align: center; }
 .stab-count:empty { display: none; }
+
+/* navClose is mobile-drawer only */
+#navClose { display: none; }
+@media (max-width: 900px) { .app-nav.nav-open #navClose { display: block; } }
