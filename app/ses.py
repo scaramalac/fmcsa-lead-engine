@@ -3528,6 +3528,22 @@ def send_morning_digest(conn: sqlite3.Connection, settings: dict[str, str]) -> b
         lines.append(f"  {d['d']}: {dsent} sent, bounce {rate}%")
     if positive_waiting:
         lines += ["", f"!!! {positive_waiting} POSITIVE replies still waiting — call them today, speed wins these deals"]
+    try:
+        plc = conn.execute("SELECT sum(case when result='inbox' then 1 else 0 end) inbox_n, sum(case when result='spam' then 1 else 0 end) spam_n FROM placement_probes").fetchone()
+        pin, psp = int(plc["inbox_n"] or 0), int(plc["spam_n"] or 0)
+        if pin + psp > 0:
+            rate = round(100.0 * pin / (pin + psp))
+            lines += ["", f"Inbox placement (probes): {rate}% — {pin} inbox / {psp} spam" + ("  ⚠ CHECK ANALYTICS, an identity may be burning" if psp and rate < 90 else "")]
+    except Exception:
+        pass
+    try:
+        neg_ct = int(conn.execute("SELECT count(*) FROM outreach_leads WHERE status IN ('negotiating','interested')").fetchone()[0] or 0)
+        sgn_ct = int(conn.execute("SELECT count(*) FROM outreach_leads WHERE status IN ('signed','active')").fetchone()[0] or 0)
+        gross = float(conn.execute("SELECT coalesce(sum(weekly_gross),0) FROM signed_carriers").fetchone()[0] or 0)
+        if neg_ct or sgn_ct:
+            lines += [f"Pipeline: {neg_ct} negotiating · {sgn_ct} signed/active" + (f" · fleet weekly gross ${gross:,.0f} (your 12% ≈ ${gross*0.12:,.0f}/wk)" if gross else "")]
+    except Exception:
+        pass
     if tasks_due:
         lines += ["", "Tasks due/overdue:"]
         for t in tasks_due:
