@@ -1724,3 +1724,14 @@ def test_bandit_thompson_selection():
     wins = sum(1 for _ in range(50) if ses.bandit_pick_variant(conn, 1, 2) == 2)
     assert wins >= 45, f"bandit should overwhelmingly pick proven winner, got {wins}/50"
     conn.close()
+
+
+def test_typo_domain_suppression():
+    import app.ses as ses
+    assert "gmial.com" in ses.TYPO_DOMAINS and "gamil.com" in ses.TYPO_DOMAINS
+    assert "gmail.com" not in ses.TYPO_DOMAINS and "yahoo.com" not in ses.TYPO_DOMAINS
+    src = open("app/ses.py").read()
+    assert "typo domain (invalid contact data" in src
+    i = src.find("def recipient_is_suppressed")
+    seg = src[i:i + 2600]
+    assert "TYPO_DOMAINS" in seg

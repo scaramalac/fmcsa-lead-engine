@@ -363,6 +363,17 @@ class SuppressedRecipient(Exception):
     """Raised when send_email is asked to send to a suppressed address."""
 
 
+TYPO_DOMAINS = {
+    "gmial.com", "gamil.com", "gmal.com", "gmail.con", "gmail.co", "gmail.cm", "gmail.om",
+    "gnail.com", "gmailc.com", "gmaill.com", "gimail.com", "gmaol.com", "gmai.com",
+    "hotmal.com", "hotmial.com", "hotmail.con", "hotmail.co", "hotmil.com", "hotmaill.com", "htmail.com",
+    "yaho.com", "yahooo.com", "yahoo.con", "yahoo.co", "yahho.com", "yhoo.com", "yahoomail.com",
+    "outlok.com", "outloook.com", "outlook.con", "outlook.co", "outllok.com",
+    "iclod.com", "icloud.con", "icloud.co", "icoud.com",
+    "aol.con", "aol.co", "aoll.com",
+}
+
+
 ROLE_ADDRESSES = {
     "info", "office", "admin", "administrator", "contact", "support", "sales", "dispatch",
     "mail", "email", "hello", "help", "service", "billing", "abuse", "postmaster", "webmaster",
@@ -440,6 +451,8 @@ def recipient_is_suppressed(conn: sqlite3.Connection, email: str) -> str:
     local = email_l.split("@")[0]
     if local in ROLE_ADDRESSES:
         return "role address (poor engagement, elevated complaint risk)"
+    if dom in TYPO_DOMAINS:
+        return "typo domain (invalid contact data — e.g. gmial.com for gmail.com)"
     try:
         if domain_dead_no_mx(conn, dom):
             return "dead domain (no MX or A record)"
