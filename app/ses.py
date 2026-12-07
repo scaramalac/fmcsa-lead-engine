@@ -780,6 +780,12 @@ def send_email(client, settings: dict[str, str], recipient: str, subject: str, b
         pixel = html.escape(tracking_pixel_url, quote=True)
         html_body = html_body.replace("</body></html>", f'<img src="{pixel}" width="1" height="1" alt="" style="display:none;border:0;" /></body></html>')
     if click_base:
+        # any unsubscribe URL embedded in the template body ("unsubscribe here: <url>")
+        # must render as a linked word, never a raw URL — same treatment as the footer.
+        esc_u = html.escape(unsubscribe_url)
+        link_html = f'<a href="{html.escape(unsubscribe_url, quote=True)}">unsubscribe</a>'
+        html_body = re.sub(r"unsubscribe here[:\s]*" + re.escape(esc_u), link_html, html_body, flags=re.IGNORECASE)
+        html_body = html_body.replace(esc_u, link_html)
         html_body = rewrite_links_for_click_tracking(html_body, click_base, unsubscribe_url)
     provider = email_provider(settings)
     acct_provider = ((account or {}).get("provider") or "").strip().lower()
