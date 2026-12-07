@@ -3217,6 +3217,19 @@ def send_placement_probe(conn: sqlite3.Connection, settings: dict[str, str]) -> 
     token = "pp" + secrets.token_urlsafe(12)
     subject = f"Placement check {token}"
     body = "This is an automated deliverability placement probe. Ignore.\n\nToken: " + token
+    # mirror REAL campaign copy — a benign-content probe would overestimate true placement.
+    # subject keeps the unique token prefix so IMAP readback can find it; body uses the first
+    # active step-1 template verbatim (spintax-rendered) so content filters see the real thing.
+    try:
+        tmpl = conn.execute(
+            "SELECT subject, body FROM templates WHERE channel='email' AND coalesce(active,1)=1 ORDER BY id LIMIT 1"
+        ).fetchone()
+        if tmpl and (tmpl["body"] or "").strip():
+            body = (tmpl["body"] or "") + "\n\n[probe-token: " + token + "]"
+            tsub = (tmpl["subject"] or "").strip()
+            subject = (("Placement check " + token + " — ") + tsub)[:180]
+    except Exception:
+        pass
     try:
         client = mail_client(settings)
         send_email(client, settings, probe_inbox, subject, body, account=dict(account))
