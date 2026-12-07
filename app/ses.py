@@ -498,7 +498,12 @@ def send_email(client, settings: dict[str, str], recipient: str, subject: str, b
         password = dec_password(account["app_password"] or "").replace(" ", "")
         reply_to = account["reply_to"] or reply_to
     body = apply_compliance_footer(body, settings, unsubscribe_url)
-    html_body = "<html><body>" + html.escape(body).replace("\n", "<br>") + "</body></html>"
+    # HTML part shows a clean linked "Unsubscribe" instead of the raw URL line;
+    # the plain-text part keeps the bare URL (plaintext can't hyperlink).
+    body_for_html = body
+    if unsubscribe_url:
+        body_for_html = body_for_html.replace("\n\nUnsubscribe: " + unsubscribe_url, "").replace("Unsubscribe: " + unsubscribe_url, "")
+    html_body = "<html><body>" + html.escape(body_for_html).replace("\n", "<br>") + "</body></html>"
     if unsubscribe_url:
         link = html.escape(unsubscribe_url, quote=True)
         html_body = html_body.replace("</body></html>", f'<br><br><span style="font-size:11px;color:#666;"><a href="{link}">Unsubscribe</a></span></body></html>')

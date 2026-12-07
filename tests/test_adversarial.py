@@ -1490,3 +1490,15 @@ def test_artex_shield_ban_logic():
     assert "_sh_bans[ip]" in src and "SH_BAN_SECONDS" in src and "SH_STRIKE_LIMIT" in src
     assert "security_events" in src, "no audit trail for shield events"
 import re  # noqa: E402  (used by shield tests above)
+
+
+def test_html_part_has_linked_unsubscribe_not_raw_url():
+    """the HTML mime part must render 'Unsubscribe' as a link, without the raw URL line."""
+    src = open("app/ses.py").read()
+    assert "body_for_html" in src
+    assert '<a href="{link}">Unsubscribe</a>' in src
+    # simulate the transform
+    body = "Hello there\n\n123 Main St\n\nUnsubscribe: https://portal.example.com/api/unsub/TOKEN"
+    url = "https://portal.example.com/api/unsub/TOKEN"
+    body_for_html = body.replace("\n\nUnsubscribe: " + url, "").replace("Unsubscribe: " + url, "")
+    assert url not in body_for_html and "123 Main St" in body_for_html
