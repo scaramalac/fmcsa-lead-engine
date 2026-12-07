@@ -15,3 +15,6 @@
 | AUTH-09 | N/A (truncated spec) | No API keys/PATs/OAuth-apps exist — nothing to leak or abuse |
 
 **Attack-chain note:** the only session-theft residual is cookie theft via XSS — mitigated by HttpOnly (unreadable to JS) plus the escaping tests in UI module. `signout-everywhere` exists for operator-initiated revocation.
+
+| AUTH-10 | N/A | No staff/support/admin tooling, no impersonation feature exists — the portal is the only tool and has a single operator |
+| AUTH-11 | PASS partial | Account lifecycle: signout-everywhere revokes all sessions server-side; deletion/offboarding N/A (single operator). Documented: no session-list UI — low priority |
