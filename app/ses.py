@@ -369,7 +369,7 @@ TYPO_DOMAINS = {
     "hotmal.com", "hotmial.com", "hotmail.con", "hotmail.co", "hotmil.com", "hotmaill.com", "htmail.com",
     "yaho.com", "yahooo.com", "yahoo.con", "yahoo.co", "yahho.com", "yhoo.com", "yahoomail.com",
     "outlok.com", "outloook.com", "outlook.con", "outlook.co", "outllok.com",
-    "iclod.com", "icloud.con", "icloud.co", "icoud.com",
+    "iclod.com", "icloud.con", "icloud.co", "icoud.com", "icould.com",
     "aol.con", "aol.co", "aoll.com",
 }
 
@@ -427,12 +427,50 @@ def domain_dead_no_mx(conn: sqlite3.Connection, domain: str) -> bool:
     return dead
 
 
+def email_syntax_invalid(email: str) -> str:
+    """Cheap structural validation — catches FMCSA data-entry garbage that can only bounce:
+    whitespace anywhere, missing TLD, misplaced dots, placeholder literals. Deliberately
+    permissive on RFC-special characters (&,+,etc) — those are legal and some carriers use them."""
+    e = (email or "").strip()
+    if not e:
+        return "empty address"
+    if e.lower() in ("none", "n/a", "na", "noemail", "no email", "unknown", "null"):
+        return "placeholder value, not an email"
+    if any(ch.isspace() for ch in e):
+        return "whitespace in address (data-entry error)"
+    if "@" not in e or e.count("@") != 1:
+        return "malformed (no single @)"
+    local, dom = e.split("@", 1)
+    if not local:
+        return "empty local part"
+    if not dom or "." not in dom:
+        return "domain has no TLD"
+    if len(dom.rsplit(".", 1)[-1]) < 2 or not dom.rsplit(".", 1)[-1].isalpha():
+        return "invalid TLD"
+    if ".." in e:
+        return "consecutive dots"
+    if local.startswith(".") or local.endswith("."):
+        return "local part starts/ends with dot"
+    if dom.startswith(".") or dom.endswith(".") or dom.startswith("-"):
+        return "malformed domain"
+    atext = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+-/=?^_`{|}~.")
+    if any(ch not in atext for ch in local):
+        return "illegal character in local part"
+    domchars = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-")
+    if any(ch not in domchars for ch in dom):
+        return "illegal character in domain"
+    return ""
+
+
 def recipient_is_suppressed(conn: sqlite3.Connection, email: str) -> str:
     """Central suppression check for EVERY send path. Fail-closed: any error means suppressed.
     Returns the suppression reason, or '' if clear."""
     email_l = (email or "").strip().lower()
     if not email_l or "@" not in email_l:
         return "invalid recipient"
+    syn = email_syntax_invalid(email_l)
+    if syn:
+        return "invalid syntax: " + syn
     dom = email_l.rsplit("@", 1)[-1]
     try:
         variants = {email_l}

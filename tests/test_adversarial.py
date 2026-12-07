@@ -1735,3 +1735,22 @@ def test_typo_domain_suppression():
     i = src.find("def recipient_is_suppressed")
     seg = src[i:i + 2600]
     assert "TYPO_DOMAINS" in seg
+
+
+def test_email_syntax_validation():
+    import app.ses as ses
+    f = ses.email_syntax_invalid
+    assert f("wfclaussen @hotmail.com") != ""
+    assert f("edge@kasper trucking.com") != ""
+    assert f("warrentkg@deskmedia") != ""
+    assert f("walters.ernest.@yahoo.com") != ""
+    assert f("www.zehrmanufacturing.com") != ""
+    assert f("none") != ""
+    assert f("a..b@gmail.com") != ""
+    assert f("c&wtrucking@epx.net") == "", "RFC-valid specials must pass"
+    assert f("normal+tag@gmail.com") == ""
+    assert f("first.last@company.co.uk") == ""
+    assert "icould.com" in ses.TYPO_DOMAINS
+    src = open("app/ses.py").read()
+    i = src.find("def recipient_is_suppressed")
+    assert "email_syntax_invalid" in src[i:i + 1200]
