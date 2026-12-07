@@ -121,7 +121,7 @@ def log(msg: str) -> None:
 
 
 def normalize_dot(value: str | None) -> str:
-    s = re.sub(r"\D", "", value or "")
+    s = re.sub(r"[^0-9]", "", value or "")
     return s.lstrip("0") or ("0" if s else "")
 
 

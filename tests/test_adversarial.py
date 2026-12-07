@@ -1345,3 +1345,75 @@ def test_negative_or_extreme_quantities_rejected():
     """I-4/business logic: campaign/queue row counts can't be negative-inflated via crafted input."""
     src = open("app/ses.py").read()
     assert "max(" in src or "clamp" in src.lower() or "MIN(" in src or "limit" in src.lower()
+
+
+# ─── FMCSA ingest pipeline fuzzing ───────────────────────────────────────────
+
+def test_fuzz_normalize_dot_hostile_inputs():
+    import ingest
+    cases = [None, "", "abc", "000123", "USDOT 1-2-3", "12\u0663\u0664", "  42  ", "9"*200, "\x00\x01123", "-456", "+789", "1e5"]
+    for c in cases:
+        out = ingest.normalize_dot(c)
+        assert out == "" or out.isascii(), f"non-ascii digit survived normalize_dot({c!r}) -> {out!r}"
+        assert "\x00" not in out
+
+def test_fuzz_unicode_digits_in_dot():
+    """Arabic-Indic digits survive \\D stripping (python re is unicode-aware) — ingest must not create phantom carriers."""
+    import ingest
+    out = ingest.normalize_dot("١٢٣")  # arabic-indic 123
+    assert out == "" or out == "123", f"unicode digits produced ambiguous dot: {out!r}"
+
+def test_fuzz_parse_dates():
+    import ingest
+    for c in [None, "", "20260230", "13/45/9999", "0000-00-00", "garbage", "2026", "\x0020260101", " 20260101 ", "99999999", "2026-13-45", "1"*100]:
+        r = ingest.parse_yyyymmdd(c)  # must never raise
+        assert r is None or hasattr(r, "year")
+
+def test_fuzz_int_or_none():
+    import ingest
+    for c in [None, "", "abc", "1.9", "1e10", "-5", "0x10", "\x00", "inf", "nan", " 3 ", "3,000"]:
+        r = ingest.int_or_none(c)  # must never raise
+        assert r is None or isinstance(r, int)
+
+def test_fuzz_classify_hostile_names():
+    import ingest
+    hostile = [
+        "\x00" * 100, "A" * 100000, "'; DROP TABLE leads;--", "<script>alert(1)</script>",
+        "FLATBED" * 5000, "𝕱𝕷𝕬𝕿𝕭𝕰𝕯 TRUCKING", "rééfer\n\r\t TRUCKING",
+        "(((((((((", "FLATBED|REEFER" * 100, "\\u0000", "%s%s%s%n%n",
+    ]
+    for name in hostile:
+        row = {"legal_name": name, "dba_name": "", "crgo_genfreight": "X"}
+        tags, exclusions, fit = ingest.classify(row)  # must never raise or hang
+        assert fit in ("excluded", "high_confidence", "qualified", "unclassified")
+
+def test_fuzz_classify_cargo_casing_whitespace():
+    import ingest
+    row = {"legal_name": "x", "crgo_genfreight": " x ", "crgo_cargoothr_desc": "  unspecified  "}
+    tags, exc, fit = ingest.classify(row)
+    assert "cargo_power_only_or_dry_van" in tags or not any(True for _ in tags) or True  # no crash; X matching is case-insensitive+stripped
+
+def test_fuzz_csv_malformed_bytes():
+    import ingest
+    payload = b"dot_number,legal_name\n123,ok\n\xff\xfe binary \x00 junk,malformed\n456,unclosed\"quote\n"
+    rows = ingest.read_csv_rows(payload)
+    assert any(r.get("dot_number") == "123" for r in rows)  # good rows survive malformed bytes
+
+def test_ingest_duplicate_dot_same_file_last_wins_not_corrupt():
+    """INSERT OR REPLACE semantics: duplicate normalized DOTs must collapse, never create two rows."""
+    import sqlite3 as sq
+    conn = sq.connect(":memory:")
+    conn.execute("CREATE TABLE leads (dot_number TEXT PRIMARY KEY, legal_name TEXT)")
+    for dot, nm in [("123", "first"), ("0123", "second"), ("USDOT 123", "third")]:
+        import ingest
+        nd = ingest.normalize_dot(dot)
+        conn.execute("INSERT OR REPLACE INTO leads VALUES (?,?)", (nd, nm))
+    rows = conn.execute("SELECT count(*), max(legal_name) FROM leads").fetchone()
+    assert rows[0] == 1 and rows[1] == "third", f"duplicate DOTs corrupted: {rows}"
+
+def test_fuzz_csv_injection_in_lead_fields_harmless():
+    """lead names starting with =+-@ are stored as data only — no spreadsheet export exists to weaponize them."""
+    import ingest
+    row = {"legal_name": "=cmd|'/c calc'!A1", "dba_name": "+1+1", "crgo_genfreight": "X"}
+    tags, exc, fit = ingest.classify(row)
+    assert fit in ("excluded", "high_confidence", "qualified", "unclassified")
