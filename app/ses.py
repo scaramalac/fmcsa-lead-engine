@@ -1960,7 +1960,7 @@ def is_filing_agent(conn: sqlite3.Connection, email: str) -> bool:
     except Exception:
         return count >= max(2, threshold)
     if len(rows) < 2:
-        return False
+        return count >= max(2, threshold)  # registry data unavailable — trust the count
     total = len(rows)
 
     def majority(values):
