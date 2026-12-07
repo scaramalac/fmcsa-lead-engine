@@ -1692,3 +1692,17 @@ def test_state_engagement_targeting():
     j = src.find("def auto_queue_leads")
     aseg = src[j:j + 6000]
     assert "state_order_sql" in aseg and "state_engagement_scores(conn)" in aseg
+
+
+def test_throttle_backoff_protection():
+    import app.ses as ses
+    assert ses.THROTTLE_ERROR_RE.search("454 4.7.0 Too many login attempts")
+    assert ses.THROTTLE_ERROR_RE.search("550 5.4.5 Daily user sending quota exceeded")
+    assert ses.THROTTLE_ERROR_RE.search("rate limit exceeded")
+    assert not ses.THROTTLE_ERROR_RE.search("550 5.1.1 user unknown")
+    src = open("app/ses.py").read()
+    assert "account_throttled(conn, int(account[\"id\"]))" in src, "picker must skip throttled"
+    assert "record_throttle" in src
+    i = src.find("def record_throttle")
+    seg = src[i:i + 1600]
+    assert "min(24, 2 ** (failures - 1))" in seg, "escalating backoff missing"

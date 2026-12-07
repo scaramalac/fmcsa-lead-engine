@@ -1278,6 +1278,46 @@ def effective_daily_cap(account: dict[str, Any]) -> int:
     return min(limit, 8 + max(0, days) * 4)
 
 
+THROTTLE_ERROR_RE = re.compile(r"421|450|452|454|4\.7\.0|rate.?limit|too many (messages|mails|recipients|requests)|throttl|try again later|daily (sending )?quota|unusual (activity|traffic)|user-rate-limit|5\.4\.5|5\.7\.1.*(detector|unusual)|temporarily blocked", re.IGNORECASE)
+
+
+def record_throttle(conn: sqlite3.Connection, account_id: int, error: str) -> None:
+    """Escalating backoff for a throttled sender account: 1h, 2h, 4h … capped at 24h.
+    Protects gmail accounts from suspension by backing off instead of hammering."""
+    try:
+        conn.execute("CREATE TABLE IF NOT EXISTS account_throttle(account_id INTEGER PRIMARY KEY, failures INTEGER NOT NULL DEFAULT 0, until TEXT NOT NULL DEFAULT '', last_error TEXT NOT NULL DEFAULT '')")
+        row = conn.execute("SELECT failures FROM account_throttle WHERE account_id=?", (account_id,)).fetchone()
+        failures = int((row["failures"] if row else 0) or 0) + 1
+        hours = min(24, 2 ** (failures - 1))
+        until = iso_z(datetime.utcnow().replace(microsecond=0) + timedelta(hours=hours))
+        conn.execute(
+            "INSERT INTO account_throttle(account_id,failures,until,last_error) VALUES(?,?,?,?) ON CONFLICT(account_id) DO UPDATE SET failures=excluded.failures,until=excluded.until,last_error=excluded.last_error",
+            (account_id, failures, until, (error or "")[:400]),
+        )
+        conn.commit()
+        try:
+            settings = ses_settings(conn)
+            acct = conn.execute("SELECT sender_email FROM sender_accounts WHERE id=?", (account_id,)).fetchone()
+            em = acct["sender_email"] if acct else str(account_id)
+            if failures <= 2:
+                send_notification(conn, settings, f"Sender throttled: {em}", f"Provider is rate-limiting {em} (failure #{failures}). Backing off {hours}h automatically to protect the account from suspension. Error: {(error or '')[:300]}")
+        except Exception:
+            pass
+        print(f"THROTTLE BACKOFF: account {account_id} paused {hours}h (failure #{failures})", flush=True)
+    except Exception as exc:
+        print(f"THROTTLE RECORD ERROR: {exc}", flush=True)
+
+
+def account_throttled(conn: sqlite3.Connection, account_id: int) -> bool:
+    try:
+        row = conn.execute("SELECT until FROM account_throttle WHERE account_id=?", (account_id,)).fetchone()
+        if row and (row["until"] or "") > now_iso():
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def pick_sender_account(conn: sqlite3.Connection, settings: dict[str, str], slack: int = 0) -> sqlite3.Row | None:
     ensure_sender_accounts(conn, settings)
     accounts = rows(conn, "SELECT * FROM sender_accounts WHERE enabled=1 ORDER BY id")
@@ -1286,6 +1326,8 @@ def pick_sender_account(conn: sqlite3.Connection, settings: dict[str, str], slac
     for account in accounts:
         acct_provider = (account["provider"] or "smtp").strip().lower()
         if acct_provider != "ses" and not (account["app_password"] or "").strip():
+            continue
+        if account_throttled(conn, int(account["id"])):
             continue
         sent = account_sent_today(conn, int(account["id"]))
         if sent >= effective_daily_cap(account) + slack:
@@ -2643,6 +2685,11 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                 item.update({"status": "sent", "message_id": message_id})
             except Exception as exc:
                 error = clean_aws_error(exc)
+                try:
+                    if account and THROTTLE_ERROR_RE.search(error or ""):
+                        record_throttle(conn, int(account["id"]), error)
+                except Exception:
+                    pass
                 attempts = int(claim["attempts"] or 1)
                 retry = attempts < 3
                 ts = now_iso()
