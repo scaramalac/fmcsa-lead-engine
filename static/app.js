@@ -3013,16 +3013,20 @@ function wireMobileTabbar() {
     const tab = e.target.closest('.mtab');
     if (tab) {
       if (tab.dataset.view === 'more') { toggleNav(); return; }
-      if (tab.dataset.section) openSection(tab.dataset.section);
-      else switchView(tab.dataset.view);
       closeNav();
+      try {
+        if (tab.dataset.section) openSection(tab.dataset.section);
+        else switchView(tab.dataset.view);
+      } catch (err) { console.error('nav failed', err); }
       return;
     }
     const navTab = e.target.closest('.app-nav .nav-tab');
     if (navTab) {
-      if (navTab.dataset.section) openSection(navTab.dataset.section);
-      else switchView(navTab.dataset.view);
-      closeNav();
+      closeNav();  // close first: if navigation throws (e.g. settings init), the drawer still closes
+      try {
+        if (navTab.dataset.section) openSection(navTab.dataset.section);
+        else switchView(navTab.dataset.view);
+      } catch (err) { console.error('nav failed', err); }
       return;
     }
     // outside tap closes the drawer (covers iOS where pseudo-element taps target body)
