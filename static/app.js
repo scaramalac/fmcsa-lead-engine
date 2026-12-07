@@ -2424,17 +2424,33 @@ async function loadPostmaster() {
       if (n && n.view) switchView(n.view);
       if (n && n.reply_id) {
         setTimeout(() => {
-          const row = els.sesReplies && els.sesReplies.querySelector('[data-reply-id="' + n.reply_id + '"]');
+          let row = document.querySelector('.inbox-item[data-id="' + n.reply_id + '"]');
+          if (!row) {
+            // reply may be hidden by the active classification filter — switch to All and retry once
+            const allBtn = document.querySelector('.inbox-filter[data-filter=""]');
+            if (allBtn && !allBtn.classList.contains('active')) {
+              allBtn.click();
+              setTimeout(() => {
+                const r2 = document.querySelector('.inbox-item[data-id="' + n.reply_id + '"]');
+                if (r2) {
+                  r2.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  selectInboxThread(Number(n.reply_id), true);
+                  r2.classList.add('reply-flash');
+                  setTimeout(() => r2.classList.remove('reply-flash'), 2600);
+                }
+              }, 500);
+              return;
+            }
+          }
           if (row) {
             row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            selectInboxThread(Number(n.reply_id), true);
             row.classList.add('reply-flash');
             setTimeout(() => row.classList.remove('reply-flash'), 2600);
-            const full = row.querySelector('.reply-expand');
-            if (full) full.click();
           } else if (n.dot) {
             openDetail(n.dot);
           }
-        }, 450);
+        }, 500);
       } else if (n && n.dot) {
         openDetail(n.dot);
       }
