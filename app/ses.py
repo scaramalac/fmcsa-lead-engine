@@ -2927,6 +2927,40 @@ def _status_key(raw: str) -> str:
     return {"": "none", "active": "active", "pending": "pending", "withdrawn": "withdrawn", "inactive": "inactive", "revoked": "revoked", "suspended": "suspended"}.get(s, "other")
 
 
+def state_engagement_scores(conn: sqlite3.Connection) -> dict[str, float]:
+    """Bayesian-smoothed per-state engagement score from actual send outcomes.
+    Shrinks small samples toward the global mean so a 2-reply fluke can't dominate ordering."""
+    try:
+        total_sent = conn.execute("SELECT count(*) FROM sent_messages WHERE status='sent'").fetchone()[0] or 0
+        if total_sent < 500:
+            return {}
+        rows_ = conn.execute(
+            """
+            SELECT upper(coalesce(l.phy_state,'')) st, count(*) sent,
+                   sum(case when sm.replied_at is not null then 1 else 0 end) replies,
+                   sum(case when sm.opened_at is not null and coalesce(sm.bot_open,0)=0 then 1 else 0 end) opens
+            FROM sent_messages sm JOIN fmcsa.leads l ON l.dot_number=sm.dot_number
+            WHERE sm.status='sent' GROUP BY st
+            """
+        ).fetchall()
+        tot_r = sum(r[2] for r in rows_) or 0
+        tot_o = sum(r[3] for r in rows_) or 0
+        tot_s = sum(r[1] for r in rows_) or 1
+        prior = (2.0 * tot_r + tot_o) / (2.0 * tot_s)
+        scores: dict[str, float] = {}
+        for st, sent, rep, opn in rows_:
+            if not st:
+                continue
+            # shrinkage: weight evidence by volume; n=200 means half-way between prior and observed
+            obs = (2.0 * rep + opn) / (2.0 * sent)
+            w = sent / (sent + 200.0)
+            scores[st] = w * obs + (1 - w) * prior
+        return scores
+    except Exception as exc:
+        print(f"STATE SCORING ERROR: {exc}", flush=True)
+        return {}
+
+
 def auto_queue_leads() -> int:
     conn = connect()
     added = 0
@@ -3001,6 +3035,13 @@ def auto_queue_leads() -> int:
             if excl_states:
                 excl_sql = "AND upper(coalesce(l.phy_state,'')) NOT IN (" + ",".join("?" for _ in excl_states) + ")"
                 excl_params = sorted(excl_states)
+            if "state_scores" not in locals():
+                state_scores = state_engagement_scores(conn)
+                if state_scores:
+                    order_parts = ",".join("WHEN '%s' THEN %.5f" % (st.replace("'", ""), sc) for st, sc in sorted(state_scores.items(), key=lambda kv: -kv[1])[:60])
+                    state_order_sql = "CASE upper(coalesce(l.phy_state,'')) " + order_parts + " ELSE 0 END DESC, "
+                else:
+                    state_order_sql = ""
             candidates = rows(
                 conn,
                 f"""
@@ -3012,7 +3053,7 @@ def auto_queue_leads() -> int:
                   AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
                   AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)
                   AND coalesce((SELECT carriers FROM email_carrier_counts ecc WHERE ecc.email=lower(trim(l.email_address))), 1) < ?
-                ORDER BY l.qualifying_date DESC LIMIT ?
+                ORDER BY {state_order_sql}l.qualifying_date DESC LIMIT ?
                 """,
                 (excl_params + [shared_threshold, budget * 3]) if excl_params else (shared_threshold, budget * 3),
             )

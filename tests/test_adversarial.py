@@ -1676,3 +1676,19 @@ def test_engagement_timing_followups():
     assert "len(open_hours) >= 2" in seg, "must require 2+ opens before trusting signal"
     assert 'step["step_order"]) >= 2' in seg or 'step["step_order"]) >=2' in seg or ">= 2" in seg
     assert "bot_open,0)=0" in seg, "must use human opens only"
+
+
+def test_state_engagement_targeting():
+    import app.ses as ses
+    assert hasattr(ses, "state_engagement_scores")
+    src = open("app/ses.py").read()
+    i = src.find("def state_engagement_scores")
+    seg = src[i:i + 2200]
+    # shrinkage present — small samples must not dominate
+    assert "sent + 200" in seg or "sent + 200.0" in seg
+    # requires meaningful total volume before trusting
+    assert "< 500" in seg
+    # applied in candidate ordering
+    j = src.find("def auto_queue_leads")
+    aseg = src[j:j + 6000]
+    assert "state_order_sql" in aseg and "state_engagement_scores(conn)" in aseg
