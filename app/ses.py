@@ -462,6 +462,143 @@ def email_syntax_invalid(email: str) -> str:
     return ""
 
 
+_VERIFY_DOMAIN_LAST: dict[str, float] = {}
+
+
+def ensure_verification_schema(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS email_verification(
+            email TEXT PRIMARY KEY, status TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', checked_at TEXT NOT NULL
+        )"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS domain_catchall(
+            domain TEXT PRIMARY KEY, catchall INTEGER NOT NULL DEFAULT 0, checked_at TEXT NOT NULL
+        )"""
+    )
+
+
+def _mx_hosts(domain: str) -> list[str]:
+    try:
+        import dns.resolver
+        resolver = dns.resolver.Resolver()
+        resolver.lifetime = 5.0
+        resolver.timeout = 3.0
+        answers = resolver.resolve(domain, "MX")
+        hosts = sorted([(r.preference, str(r.exchange).rstrip(".")) for r in answers])
+        return [h for _, h in hosts][:2]
+    except Exception:
+        return []
+
+
+def _smtp_rcpt(mx_host: str, email: str, timeout: float = 9.0) -> tuple[int, str]:
+    """Single RCPT probe. Returns (smtp_code, reply_text). 0 = connection/transport failure."""
+    import smtplib as _smtplib
+    try:
+        with _smtplib.SMTP(mx_host, 25, timeout=timeout) as smtp:
+            smtp.ehlo("portal.truck-provider.com")
+            try:
+                smtp.docmd("MAIL FROM:<verify@truck-provider.com>")
+            except Exception:
+                pass
+            code, msg = smtp.docmd("RCPT TO:<" + email + ">")
+            return int(code), (msg.decode("utf-8", "ignore") if isinstance(msg, bytes) else str(msg))[:200]
+    except Exception as exc:
+        return 0, f"{type(exc).__name__}: {exc}"[:200]
+
+
+def verify_mailbox(conn: sqlite3.Connection, email: str) -> str:
+    """Free ZeroBounce-style verification via RCPT probing.
+    Returns 'valid', 'invalid', 'catchall', or 'unknown'. Results cached:
+    invalid 30d, valid/catchall 90d, unknown not cached. Never suppresses on uncertainty."""
+    email = (email or "").strip().lower()
+    if not email or "@" not in email:
+        return "invalid"
+    ensure_verification_schema(conn)
+    row = conn.execute("SELECT status, checked_at FROM email_verification WHERE email=?", (email,)).fetchone()
+    if row:
+        try:
+            age_days = (datetime.now(timezone.utc) - datetime.fromisoformat(row["checked_at"].replace("Z", "+00:00") if row["checked_at"].endswith("Z") else row["checked_at"])).days
+        except Exception:
+            age_days = 999
+        ttl = 30 if row["status"] == "invalid" else 90
+        if age_days < ttl:
+            return row["status"]
+    dom = email.rsplit("@", 1)[-1]
+    # per-domain probe spacing: hammering one MX with rapid RCPT probes is exactly what
+    # address harvesters do — never probe the same domain twice within 10 seconds.
+    now_t = time.time()
+    last = _VERIFY_DOMAIN_LAST.get(dom, 0)
+    if now_t - last < 10.0:
+        return "unknown"
+    _VERIFY_DOMAIN_LAST[dom] = now_t
+    mx_hosts = _mx_hosts(dom)
+    if not mx_hosts:
+        return "unknown"  # MX validation elsewhere handles dead domains
+    # catch-all detection cached per domain: probe a random impossible local-part once
+    catchall = 0
+    crow = conn.execute("SELECT catchall, checked_at FROM domain_catchall WHERE domain=?", (dom,)).fetchone()
+    if crow:
+        try:
+            age = (datetime.now(timezone.utc) - datetime.fromisoformat(crow["checked_at"].replace("Z", "+00:00") if crow["checked_at"].endswith("Z") else crow["checked_at"])).days
+        except Exception:
+            age = 999
+        if age < 90:
+            catchall = int(crow["catchall"])
+        else:
+            crow = None
+    status = "unknown"
+    detail = ""
+    if not crow:
+        fake = "zz" + secrets.token_hex(8) + "@" + dom
+        code, msg = _smtp_rcpt(mx_hosts[0], fake)
+        catchall = 1 if code == 250 else 0
+        try:
+            conn.execute(
+                "INSERT INTO domain_catchall(domain,catchall,checked_at) VALUES(?,?,?) ON CONFLICT(domain) DO UPDATE SET catchall=excluded.catchall,checked_at=excluded.checked_at",
+                (dom, catchall, now_iso()),
+            )
+            conn.commit()
+        except Exception:
+            pass
+        if code == 250:
+            status = "catchall"
+            detail = "domain accepts any recipient — verification impossible"
+    if status == "unknown":
+        for mx in mx_hosts:
+            code, msg = _smtp_rcpt(mx, email)
+            detail = f"{code} {msg}".strip()
+            if code == 250:
+                status = "valid"
+                break
+            if code in (550, 551, 553):
+                status = "invalid"
+                break
+            if code == 0 and mx != mx_hosts[-1]:
+                continue  # try next MX on connection failure
+            # tempfail/ambiguous — leave unknown, do not cache hard
+            break
+    if status in ("valid", "invalid"):
+        try:
+            conn.execute(
+                "INSERT INTO email_verification(email,status,detail,checked_at) VALUES(?,?,?,?) ON CONFLICT(email) DO UPDATE SET status=excluded.status,detail=excluded.detail,checked_at=excluded.checked_at",
+                (email, status, detail[:300], now_iso()),
+            )
+            conn.commit()
+        except Exception:
+            pass
+    elif status == "catchall":
+        try:
+            conn.execute(
+                "INSERT INTO email_verification(email,status,detail,checked_at) VALUES(?,?,?,?) ON CONFLICT(email) DO UPDATE SET status=excluded.status,detail=excluded.detail,checked_at=excluded.checked_at",
+                (email, status, detail[:300], now_iso()),
+            )
+            conn.commit()
+        except Exception:
+            pass
+    return status
+
+
 def recipient_is_suppressed(conn: sqlite3.Connection, email: str) -> str:
     """Central suppression check for EVERY send path. Fail-closed: any error means suppressed.
     Returns the suppression reason, or '' if clear."""
@@ -496,6 +633,12 @@ def recipient_is_suppressed(conn: sqlite3.Connection, email: str) -> str:
             return "dead domain (no MX or A record)"
     except Exception:
         pass
+    try:
+        vstatus = verify_mailbox(conn, email_l)
+        if vstatus == "invalid":
+            return "mailbox does not exist (SMTP verification)"
+    except Exception:
+        pass  # verification failure must never block a send
     try:
         r = conn.execute(
             "SELECT 1 FROM sent_messages WHERE lower(recipient)=? AND complained_at IS NOT NULL LIMIT 1",

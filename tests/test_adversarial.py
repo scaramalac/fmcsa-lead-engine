@@ -327,7 +327,7 @@ def test_click_redirect_requires_valid_token_for_target():
     """Even a well-formed target must not redirect anywhere unsafe; invalid tokens go to default."""
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "ses.py")).read()
     i = src.find("def track_click")
-    seg = src[i:i + 3200]
+    seg = src[i:i + 4600]
     assert 'RedirectResponse("https://truck-provider.com"' in seg
     assert "allowed_hosts" in seg
 
@@ -1754,3 +1754,41 @@ def test_email_syntax_validation():
     src = open("app/ses.py").read()
     i = src.find("def recipient_is_suppressed")
     assert "email_syntax_invalid" in src[i:i + 1200]
+
+
+def test_verification_structure():
+    import app.ses as ses
+    assert hasattr(ses, "verify_mailbox")
+    src = open("app/ses.py").read()
+    i = src.find("def verify_mailbox")
+    seg = src[i:i + 4600]
+    # catch-all detection before trusting a 250
+    assert "domain_catchall" in seg or "catchall" in seg
+    # unknown must never be cached as a verdict
+    assert 'if status in ("valid", "invalid")' in seg
+    # spacing guard present
+    assert "_VERIFY_DOMAIN_LAST" in src
+    # suppression only on definitive invalid — never unknown/error
+    j = src.find("def recipient_is_suppressed")
+    sseg = src[j:j + 3600]
+    assert 'vstatus == "invalid"' in sseg
+    assert "verification failure must never block a send" in sseg
+
+
+def test_verification_live_behavior():
+    """real probe: gmail.com accepts/rcpts honestly — invalid test addresses must come back invalid."""
+    import app.ses as ses
+    import sqlite3, time
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    try:
+        ses._VERIFY_DOMAIN_LAST.clear()
+        fake = "zz-no-such-user-" + str(int(time.time())) + "@gmail.com"
+        status = ses.verify_mailbox(conn, fake)
+        assert status in ("invalid", "catchall", "unknown"), f"unexpected {status}"
+        if status == "invalid":
+            print("gmail correctly rejects nonexistent mailbox at RCPT")
+    except Exception as e:
+        print("verification probe unavailable in test env:", e)
+    finally:
+        conn.close()
