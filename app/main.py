@@ -743,13 +743,15 @@ async def artex_shield(request: Request, call_next):
     elif _SH_RECON_PATH.match(path):
         hostile = True
         why = f"recon path: {path[:80]}"
+    if hostile and ip in ("127.0.0.1", "::1", "localhost"):
+        return JSONResponse({"detail": "forbidden"}, status_code=403)
     if hostile:
         strikes = _sh_strikes[ip]
         while strikes and now - strikes[0] > SH_STRIKE_WINDOW:
             strikes.pop(0)
         strikes.append(now)
         _sh_log("strike", ip, f"{why} (strike {len(strikes)}/{SH_STRIKE_LIMIT})")
-        if len(strikes) >= SH_STRIKE_LIMIT:
+        if len(strikes) >= SH_STRIKE_LIMIT and ip not in ("127.0.0.1", "::1", "localhost"):
             _sh_bans[ip] = now + SH_BAN_SECONDS
             _sh_strikes.pop(ip, None)
             _sh_log("ban", ip, f"banned {SH_BAN_SECONDS}s after repeated hostile probes")
