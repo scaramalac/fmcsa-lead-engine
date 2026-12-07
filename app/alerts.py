@@ -213,6 +213,22 @@ def evaluate(conn, settings, fmcsa_path: str) -> dict:
     except Exception:
         pass
 
+    # reply-rate collapse: trailing 7d reply rate falls below 40% of the 30d baseline
+    # (placement problem, content fatigue, or a provider starting to junk you) — early warning.
+    try:
+        r7 = conn.execute("SELECT count(*) t, sum(case when replied_at is not null then 1 else 0 end) r FROM sent_messages WHERE status='sent' AND created_at >= clockts('-7 days')").fetchone()
+        r30 = conn.execute("SELECT count(*) t, sum(case when replied_at is not null then 1 else 0 end) r FROM sent_messages WHERE status='sent' AND created_at >= clockts('-30 days')").fetchone()
+        t7, rep7 = int(r7["t"] or 0), int(r7["r"] or 0)
+        t30, rep30 = int(r30["t"] or 0), int(r30["r"] or 0)
+        collapse = False
+        if t7 >= 100 and t30 >= 400:
+            rate7 = rep7 / t7
+            rate30 = rep30 / max(1, t30)
+            collapse = rate30 > 0.003 and rate7 < rate30 * 0.4
+        cond("reply_rate_drop", "replyrate", collapse, f"Reply rate collapsed: {rate7*100:.2f}% last 7d vs {rate30*100:.2f}% baseline (30d). Check placement probes and provider junking.")
+    except Exception:
+        pass
+
     # backup failure marker
     try:
         marker = os.path.expanduser("~/backup-failed")
