@@ -864,7 +864,13 @@ def iso_z(value: datetime) -> str:
 def send_now(payload: dict[str, Any], request: Request):
     if not FMCSA_DB_PATH.exists():
         raise HTTPException(status_code=503, detail="FMCSA database not built")
-    dots = [str(x).strip() for x in (payload.get("dot_numbers") or []) if str(x).strip()]
+    _seen_dots: set[str] = set()
+    dots = []
+    for x in (payload.get("dot_numbers") or []):
+        d = str(x).strip()
+        if d and d not in _seen_dots:
+            _seen_dots.add(d)
+            dots.append(d)
     template_id = payload.get("template_id")
     dry_run = bool(payload.get("dry_run", False))
     stagger = bool(payload.get("stagger", False)) and not dry_run
@@ -920,6 +926,24 @@ def send_now(payload: dict[str, Any], request: Request):
             if not email or "@" not in email:
                 result["skipped"] += 1
                 result["items"].append({"dot_number": dot, "status": "skipped", "reason": "missing email"})
+                continue
+            pending_dupe = conn.execute(
+                "SELECT id FROM send_queue WHERE lower(recipient)=lower(?) AND status IN ('pending','processing') LIMIT 1",
+                (email,),
+            ).fetchone()
+            if pending_dupe:
+                result["skipped"] += 1
+                result["items"].append({"dot_number": dot, "status": "skipped", "reason": "duplicate: already in send queue"})
+                continue
+            dup_window = int(get_setting(conn, "duplicate_window_days") or 30)
+            cutoff = iso_z(datetime.utcnow() - timedelta(days=dup_window))
+            sent_dupe = conn.execute(
+                "SELECT id FROM sent_messages WHERE lower(recipient)=lower(?) AND coalesce(template_id,-1)=coalesce(?, -1) AND status='sent' AND created_at>=? LIMIT 1",
+                (email, template_id, cutoff),
+            ).fetchone()
+            if sent_dupe:
+                result["skipped"] += 1
+                result["items"].append({"dot_number": dot, "status": "skipped", "reason": f"duplicate: same template sent within {dup_window} days"})
                 continue
             extra = {"sender_name": settings.get("sender_name"), "sender_postal_address": settings.get("postal_address")}
             try:

@@ -1302,9 +1302,10 @@ def test_delete_lead_blocklists_email(conn):
 def test_followups_prioritized_over_new_sequence_starts():
     """queue claim must pick in-flight follow-up steps before new first touches (Stan's rule)."""
     src = open("app/ses.py").read()
-    i = src.find("SELECT id FROM send_queue")
-    seg = src[i:i + 200]
-    assert "step_order DESC" in seg, "claim does not prioritize follow-up steps — new starts can starve in-flight sequences"
+    i = src.find("SELECT id FROM send_queue\n")
+    assert i > 0
+    seg = src[i:i + 250]
+    assert "status='pending'" in seg and "step_order DESC" in seg, "claim does not prioritize follow-up steps — new starts can starve in-flight sequences"
 
 
 def test_no_public_resubscribe_path():
@@ -1502,3 +1503,15 @@ def test_html_part_has_linked_unsubscribe_not_raw_url():
     url = "https://portal.example.com/api/unsub/TOKEN"
     body_for_html = body.replace("\n\nUnsubscribe: " + url, "").replace("Unsubscribe: " + url, "")
     assert url not in body_for_html and "123 Main St" in body_for_html
+
+
+def test_manual_queue_add_dedupes():
+    """send-now must skip: repeated dots in input, recipients already queued, recent same-template sends."""
+    src = open("app/ses.py").read()
+    i = src.find('def send_now(')
+    body = src[i:i + 12000]
+    assert "_seen_dots" in body, "input dots not deduped"
+    assert "already in send queue" in body, "no pending-queue dupe check"
+    assert "same template sent within" in body, "no recent-send dupe check"
+    # ordering: dupe checks must come before queue insertion
+    assert body.find("already in send queue") < body.find("INSERT INTO send_queue")
