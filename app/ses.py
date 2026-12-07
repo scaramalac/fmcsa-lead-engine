@@ -2910,6 +2910,16 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                         "UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE id=?",
                         ("suppressed at send time: " + str(supp), now_iso(), claim["id"]),
                     )
+                    # a suppressed recipient can NEVER be emailed — retire the lead from the
+                    # funnel so it stops re-enrolling and crowding live leads out of every batch.
+                    conn.execute(
+                        "UPDATE outreach_leads SET status='suppressed',next_follow_up=NULL,updated_at=? WHERE dot_number=? AND status IN ('queued','follow_up','positive')",
+                        (now_iso(), claim["dot_number"]),
+                    )
+                    conn.execute(
+                        "UPDATE send_queue SET status='cancelled',error='lead retired (suppressed)',updated_at=? WHERE dot_number=? AND status='pending' AND id!=?",
+                        (now_iso(), claim["dot_number"], claim["id"]),
+                    )
                     conn.commit()
                     item.update({"status": "suppressed", "note": str(supp)[:120]})
                     processed.append(item)
