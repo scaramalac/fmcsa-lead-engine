@@ -264,6 +264,40 @@ def require_sender(settings: dict[str, str]) -> None:
 
 
 
+def db_write_retry(fn, attempts: int = 3, base_delay: float = 0.7):
+    """Run a write block with retry on sqlite lock contention — tracking endpoints
+    were losing open/click events when send batches held the write lock."""
+    import time as _time
+    last = None
+    for i in range(attempts):
+        try:
+            return fn()
+        except sqlite3.OperationalError as e:
+            last = e
+            if "locked" not in str(e).lower():
+                raise
+            _time.sleep(base_delay * (i + 1))
+    raise last
+
+
+def ensure_fmcsa_attached(conn: sqlite3.Connection) -> bool:
+    """ATTACH fmcsa db unless already attached on this connection — bare ATTACH throws
+    'database fmcsa is already in use' and silently killed the status-health check."""
+    if not FMCSA_DB_PATH.exists():
+        return False
+    try:
+        names = {r[1] for r in conn.execute("PRAGMA database_list").fetchall()}
+    except Exception:
+        names = set()
+    if "fmcsa" in names:
+        return True
+    try:
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        return True
+    except sqlite3.OperationalError as e:
+        return "already in use" in str(e).lower()
+
+
 _mx_cache: dict[str, bool] = {}
 
 
@@ -375,7 +409,7 @@ def recipient_is_suppressed(conn: sqlite3.Connection, email: str) -> str:
         try:
             conn.execute("SELECT 1 FROM fmcsa.leads LIMIT 1")
         except Exception:
-            conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+            ensure_fmcsa_attached(conn)
         leads = rows(conn, "SELECT dot_number, upper(coalesce(phy_state,'')) st FROM fmcsa.leads WHERE lower(email_address)=?", (email_l,))
         if leads:
             dots = [l["dot_number"] for l in leads]
@@ -838,7 +872,7 @@ def send_now(payload: dict[str, Any], request: Request):
     conn = connect()
     result: dict[str, Any] = {"dry_run": dry_run, "sent": 0, "failed": 0, "skipped": 0, "queued": 0, "items": []}
     try:
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        ensure_fmcsa_attached(conn)
         settings = ses_settings(conn)
         template = conn.execute("SELECT * FROM templates WHERE id=? AND active=1", (template_id,)).fetchone()
         if not template or template["channel"] != "email":
@@ -988,7 +1022,7 @@ def run_due_sending(payload: dict[str, Any], request: Request):
     conn = connect()
     result: dict[str, Any] = {"dry_run": dry_run, "sent": 0, "failed": 0, "skipped": 0, "items": []}
     try:
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        ensure_fmcsa_attached(conn)
         settings = ses_settings(conn)
         if not dry_run and settings.get("sqs_queue_url"):
             try:
@@ -1522,7 +1556,7 @@ def rebuild_email_counts(conn: sqlite3.Connection) -> int:
     _reg_clock(conn)
     _ensure_schema(conn)
     try:
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        ensure_fmcsa_attached(conn)
     except Exception:
         pass
     try:
@@ -1563,7 +1597,7 @@ def shared_carrier_count(conn: sqlite3.Connection, email: str) -> int:
     except Exception:
         pass
     try:
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        ensure_fmcsa_attached(conn)
     except Exception:
         pass
     try:
@@ -1739,7 +1773,7 @@ def imap_poll_once() -> dict[str, Any]:
     conn = connect()
     result: dict[str, Any] = {"accounts": 0, "replies": 0, "bounces": 0, "errors": []}
     try:
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        ensure_fmcsa_attached(conn)
         conn.execute(
             "CREATE TABLE IF NOT EXISTS imap_processed(message_id TEXT PRIMARY KEY, processed_at TEXT NOT NULL)"
         )
@@ -1939,7 +1973,7 @@ def add_blocklist(request: Request, payload: dict[str, Any]):
     added = 0
     try:
         if FMCSA_DB_PATH.exists():
-            conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+            ensure_fmcsa_attached(conn)
         ts = now_iso()
         conn.execute("CREATE TABLE IF NOT EXISTS blocklist (id INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT NOT NULL UNIQUE, kind TEXT NOT NULL DEFAULT 'email', reason TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)")
         for line in re.split(r"[\n,;]+", text):
@@ -2127,7 +2161,7 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
     conn = connect()
     processed: list[dict[str, Any]] = []
     try:
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        ensure_fmcsa_attached(conn)
         conn.execute("CREATE TABLE IF NOT EXISTS blocklist (id INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT NOT NULL UNIQUE, kind TEXT NOT NULL DEFAULT 'email', reason TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)")
         stale = conn.execute(
             "UPDATE send_queue SET status='pending',error='recovered after worker restart',updated_at=? WHERE status='processing' AND updated_at < clockts('-30 minutes')",
@@ -2536,7 +2570,7 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
     conn = connect()
     added = 0
     try:
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        ensure_fmcsa_attached(conn)
         settings = ses_settings(conn)
         due = rows(
             conn,
@@ -2633,7 +2667,7 @@ def poll_s3_inbound_background() -> None:
         return
     conn = connect()
     try:
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        ensure_fmcsa_attached(conn)
         settings = ses_settings(conn)
         out = poll_s3_inbound(settings, conn)
         if out.get("replies") or out.get("errors"):
@@ -2648,7 +2682,7 @@ def poll_s3_inbound_background() -> None:
 def poll_sqs_background() -> None:
     conn = connect()
     try:
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        ensure_fmcsa_attached(conn)
         settings = ses_settings(conn)
         if not settings.get("sqs_queue_url"):
             return
@@ -2759,7 +2793,7 @@ def auto_queue_leads() -> int:
     try:
         if not FMCSA_DB_PATH.exists():
             return 0
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        ensure_fmcsa_attached(conn)
         settings = ses_settings(conn)
         if (settings.get("auto_queue_enabled") or "0") != "1":
             return 0
@@ -2883,7 +2917,7 @@ def reengagement_sweep(conn=None) -> int:
     if conn is None:
         conn = db()
     try:
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        ensure_fmcsa_attached(conn)
     except Exception:
         pass
     try:
@@ -3074,7 +3108,7 @@ def send_morning_digest(conn: sqlite3.Connection, settings: dict[str, str]) -> b
     _reg_clock(conn)
     yesterday = (date.today() - timedelta(days=1)).isoformat()
     try:
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        ensure_fmcsa_attached(conn)
     except Exception:
         pass
     row = conn.execute(
@@ -3195,7 +3229,7 @@ def apply_behavior_tags(conn) -> int:
 def generate_first_lines(conn, batch: int = 8) -> int:
     """Pre-generate AI personalized opening lines for queued leads — runs in scheduler, never blocks sends."""
     try:
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        ensure_fmcsa_attached(conn)
     except Exception:
         pass
     try:
@@ -3256,7 +3290,7 @@ def pregenerate_reply_drafts(conn, batch: int = 3) -> int:
         cols = [r[1] for r in conn.execute("PRAGMA table_info(replies)").fetchall()]
         if "drafted_reply" not in cols:
             return 0
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        ensure_fmcsa_attached(conn)
     except Exception:
         pass
     try:
@@ -3295,7 +3329,7 @@ def compute_lead_scores(conn) -> int:
     _last_score_run = time.time()
     changed = 0
     try:
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        ensure_fmcsa_attached(conn)
     except Exception:
         pass
     try:
@@ -3501,7 +3535,7 @@ def status_change_funnel_sweep() -> int:
     try:
         if not FMCSA_DB_PATH.exists():
             return 0
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        ensure_fmcsa_attached(conn)
         tbl = conn.execute("SELECT name FROM fmcsa.sqlite_master WHERE type='table' AND name='status_history'").fetchone()
         if not tbl:
             return 0
@@ -3585,7 +3619,7 @@ def poll_inbox_endpoint():
 def perform_unsubscribe(token: str) -> str:
     conn = connect()
     try:
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        ensure_fmcsa_attached(conn)
         match = conn.execute("SELECT * FROM sent_messages WHERE tracking_token=? ORDER BY id DESC LIMIT 1", (token,)).fetchone()
         if not match:
             return ""
@@ -3839,9 +3873,8 @@ def enforce_status_health(conn: sqlite3.Connection) -> list[str]:
     _reg_clock(conn)
     paused: list[str] = []
     try:
-        if not FMCSA_DB_PATH.exists():
+        if not ensure_fmcsa_attached(conn):
             return paused
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
         stats = conn.execute(
             """SELECT lower(coalesce(l.authority_status,'')) st, count(*) total,
                       sum(case when sm.bounced_at is not null then 1 else 0 end) bnc,
@@ -4151,7 +4184,7 @@ def poll_ses_events(payload: dict[str, Any] | None = None):
         raise HTTPException(status_code=503, detail="FMCSA database not built")
     conn = connect()
     try:
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        ensure_fmcsa_attached(conn)
         settings = ses_settings(conn)
         result = poll_sqs_messages(settings, conn, int((payload or {}).get("max_batches") or 2))
         conn.commit()
@@ -4260,7 +4293,7 @@ async def receive_ses_events(request: Request):
     event_type = payload.get("Type") or "unknown"
     detail: dict[str, Any] = {}
     try:
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        ensure_fmcsa_attached(conn)
         conn.execute("CREATE TABLE IF NOT EXISTS sns_dedupe (message_id TEXT PRIMARY KEY, created_at TEXT)")
         if msg_id:
             if conn.execute("SELECT 1 FROM sns_dedupe WHERE message_id=?", (msg_id,)).fetchone():
@@ -4328,13 +4361,15 @@ def track_open(token: str, request: Request):
                 new_bot = 0  # human opened before; later scanner noise must not re-flag
             else:
                 new_bot = 1
-            conn.execute(
-                "UPDATE sent_messages SET opened_at=coalesce(opened_at,?),open_count=coalesce(open_count,0)+1,last_opened_at=?,bot_open=?,user_agent=case when coalesce(user_agent,'')='' then ? else user_agent end WHERE id=?",
-                (ts, ts, new_bot, ua[:500], row["id"]),
-            )
-            if first_open and not is_bot:
-                record_event(conn, row["dot_number"], "email_opened", "email", row["template_id"], row["sequence_id"], row["recipient"])
-            conn.commit()
+            def _write_open():
+                conn.execute(
+                    "UPDATE sent_messages SET opened_at=coalesce(opened_at,?),open_count=coalesce(open_count,0)+1,last_opened_at=?,bot_open=?,user_agent=case when coalesce(user_agent,'')='' then ? else user_agent end WHERE id=?",
+                    (ts, ts, new_bot, ua[:500], row["id"]),
+                )
+                if first_open and not is_bot:
+                    record_event(conn, row["dot_number"], "email_opened", "email", row["template_id"], row["sequence_id"], row["recipient"])
+                conn.commit()
+            db_write_retry(_write_open)
     finally:
         conn.close()
     pixel = base64.b64decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
@@ -4372,21 +4407,23 @@ def track_click(token: str, request: Request, u: str = ""):
                 new_bot = 0  # human clicked before; later scanner noise must not re-flag
             else:
                 new_bot = 1
-            try:
-                conn.execute(
-                    "UPDATE sent_messages SET clicked_at=coalesce(clicked_at,?),click_count=coalesce(click_count,0)+1,bot_click=?,click_user_agent=case when coalesce(click_user_agent,'')='' then ? else click_user_agent end WHERE id=?",
-                    (ts, new_bot, ua[:500], row["id"]),
-                )
-            except Exception:
-                conn.execute(
-                    "UPDATE sent_messages SET clicked_at=coalesce(clicked_at,?),click_count=coalesce(click_count,0)+1 WHERE id=?",
-                    (ts, row["id"]),
-                )
-            if first_click and not is_bot:
-                record_event(conn, row["dot_number"], "email_clicked", "email", row["template_id"], row["sequence_id"], row["recipient"])
-            elif first_click:
-                record_event(conn, row["dot_number"], "email_clicked_bot", "email", row["template_id"], row["sequence_id"], row["recipient"])
-            conn.commit()
+            def _write_click():
+                try:
+                    conn.execute(
+                        "UPDATE sent_messages SET clicked_at=coalesce(clicked_at,?),click_count=coalesce(click_count,0)+1,bot_click=?,click_user_agent=case when coalesce(click_user_agent,'')='' then ? else click_user_agent end WHERE id=?",
+                        (ts, new_bot, ua[:500], row["id"]),
+                    )
+                except Exception:
+                    conn.execute(
+                        "UPDATE sent_messages SET clicked_at=coalesce(clicked_at,?),click_count=coalesce(click_count,0)+1 WHERE id=?",
+                        (ts, row["id"]),
+                    )
+                if first_click and not is_bot:
+                    record_event(conn, row["dot_number"], "email_clicked", "email", row["template_id"], row["sequence_id"], row["recipient"])
+                elif first_click:
+                    record_event(conn, row["dot_number"], "email_clicked_bot", "email", row["template_id"], row["sequence_id"], row["recipient"])
+                conn.commit()
+            db_write_retry(_write_click)
     finally:
         conn.close()
     if not valid_token:
@@ -4447,7 +4484,7 @@ def classify_reply(payload: dict[str, Any]):
         raise HTTPException(status_code=400, detail="classification must be positive, negative, not_interested, or wrong_person")
     conn = connect()
     try:
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        ensure_fmcsa_attached(conn)
         reply = conn.execute("SELECT * FROM replies WHERE id=?", (reply_id,)).fetchone()
         if not reply:
             raise HTTPException(status_code=404, detail="Reply not found")
@@ -4536,7 +4573,7 @@ def classify_reply(payload: dict[str, Any]):
 def list_replies(limit: int = 50):
     conn = connect()
     try:
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        ensure_fmcsa_attached(conn)
         limit = max(1, min(limit, 200))
         data = rows(
             conn,
@@ -4765,7 +4802,7 @@ def ses_analytics(period: str = "all"):
         per_state: list[dict[str, Any]] = []
         if FMCSA_DB_PATH.exists():
             try:
-                conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+                ensure_fmcsa_attached(conn)
                 per_state = rows(
                     conn,
                     """
@@ -4934,7 +4971,7 @@ def llm_draft_reply(conn, their_reply: str, company_name: str = "", state: str =
 def draft_reply_ai(reply_id: int, payload: dict | None = None):
     conn = connect()
     try:
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        ensure_fmcsa_attached(conn)
         rep = conn.execute("SELECT * FROM replies WHERE id=?", (int(reply_id),)).fetchone()
         if not rep:
             raise HTTPException(status_code=404, detail="reply not found")
@@ -4972,7 +5009,7 @@ def reply_to_carrier(payload: dict[str, Any], request: Request):
         raise HTTPException(status_code=422, detail="reply_id and body required")
     conn = connect()
     try:
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        ensure_fmcsa_attached(conn)
         rep = conn.execute("SELECT * FROM replies WHERE id=?", (reply_id,)).fetchone()
         if not rep:
             raise HTTPException(status_code=404, detail="reply not found")
@@ -5132,7 +5169,7 @@ def period_stats(period: str = "today"):
     conn = connect()
     try:
         if FMCSA_DB_PATH.exists():
-            conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+            ensure_fmcsa_attached(conn)
         offset_hours = round((datetime.now() - datetime.utcnow()).total_seconds() / 3600)
         def ct_midnight(d: date) -> str:
             return (datetime(d.year, d.month, d.day) - timedelta(hours=offset_hours)).isoformat(timespec="seconds") + "Z"
@@ -5231,7 +5268,7 @@ def warm_leads_csv():
     import io as _io
     conn = connect()
     try:
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        ensure_fmcsa_attached(conn)
         data = rows(
             conn,
             """
@@ -5259,7 +5296,7 @@ def warm_leads(limit: int = 100):
         raise HTTPException(status_code=503, detail="FMCSA database not built")
     conn = connect()
     try:
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        ensure_fmcsa_attached(conn)
         data = rows(
             conn,
             """
@@ -5331,7 +5368,7 @@ def analytics_by_status(days: int = 30):
     try:
         if not FMCSA_DB_PATH.exists():
             return {"rows": []}
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        ensure_fmcsa_attached(conn)
         cutoff = f"-{max(1, min(int(days), 365))} days"
         rows_out = []
         pos_by_status: dict[str, int] = {}
@@ -5382,7 +5419,7 @@ def status_counts():
     try:
         if not FMCSA_DB_PATH.exists():
             return {"authority": [], "usdot": []}
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        ensure_fmcsa_attached(conn)
         auth = [{"status": r[0] or "(blank)", "count": r[1], "with_email": r[2]} for r in conn.execute(
             "SELECT coalesce(authority_status,''), count(*), sum(case when has_email=1 then 1 else 0 end) FROM fmcsa.leads GROUP BY coalesce(authority_status,'') ORDER BY 2 DESC"
         ).fetchall()]

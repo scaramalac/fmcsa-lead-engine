@@ -1417,3 +1417,47 @@ def test_fuzz_csv_injection_in_lead_fields_harmless():
     row = {"legal_name": "=cmd|'/c calc'!A1", "dba_name": "+1+1", "crgo_genfreight": "X"}
     tags, exc, fit = ingest.classify(row)
     assert fit in ("excluded", "high_confidence", "qualified", "unclassified")
+
+
+def test_tracking_writes_retry_on_lock():
+    """track_open/track_click must retry on sqlite lock contention instead of dropping events."""
+    src = open("app/ses.py").read()
+    assert "def db_write_retry" in src
+    assert src.count("db_write_retry(_write_open)") == 1
+    assert src.count("db_write_retry(_write_click)") == 1
+    # retry helper must actually loop and re-raise non-lock errors
+    import sqlite3 as sq
+    import app.ses as ses
+    calls = {"n": 0}
+    def flaky():
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise sq.OperationalError("database is locked")
+        return "ok"
+    assert ses.db_write_retry(flaky) == "ok" and calls["n"] == 3
+    def fatal():
+        raise sq.OperationalError("no such table")
+    try:
+        ses.db_write_retry(fatal)
+        assert False, "non-lock error swallowed"
+    except sq.OperationalError:
+        pass
+
+
+def test_double_attach_does_not_raise():
+    """ensure_fmcsa_attached must be idempotent — bare ATTACH twice threw 'already in use' and killed status-health."""
+    import sqlite3 as sq, tempfile, os
+    import app.ses as ses
+    conn = sq.connect(":memory:"); conn.row_factory = sq.Row
+    # point FMCSA_DB_PATH check: use real path if exists else skip attach attempt
+    r1 = ses.ensure_fmcsa_attached(conn)
+    r2 = ses.ensure_fmcsa_attached(conn)  # must not raise
+    assert r1 == r2
+
+
+def test_all_fmcsa_attaches_guarded():
+    src = open("app/ses.py").read()
+    import re
+    bare = [ln for ln in src.splitlines() if 'conn.execute("ATTACH DATABASE ? AS fmcsa"' in ln and "def ensure_fmcsa_attached" not in ln]
+    # only the one inside the helper itself may remain
+    assert len(bare) == 1, f"unguarded ATTACH sites: {len(bare)}"
