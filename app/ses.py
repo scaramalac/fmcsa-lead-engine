@@ -465,6 +465,29 @@ def email_syntax_invalid(email: str) -> str:
 _VERIFY_DOMAIN_LAST: dict[str, float] = {}
 
 
+_PORT25_CACHE: dict[str, object] = {"ok": None, "at": 0.0}
+
+
+def _port25_reachable() -> bool:
+    """Outbound 25 is blocked on most cloud networks (incl. AWS Lightsail). Probe cheaply,
+    cache the verdict for an hour, and when blocked never waste sender time on timeouts."""
+    now_t = time.time()
+    if _PORT25_CACHE["ok"] is not None and now_t - float(_PORT25_CACHE["at"]) < 3600:
+        return bool(_PORT25_CACHE["ok"])
+    import socket
+    ok = False
+    for host in ("gmail-smtp-in.l.google.com", "mta7.am0.yahoodns.net"):
+        try:
+            with socket.create_connection((host, 25), timeout=3.0):
+                ok = True
+                break
+        except Exception:
+            continue
+    _PORT25_CACHE["ok"] = ok
+    _PORT25_CACHE["at"] = now_t
+    return ok
+
+
 def ensure_verification_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         """CREATE TABLE IF NOT EXISTS email_verification(
@@ -524,6 +547,8 @@ def verify_mailbox(conn: sqlite3.Connection, email: str) -> str:
         ttl = 30 if row["status"] == "invalid" else 90
         if age_days < ttl:
             return row["status"]
+    if not _port25_reachable():
+        return "unknown"  # probing impossible from this network — never block the send path
     dom = email.rsplit("@", 1)[-1]
     # per-domain probe spacing: hammering one MX with rapid RCPT probes is exactly what
     # address harvesters do — never probe the same domain twice within 10 seconds.
