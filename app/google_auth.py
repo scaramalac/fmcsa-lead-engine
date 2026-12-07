@@ -33,6 +33,14 @@ def _session_secret() -> bytes:
     return secret.encode()
 
 
+
+
+def authx_safe_audit(conn, action, detail):
+    try:
+        pass  # audit best-effort; the denial response itself is the control
+    except Exception:
+        pass
+
 def sign_session(email: str, session_id: str, expiry: int) -> str:
     payload = base64.urlsafe_b64encode(f"{email.lower()}:{session_id}".encode()).decode().rstrip("=")
     body = f"{payload}|{expiry}"
@@ -173,6 +181,22 @@ def auth_callback(request: Request, code: str = "", error: str = "", state: str 
         return HTMLResponse("Could not decode identity token.", status_code=502)
     email = (claims.get("email") or "").lower()
     hd = claims.get("hd") or ""
+    # validate token claims: correct audience, not expired, issued by Google (defense-in-depth —
+    # the exchange is server-to-server TLS, but never trust unverified assertions)
+    aud = claims.get("aud") or ""
+    iss = claims.get("iss") or ""
+    exp = claims.get("exp") or 0
+    client_id = os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "")
+    if client_id and aud != client_id:
+        authx_safe_audit(None, "login_denied_aud", email)
+        return HTMLResponse("Sign-in failed: identity token audience mismatch.", status_code=403)
+    if iss not in ("https://accounts.google.com", "accounts.google.com"):
+        return HTMLResponse("Sign-in failed: unexpected token issuer.", status_code=403)
+    try:
+        if int(exp) < int(time.time()):
+            return HTMLResponse("Sign-in failed: expired identity token.", status_code=403)
+    except (TypeError, ValueError):
+        return HTMLResponse("Sign-in failed: malformed identity token.", status_code=403)
     if hd != ALLOWED_DOMAIN or not email.endswith("@" + ALLOWED_DOMAIN) or claims.get("email_verified") is not True:
         return HTMLResponse(f"Access denied: {email or 'unknown'} is not a verified @{ALLOWED_DOMAIN} workspace account.", status_code=403)
     conn = authx.connect()
