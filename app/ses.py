@@ -5217,6 +5217,33 @@ def ses_analytics(period: str = "all"):
                 row["conversions"] = c
         except Exception as _attr_exc:
             print(f"ATTRIBUTION QUERY ERROR: {_attr_exc}", flush=True)
+        # two-proportion z-test between the best-reply-rate template and each other (100+ sends each):
+        # annotate statistically significant winners instead of letting small-sample noise mislead.
+        try:
+            import math as _math
+            def _zsig(x1: int, n1: int, x2: int, n2: int) -> float:
+                if n1 < 30 or n2 < 30:
+                    return 0.0
+                p1, p2 = x1 / n1, x2 / n2
+                pooled = (x1 + x2) / (n1 + n2)
+                se = _math.sqrt(pooled * (1 - pooled) * (1 / n1 + 1 / n2)) if 0 < pooled < 1 else 0
+                if not se:
+                    return 0.0
+                return (p1 - p2) / se
+            eligible = [r for r in per_template if int(r["sent"] or 0) >= 100 and r.get("template_id")]
+            if len(eligible) >= 2:
+                best = max(eligible, key=lambda r: r["reply_rate"])
+                b_rep = int(best["replied"] or 0)
+                for r in eligible:
+                    if r is best:
+                        continue
+                    r_rep = int(r["replied"] or 0)
+                    z = _zsig(b_rep, int(best["sent"]), r_rep, int(r["sent"]))
+                    if z > 1.96:
+                        best["significant_winner"] = True
+                        r["significantly_worse"] = True
+        except Exception as _sig_exc:
+            print(f"SIGNIFICANCE TEST ERROR: {_sig_exc}", flush=True)
         per_subject = rows(
             conn,
             """

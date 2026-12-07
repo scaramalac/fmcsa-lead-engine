@@ -1265,7 +1265,8 @@ async function loadSesAnalytics() {
     pts.forEach((r, i) => {
       const reliable = (r.sent || 0) >= 100;
       const crown = i === 0 && reliable && pts.length > 1 ? ' <span class="ana-best">best reply rate</span>' : '';
-      h += `<tr><td>${esc(r.template_name)}${crown}</td><td>${r.sent}</td><td>${r.open_rate}%${bar(r.open_rate, '#60a5fa')}</td><td>${r.click_rate || 0}%</td><td>${r.reply_rate}%${bar(Math.min((r.reply_rate || 0) * 10, 100), '#34d399')}</td><td>${r.positives || 0}</td><td>${r.conversions ? '<strong>' + r.conversions + '</strong>' : (r.conversions || 0)}</td><td>${r.bounce_rate}%</td><td class="ana-note">${reliable ? '' : 'needs 100+ sends'}</td></tr>`;
+      const sig = r.significant_winner ? ' <span class="ana-best">proven winner (95%)</span>' : (r.significantly_worse ? ' <span class="ana-note">significantly worse</span>' : '');
+      h += `<tr><td>${esc(r.template_name)}${crown}${sig}</td><td>${r.sent}</td><td>${r.open_rate}%${bar(r.open_rate, '#60a5fa')}</td><td>${r.click_rate || 0}%</td><td>${r.reply_rate}%${bar(Math.min((r.reply_rate || 0) * 10, 100), '#34d399')}</td><td>${r.positives || 0}</td><td>${r.conversions ? '<strong>' + r.conversions + '</strong>' : (r.conversions || 0)}</td><td>${r.bounce_rate}%</td><td class="ana-note">${reliable ? '' : 'needs 100+ sends'}</td></tr>`;
     });
     h += '</tbody></table><div class="ana-note">A/B test readout: reply rate is the metric that matters — opens are inflated by mail scanners. Only trust differences once each variant has 100+ sends.</div></div>';
 
