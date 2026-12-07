@@ -147,7 +147,7 @@ async def body_size_guard(request, call_next):
 
 @app.middleware("http")
 async def public_access_guard(request, call_next):
-    open_paths = request.url.path == "/health" or request.url.path == "/api/ses/events" or request.url.path.startswith("/api/track/open/") or request.url.path.startswith("/api/unsub/") or request.url.path.startswith("/api/click/") or request.url.path.startswith("/auth/") or (request.url.path == "/api/inbound-leads" and request.method == "POST")
+    open_paths = request.url.path == "/health" or request.url.path == "/api/ses/events" or request.url.path.startswith("/api/track/open/") or request.url.path.startswith("/api/unsub/") or request.url.path.startswith("/api/click/") or request.url.path.startswith("/auth/") or (request.url.path == "/api/inbound-leads" and request.method == "POST") or request.url.path == "/api/lpv"
     if open_paths:
         return await call_next(request)
     if auth_configured():
