@@ -3946,6 +3946,25 @@ def send_morning_digest(conn: sqlite3.Connection, settings: dict[str, str]) -> b
         lines += ["", "Warm leads to call today (opened, no reply yet):"]
         for hl in hot_leads_digest:
             lines.append(f"  • {(hl['legal_name'] or '')[:40]} — {hl['phone'] or 'no phone'} — opened {hl['opens']}x")
+    try:
+        ss = state_engagement_scores(conn)
+        if ss:
+            top = sorted(ss.items(), key=lambda x: -x[1])[:5]
+            lines += ["", "Top engagement states (auto-queue now prioritizes these): " + ", ".join(f"{st}" for st, _ in top)]
+    except Exception:
+        pass
+    try:
+        win_rows = conn.execute(
+            """SELECT t.name, count(*) sent, sum(case when sm.replied_at is not null then 1 else 0 end) rep
+               FROM sent_messages sm JOIN templates t ON t.id=sm.template_id
+               WHERE sm.status='sent' GROUP BY sm.template_id HAVING sent >= 80 ORDER BY 1.0*rep/sent DESC LIMIT 2"""
+        ).fetchall()
+        best = [w for w in win_rows if int(w["rep"] or 0) > 0]
+        if best:
+            w = best[0]
+            lines.append(f"Best template by replies: '{w['name']}' — {round(100.0*int(w['rep'])/int(w['sent']),1)}% reply rate over {w['sent']} sends")
+    except Exception:
+        pass
     lines += [
         "",
         f"All-time sent: {totals} · queue pending: {queue}",
