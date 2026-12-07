@@ -2763,6 +2763,9 @@ async function selectInboxThread(id, skipListRefresh) {
       <textarea id="threadReplyBox" rows="4" placeholder="Write a reply… (or generate an AI draft)"></textarea>
       <div style="display:flex;gap:8px;margin-top:6px"><button class="button primary" id="threadSendBtn" type="button">Send reply</button><span id="threadSendStatus" class="muted" style="align-self:center"></span></div>
     </div>`;
+  const scroller = thread.querySelector('.thread-scroll');
+  if (scroller) scroller.scrollTop = scroller.scrollHeight;
+  if (window.innerWidth <= 900) thread.scrollIntoView({ block: 'start', behavior: 'smooth' });
 
   thread.querySelectorAll('.inbox-cls-btn').forEach(btn => btn.addEventListener('click', async () => {
     btn.disabled = true;

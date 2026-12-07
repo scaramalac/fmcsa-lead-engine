@@ -930,7 +930,7 @@ html.dark .gsearch-results { background: #16203a; }
   body { padding-bottom: 58px; }
   .inbox-layout { grid-template-columns: 1fr; }
   .inbox-side, .inbox-list { border: none; max-height: none; }
-  .inbox-thread { max-height: none; }
+  .inbox-thread { max-height: none; height: calc(100dvh - 130px); min-height: 420px; }
   #globalSearch { width: 130px; }
 }
 @media (max-width: 1100px) {
