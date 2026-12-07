@@ -3453,6 +3453,63 @@ def check_placement_probes(conn: sqlite3.Connection, settings: dict[str, str]) -
     return found
 
 
+def nightly_sql_sanity(conn: sqlite3.Connection) -> list[str]:
+    """Validate critical query paths against the live schema — catches silent breakage
+    (like a malformed ORDER BY injection) the same day instead of after a dead week."""
+    failures: list[str] = []
+    checks = {
+        "auto_queue_candidates": """
+            SELECT l.dot_number FROM fmcsa.leads l
+            WHERE l.has_email=1 AND l.power_units = 1
+              AND l.fit_category IN ('high_confidence','qualified')
+              AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
+              AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)
+            ORDER BY CASE upper(coalesce(l.phy_state,'')) WHEN 'TX' THEN 0.01 ELSE 0 END DESC, l.qualifying_date DESC LIMIT 1
+        """,
+        "funnel_due": """
+            SELECT ol.dot_number FROM outreach_leads ol JOIN fmcsa.leads l ON l.dot_number=ol.dot_number
+            WHERE ol.sequence_id IS NOT NULL AND ol.status IN ('queued','follow_up','positive') LIMIT 1
+        """,
+        "analytics_attribution": """
+            SELECT sm.template_id FROM (SELECT dot_number, min(created_at) first_at FROM sent_messages
+            WHERE status='sent' AND coalesce(step_order,1)<=1 GROUP BY dot_number) ft
+            JOIN sent_messages sm ON sm.dot_number=ft.dot_number AND sm.created_at=ft.first_at LIMIT 1
+        """,
+    }
+    for name, q in checks.items():
+        try:
+            conn.execute(q).fetchall()
+        except Exception as exc:
+            failures.append(f"{name}: {exc}")
+    return failures
+
+
+def maybe_nightly_sanity() -> None:
+    now = datetime.utcnow()
+    if now.hour != 12:  # 4am PT — before the send day starts
+        return
+    conn = connect()
+    try:
+        today = date.today().isoformat()
+        if (get_setting(conn, "last_sql_sanity_date") or "") == today:
+            return
+        try:
+            ensure_fmcsa_attached(conn)
+        except Exception:
+            pass
+        failures = nightly_sql_sanity(conn)
+        conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('last_sql_sanity_date',?)", (today,))
+        conn.commit()
+        if failures:
+            settings = ses_settings(conn)
+            send_notification(conn, settings, "SQL SANITY FAILURE — critical query broken", "Nightly self-check found broken critical queries:\n\n" + "\n".join(failures) + "\n\nSending or analytics may be silently degraded.")
+            print(f"SQL SANITY FAILURES: {failures}", flush=True)
+    except Exception:
+        pass
+    finally:
+        conn.close()
+
+
 def escalate_unworked_positive_replies(conn: sqlite3.Connection, settings: dict[str, str]) -> int:
     """Speed-to-lead enforcement: if a positive reply sits unworked (lead still in positive/replied
     status, not advanced to negotiating/signed/active) for 2+ hours during PT business hours,
@@ -3929,6 +3986,10 @@ async def staggered_sender_loop() -> None:
                 pass
             try:
                 await asyncio.to_thread(maybe_send_digest)
+            except Exception:
+                pass
+            try:
+                await asyncio.to_thread(maybe_nightly_sanity)
             except Exception:
                 pass
             try:
