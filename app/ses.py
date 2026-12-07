@@ -1901,13 +1901,13 @@ def imap_poll_once() -> dict[str, Any]:
                                 fire_webhook(settings, "reply_received", {"dot_number": reply_dot, "sender": sender, "classification": cls, "snippet": snippet[:200]})
                                 if cls and cls.startswith("positive"):
                                     try:
-                                        comp_row = conn.execute("SELECT legal_name, phone, cell_phone FROM fmcsa.leads WHERE dot_number=?", (reply_dot,)).fetchone()
-                                        cname = (comp_row["legal_name"] or reply_dot) if comp_row else reply_dot
-                                        cphone = ((comp_row["cell_phone"] or comp_row["phone"]) if comp_row else "") or ""
+                                        comp_row0 = conn.execute("SELECT legal_name, phone, cell_phone FROM fmcsa.leads WHERE dot_number=?", (reply_dot,)).fetchone()
+                                        cname0 = (comp_row0["legal_name"] or reply_dot) if comp_row0 else reply_dot
+                                        cphone0 = ((comp_row0["cell_phone"] or comp_row0["phone"]) if comp_row0 else "") or ""
                                         send_notification(
                                             conn, settings,
-                                            f"HOT REPLY: {cname}",
-                                            f"Positive reply just arrived — respond fast while hot.\n\nCompany: {cname}\nPhone: {cphone}\nFrom: {sender}\n\nThey wrote:\n{snippet[:600]}\n\nOpen the inbox to reply.",
+                                            f"HOT REPLY: {cname0}",
+                                            f"Positive reply just arrived — respond fast while hot.\n\nCompany: {cname0}\nPhone: {cphone0}\nFrom: {sender}\n\nThey wrote:\n{snippet[:600]}\n\nOpen the inbox to reply.",
                                         )
                                     except Exception as _ne:
                                         print(f"HOT REPLY NOTIFY ERROR: {_ne}", flush=True)
@@ -4018,6 +4018,46 @@ def parse_auth_results(payload_text: str) -> dict[str, str]:
     return out
 
 
+def handle_positive_reply(conn: sqlite3.Connection, settings: dict[str, str], reply_dot: str, sender: str, snippet: str) -> None:
+    """Shared hot-lead automation for positive replies, regardless of ingest path:
+    instant operator notification + positive-branch enrollment + call task."""
+    try:
+        comp_row = conn.execute("SELECT legal_name, phone, cell_phone FROM fmcsa.leads WHERE dot_number=?", (reply_dot,)).fetchone()
+    except Exception:
+        comp_row = None
+    cname = (comp_row["legal_name"] or reply_dot) if comp_row else reply_dot
+    cphone = ""
+    if comp_row:
+        cphone = (comp_row["cell_phone"] or comp_row["phone"]) or ""
+    try:
+        send_notification(
+            conn, settings,
+            f"HOT REPLY: {cname}",
+            f"Positive reply just arrived — respond fast while hot.\n\nCompany: {cname}\nPhone: {cphone}\nFrom: {sender}\n\nThey wrote:\n{snippet[:600]}\n\nOpen the inbox to reply.",
+        )
+    except Exception as _ne:
+        print(f"HOT REPLY NOTIFY ERROR: {_ne}", flush=True)
+    try:
+        lead_row = conn.execute("SELECT sequence_id FROM outreach_leads WHERE dot_number=?", (reply_dot,)).fetchone()
+        pos_branch = None
+        if lead_row and lead_row["sequence_id"]:
+            seq_row = conn.execute("SELECT positive_sequence_id FROM sequences WHERE id=?", (lead_row["sequence_id"],)).fetchone()
+            pos_branch = seq_row["positive_sequence_id"] if seq_row else None
+        ts_pos = now_iso()
+        if pos_branch:
+            conn.execute("UPDATE outreach_leads SET status='positive',sequence_id=?,current_step=0,next_follow_up=substr(clockts(),1,10),updated_at=? WHERE dot_number=?", (pos_branch, ts_pos, reply_dot))
+        else:
+            conn.execute("UPDATE outreach_leads SET status='positive',updated_at=? WHERE dot_number=?", (ts_pos, reply_dot))
+        record_event(conn, reply_dot, "positive_reply_auto", "email", None, None, f"Positive keywords in reply from {sender}")
+        try:
+            conn.execute("INSERT INTO tasks(dot_number,due_date,note,done,created_at) VALUES(?,?,?,0,?)", (reply_dot, date.today().isoformat(), f"CALL hot lead: {cname} {cphone} — replied positively, strike while hot", now_iso()))
+        except Exception:
+            pass
+        conn.commit()
+    except Exception:
+        pass
+
+
 def record_inbound_message(conn: sqlite3.Connection, sender: str, subject: str, payload_text: str, mid: str, account_email: str) -> bool:
     """Shared reply-recording logic for S3 inbound mail. Returns True if recorded as a reply."""
     if not sender:
@@ -4071,6 +4111,8 @@ def record_inbound_message(conn: sqlite3.Connection, sender: str, subject: str, 
         fire_webhook(settings, "reply_received", {"dot_number": reply_dot, "sender": sender, "classification": cls, "snippet": snippet[:200]})
     except Exception:
         pass
+    if cls and cls.startswith("positive"):
+        handle_positive_reply(conn, settings, reply_dot, sender, snippet)
     return True
 
 

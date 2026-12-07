@@ -1523,3 +1523,17 @@ def test_positive_reply_triggers_instant_notification():
     seg = src[i:i + 900]
     assert 'send_notification(' in seg and "HOT REPLY" in seg, "no instant notification on positive replies — speed-to-lead lost"
     assert seg.find('cls.startswith("positive")') < seg.find('send_notification(')
+
+
+def test_positive_automation_on_both_ingest_paths():
+    """positive replies must trigger hot-lead automation regardless of ingest path (IMAP vs S3/SES)."""
+    src = open("app/ses.py").read()
+    assert "def handle_positive_reply" in src
+    # S3/SES path must call it
+    i = src.find("def record_inbound_message")
+    seg = src[i:i + 4200]
+    assert "handle_positive_reply(conn, settings, reply_dot, sender, snippet)" in seg, "S3/SES inbound path missing positive automation"
+    # helper must do all three: notify, branch, task
+    j = src.find("def handle_positive_reply")
+    hseg = src[j:j + 2600]
+    assert "send_notification" in hseg and "positive_sequence_id" in hseg and "INSERT INTO tasks" in hseg
