@@ -3407,6 +3407,13 @@ def auto_queue_leads() -> int:
                 em = (lead["email_address"] or "").strip()
                 if not em or is_blocked(conn, em):
                     continue
+                # deterministic-quality pre-filter: role/typo/malformed addresses can never
+                # succeed — don't waste queue slots that send-time would cancel anyway.
+                em_l = em.lower()
+                em_local = em_l.split("@")[0] if "@" in em_l else ""
+                em_dom = em_l.rsplit("@", 1)[-1] if "@" in em_l else ""
+                if email_syntax_invalid(em_l) or em_local in ROLE_ADDRESSES or em_dom in TYPO_DOMAINS:
+                    continue
                 prior = conn.execute("SELECT id FROM sent_messages WHERE lower(recipient)=lower(?) AND status='sent' LIMIT 1", (em,)).fetchone()
                 if prior:
                     continue
