@@ -3041,7 +3041,7 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
             WHERE ol.sequence_id IS NOT NULL
               AND ol.status IN ('queued','follow_up','positive')
               AND coalesce(ol.next_follow_up, substr(clockts(),1,10)) <= substr(clockts(),1,10)
-            ORDER BY coalesce(ol.next_follow_up, substr(clockts(),1,10)) ASC
+            ORDER BY (ol.status='positive') DESC, coalesce(ol.next_follow_up, substr(clockts(),1,10)) ASC
             LIMIT ?
             """,
             (batch * 4,),
