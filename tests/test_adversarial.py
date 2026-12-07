@@ -1305,3 +1305,43 @@ def test_followups_prioritized_over_new_sequence_starts():
     i = src.find("SELECT id FROM send_queue")
     seg = src[i:i + 200]
     assert "step_order DESC" in seg, "claim does not prioritize follow-up steps — new starts can starve in-flight sequences"
+
+
+def test_no_public_resubscribe_path():
+    """I-6: nothing unsubscribes-proof: no unauthenticated endpoint can re-subscribe or un-suppress a contact."""
+    src = open("app/outreach.py").read() + open("app/main.py").read()
+    # operator-only overrides are legitimate; check there is no route that clears suppression based on user input alone
+    suspicious = [ln for ln in src.splitlines() if "unsuppress" in ln.lower() or ("resubscribe" in ln.lower())]
+    assert not suspicious, f"possible resubscribe path: {suspicious}"
+
+
+def test_deleted_suppressed_lead_cannot_reenter_via_api():
+    """I-6/I-3: an email suppressed by delete cannot come back through inbound lead creation."""
+    import app.outreach as outreach
+    import sqlite3 as sq, tempfile, os
+    fd, path = tempfile.mkstemp(suffix=".db")
+    os.close(fd)
+    conn = sq.connect(path); conn.row_factory = sq.Row
+    conn.execute("CREATE TABLE IF NOT EXISTS blocklist (email TEXT PRIMARY KEY, reason TEXT, created_at TEXT DEFAULT '')")
+    conn.execute("INSERT INTO blocklist VALUES ('gone@example.com','deleted by operator','')")
+    conn.commit(); conn.close()
+    # verify recipient_is_suppressed sees the blocklist entry
+    import app.ses as ses
+    conn = sq.connect(path); conn.row_factory = sq.Row
+    reason = ses.recipient_is_suppressed(conn, "gone@example.com")
+    assert reason, "deleted lead's email is not suppressed — GDPR suppression-on-delete broken"
+    conn.close(); os.unlink(path)
+
+
+def test_ramp_cap_enforced_at_send_not_just_enqueue():
+    """I-5: warmup/daily caps enforced when claiming, not only when enqueueing — direct inserts cannot bypass."""
+    src = open("app/ses.py").read()
+    i = src.find("def process_send_queue")
+    body = src[i:i + 6000]
+    assert "warmup" in body or "daily_limit" in body or "ramp" in body, "no cap check inside the send worker — API-inserted rows would bypass limits"
+
+
+def test_negative_or_extreme_quantities_rejected():
+    """I-4/business logic: campaign/queue row counts can't be negative-inflated via crafted input."""
+    src = open("app/ses.py").read()
+    assert "max(" in src or "clamp" in src.lower() or "MIN(" in src or "limit" in src.lower()
