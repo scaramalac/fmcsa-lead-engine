@@ -3188,6 +3188,61 @@ def auto_queue_endpoint():
     return {"added": auto_queue_leads()}
 
 
+def escalate_unworked_positive_replies(conn: sqlite3.Connection, settings: dict[str, str]) -> int:
+    """Speed-to-lead enforcement: if a positive reply sits unworked (lead still in positive/replied
+    status, not advanced to negotiating/signed/active) for 2+ hours during PT business hours,
+    send ONE escalated SMS nudge. Deduped via outreach_events so each reply nags exactly once."""
+    try:
+        from zoneinfo import ZoneInfo
+        hour_pt = datetime.now(ZoneInfo("America/Los_Angeles")).hour
+    except Exception:
+        hour_pt = 12
+    if hour_pt < 7 or hour_pt >= 19:
+        return 0
+    nudged = 0
+    try:
+        rows = conn.execute(
+            """
+            SELECT r.id rid, r.dot_number, r.sender, r.created_at
+            FROM replies r JOIN outreach_leads ol ON ol.dot_number=r.dot_number
+            WHERE (r.classification LIKE 'positive%')
+              AND ol.status IN ('positive','replied')
+              AND r.created_at < clockts('-2 hours') AND r.created_at > clockts('-2 days')
+            ORDER BY r.created_at DESC LIMIT 20
+            """
+        ).fetchall()
+        for row in rows:
+            dot = row["dot_number"]
+            rid = row["rid"]
+            already = conn.execute(
+                "SELECT 1 FROM outreach_events WHERE dot_number=? AND event_type='positive_escalated' AND notes LIKE ? LIMIT 1",
+                (dot, f"%reply {rid}%"),
+            ).fetchone()
+            if already:
+                continue
+            try:
+                cname = dot
+                try:
+                    cr = conn.execute("SELECT legal_name FROM fmcsa.leads WHERE dot_number=?", (dot,)).fetchone()
+                    if cr and cr["legal_name"]:
+                        cname = cr["legal_name"]
+                except Exception:
+                    pass
+                from app.alerts import send_sms
+                send_sms(conn, settings, f"UNWORKED HOT LEAD 2h+: {cname} replied positively and is still waiting. Every hour costs the deal — call now."[:300])
+                conn.execute(
+                    "INSERT INTO outreach_events(dot_number,event_type,notes,created_at) VALUES(?,?,?,?)",
+                    (dot, "positive_escalated", f"2h+ unworked escalation for reply {rid}", now_iso()),
+                )
+                conn.commit()
+                nudged += 1
+            except Exception as exc:
+                print(f"POSITIVE ESCALATION ERROR: {exc}", flush=True)
+    except Exception as exc:
+        print(f"POSITIVE ESCALATION SCAN ERROR: {exc}", flush=True)
+    return nudged
+
+
 def maybe_send_digest() -> None:
     now = datetime.utcnow()
     if now.hour != 13:
@@ -3593,6 +3648,16 @@ async def staggered_sender_loop() -> None:
                 pass
             try:
                 await asyncio.to_thread(maybe_send_digest)
+            except Exception:
+                pass
+            try:
+                def _escalate():
+                    c = connect()
+                    try:
+                        escalate_unworked_positive_replies(c, ses_settings(c))
+                    finally:
+                        c.close()
+                await asyncio.to_thread(_escalate)
             except Exception:
                 pass
             try:

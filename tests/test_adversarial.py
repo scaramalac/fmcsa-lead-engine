@@ -1627,3 +1627,17 @@ def test_imap_positive_path_sends_sms():
     i = src.find("def imap_poll_once")
     seg = src[i:i + 16000]
     assert "send_sms" in seg, "imap positive path missing SMS hot alert"
+
+
+def test_positive_escalation_structure():
+    src = open("app/ses.py").read()
+    assert "def escalate_unworked_positive_replies" in src
+    i = src.find("def escalate_unworked_positive_replies")
+    seg = src[i:i + 2800]
+    assert "positive_escalated" in seg and "send_sms" in seg and "clockts('-2 hours')" in seg
+    # business-hours guard present
+    assert "hour_pt < 7 or hour_pt >= 19" in seg
+    # wired into scheduler loop
+    j = src.find("async def staggered_sender_loop")
+    lseg = src[j:j + 3200]
+    assert "_escalate" in lseg
