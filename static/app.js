@@ -2999,29 +2999,39 @@ function initHashRouting() {
 
 // ── mobile tab bar ──
 function wireMobileTabbar() {
-  document.addEventListener('click', (e) => {
-    const tgl = e.target.closest('#navToggle');
-    if (tgl) {
-      e.stopPropagation();
-      const nav = document.querySelector('.app-nav');
-      nav?.classList.toggle('nav-open');
-      document.body.classList.toggle('nav-open', nav?.classList.contains('nav-open'));
-      return;
-    }
-    const btn = e.target.closest('.mtab');
-    if (!btn) return;
-    e.stopPropagation();
-    if (btn.dataset.view === 'more') {
-      const nav = document.querySelector('.app-nav');
-      nav?.classList.toggle('nav-open');
-      document.body.classList.toggle('nav-open', nav?.classList.contains('nav-open'));
-      return;
-    }
-    if (btn.dataset.section) openSection(btn.dataset.section);
-    else switchView(btn.dataset.view);
+  const toggleNav = () => {
+    const nav = document.querySelector('.app-nav');
+    nav?.classList.toggle('nav-open');
+    document.body.classList.toggle('nav-open', nav?.classList.contains('nav-open'));
+  };
+  const closeNav = () => {
     document.querySelector('.app-nav')?.classList.remove('nav-open');
     document.body.classList.remove('nav-open');
-  });
+  };
+  const handleTap = (e) => {
+    if (e.target.closest('#navToggle') || e.target.closest('#navClose')) { toggleNav(); return; }
+    const tab = e.target.closest('.mtab');
+    if (tab) {
+      if (tab.dataset.view === 'more') { toggleNav(); return; }
+      if (tab.dataset.section) openSection(tab.dataset.section);
+      else switchView(tab.dataset.view);
+      closeNav();
+      return;
+    }
+    const navTab = e.target.closest('.app-nav .nav-tab');
+    if (navTab) {
+      if (navTab.dataset.section) openSection(navTab.dataset.section);
+      else switchView(navTab.dataset.view);
+      closeNav();
+      return;
+    }
+    // outside tap closes the drawer (covers iOS where pseudo-element taps target body)
+    const nav = document.querySelector('.app-nav');
+    if (nav?.classList.contains('nav-open') && !e.target.closest('.app-nav')) closeNav();
+  };
+  let lastTouch = 0;
+  document.addEventListener('touchstart', (e) => { lastTouch = Date.now(); handleTap(e); }, { passive: true });
+  document.addEventListener('click', (e) => { if (Date.now() - lastTouch < 600) return; handleTap(e); });
 }
 
 // ── inbox wiring ──

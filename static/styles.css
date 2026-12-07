@@ -595,7 +595,7 @@ th, td { padding: 8px 10px; }
   .nav-tab { width: 100%; padding: 11px 12px; font-size: 14px; }
   .nav-tab .nav-ico { display: inline-block; }
   .app-nav::before { display: block; }
-  body.nav-open::after { content: ""; position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 800; }
+  body.nav-open::after { content: ""; position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 800; cursor: pointer; }
 }
 @media (max-width: 900px) { .app-nav { border-radius: 0; } }
 

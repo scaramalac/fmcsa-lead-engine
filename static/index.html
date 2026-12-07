@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Truck Provider · Lead Engine</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='20' fill='%234f46e5'/%3E%3Ctext x='50' y='66' font-size='48' text-anchor='middle' fill='white' font-family='Arial'%3EF%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/static/fonts.css?v=5" /><link rel="stylesheet" href="/static/styles.css?v=5" />
+  <link rel="stylesheet" href="/static/fonts.css?v=6" /><link rel="stylesheet" href="/static/styles.css?v=6" />
 <script>try{if(localStorage.getItem("fmcsa-theme")==="dark")document.documentElement.classList.add("dark")}catch(e){}</script>
 </head>
 <body>
@@ -25,7 +25,7 @@
     </header>
 
     <div class="main-layout">
-    <nav class="app-nav" aria-label="Workspace navigation">
+    <nav class="app-nav" aria-label="Workspace navigation"><button id="navClose" aria-label="Close menu" style="position:absolute;top:10px;right:10px;z-index:5;background:rgba(255,255,255,.12);border:none;color:#cbd5e1;font-size:20px;width:34px;height:34px;border-radius:8px;cursor:pointer;">×</button>
       <button class="nav-tab active" data-view="dashboardView"><span class="nav-ico">▦</span>Dashboard</button>
       <button class="nav-tab" data-section="inbox"><span class="nav-ico">✉</span>Inbox <span id="inboxCount" class="nav-count"></span></button>
       <button class="nav-tab" data-section="todo"><span class="nav-ico">☎</span>To-do <span id="todoCount" class="nav-count"></span></button>
@@ -751,7 +751,7 @@
     <button data-view="more" class="mtab" id="mtabMore"><span>≡</span>More</button>
   </nav>
   <div class="toast" id="toast"></div>
-  <script src="/static/app.js?v=5"></script>
+  <script src="/static/app.js?v=6"></script>
 
 </body>
 </html>
