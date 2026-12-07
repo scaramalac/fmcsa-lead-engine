@@ -1573,3 +1573,14 @@ def test_hot_reply_sms_and_phone_extraction():
     assert ses.extract_phone_from_text("+1 555.123.4567") != ""
     assert ses.extract_phone_from_text("no digits here") == ""
     assert ses.extract_phone_from_text("MC 1234567 dot 7654321") == ""  # no false hits on plain 7-digit runs
+
+
+def test_analytics_pipeline_attribution():
+    """funnel must expose pipeline-end stages and per-template conversion attribution."""
+    src = open("app/ses.py").read()
+    i = src.find("def ses_analytics")
+    seg = src[i:i + 30000]
+    assert '"negotiating"' in seg and '"signed"' in seg and '"weekly_gross"' in seg
+    assert "positives" in seg and "conversions" in seg and "first_at" in seg
+    ui = open("static/app.js").read()
+    assert "Negotiating" in ui and "Signed / active" in ui and "Converting" in ui

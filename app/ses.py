@@ -4749,6 +4749,26 @@ def ses_analytics(period: str = "all"):
             row["reply_rate"] = round(100.0 * int(row["replied"] or 0) / total, 1) if total else 0.0
             row["bounce_rate"] = round(100.0 * int(row["bounced"] or 0) / total, 1) if total else 0.0
             row["click_rate"] = round(100.0 * int(row["clicked"] or 0) / total, 1) if total else 0.0
+        try:
+            attr_rows = conn.execute(
+                """
+                SELECT sm.template_id tid,
+                       sum(case when ol.status in ('positive','interested') then 1 else 0 end) positives,
+                       sum(case when ol.status in ('negotiating','signed','active') then 1 else 0 end) conversions
+                FROM (SELECT dot_number, min(created_at) first_at FROM sent_messages
+                      WHERE status='sent' AND coalesce(step_order,1)<=1 GROUP BY dot_number) ft
+                JOIN sent_messages sm ON sm.dot_number=ft.dot_number AND sm.created_at=ft.first_at AND coalesce(sm.step_order,1)<=1
+                LEFT JOIN outreach_leads ol ON ol.dot_number=ft.dot_number
+                GROUP BY sm.template_id
+                """
+            ).fetchall()
+            attr = {r["tid"]: (int(r["positives"] or 0), int(r["conversions"] or 0)) for r in attr_rows}
+            for row in per_template:
+                p, c = attr.get(row.get("template_id"), (0, 0))
+                row["positives"] = p
+                row["conversions"] = c
+        except Exception as _attr_exc:
+            print(f"ATTRIBUTION QUERY ERROR: {_attr_exc}", flush=True)
         per_subject = rows(
             conn,
             """
@@ -4888,6 +4908,11 @@ def ses_analytics(period: str = "all"):
         dnc = conn.execute("SELECT count(*) FROM outreach_leads WHERE status='do_not_contact'").fetchone()[0]
         inbound_new = conn.execute("SELECT count(*) FROM inbound_leads WHERE status='new'").fetchone()[0]
         inbound_total = conn.execute("SELECT count(*) FROM inbound_leads").fetchone()[0]
+        pipe_counts = {(r["status"] or ""): r["n"] for r in conn.execute("SELECT status, count(*) n FROM outreach_leads GROUP BY status")}
+        try:
+            weekly_gross_total = float(conn.execute("SELECT coalesce(sum(weekly_gross),0) FROM signed_carriers").fetchone()[0] or 0)
+        except Exception:
+            weekly_gross_total = 0.0
         funnel = {
             "step1_sent": step1_sent,
             "replies": sum(cls.values()),
@@ -4898,6 +4923,9 @@ def ses_analytics(period: str = "all"):
             "do_not_contact": dnc,
             "inbound_new": inbound_new,
             "inbound_total": inbound_total,
+            "negotiating": int(pipe_counts.get("negotiating", 0)) + int(pipe_counts.get("interested", 0)),
+            "signed": int(pipe_counts.get("signed", 0)) + int(pipe_counts.get("active", 0)),
+            "weekly_gross": weekly_gross_total,
         }
         per_week = rows(
             conn,

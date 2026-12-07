@@ -1226,6 +1226,8 @@ async function loadSesAnalytics() {
       ['Negative', f.negative || 0, ''],
       ['Not interested', f.not_interested || 0, ''],
       ['Opted out / DNC', f.do_not_contact || 0, ''],
+      ['Negotiating', f.negotiating || 0, ''],
+      ['Signed / active', f.signed || 0, (f.weekly_gross ? '$' + Math.round(f.weekly_gross).toLocaleString() + '/wk gross' : '')],
       ['Needs classifying', f.unclassified || 0, 'action needed' ],
     ];
     stages.forEach(([lbl, n, note]) => {
@@ -1236,13 +1238,13 @@ async function loadSesAnalytics() {
     h += '</div>';
 
     h += '<div class="ana-sec"><h4>Per-template performance — A/B readout</h4>';
-    h += '<table class="ana-table"><thead><tr><th>Template</th><th>Sent</th><th>Open rate</th><th>Click rate</th><th>Reply rate</th><th>Bounce</th><th></th></tr></thead><tbody>';
+    h += '<table class="ana-table"><thead><tr><th>Template</th><th>Sent</th><th>Open rate</th><th>Click rate</th><th>Reply rate</th><th>Positive</th><th>Converting</th><th>Bounce</th><th></th></tr></thead><tbody>';
     const pts = (data.per_template || []).slice().sort((a, b) => (b.reply_rate - a.reply_rate) || (b.sent - a.sent));
     const maxSent = Math.max(1, ...pts.map(r => r.sent || 0));
     pts.forEach((r, i) => {
       const reliable = (r.sent || 0) >= 100;
       const crown = i === 0 && reliable && pts.length > 1 ? ' <span class="ana-best">best reply rate</span>' : '';
-      h += `<tr><td>${esc(r.template_name)}${crown}</td><td>${r.sent}</td><td>${r.open_rate}%${bar(r.open_rate, '#60a5fa')}</td><td>${r.click_rate || 0}%</td><td>${r.reply_rate}%${bar(Math.min((r.reply_rate || 0) * 10, 100), '#34d399')}</td><td>${r.bounce_rate}%</td><td class="ana-note">${reliable ? '' : 'needs 100+ sends'}</td></tr>`;
+      h += `<tr><td>${esc(r.template_name)}${crown}</td><td>${r.sent}</td><td>${r.open_rate}%${bar(r.open_rate, '#60a5fa')}</td><td>${r.click_rate || 0}%</td><td>${r.reply_rate}%${bar(Math.min((r.reply_rate || 0) * 10, 100), '#34d399')}</td><td>${r.positives || 0}</td><td>${r.conversions ? '<strong>' + r.conversions + '</strong>' : (r.conversions || 0)}</td><td>${r.bounce_rate}%</td><td class="ana-note">${reliable ? '' : 'needs 100+ sends'}</td></tr>`;
     });
     h += '</tbody></table><div class="ana-note">A/B test readout: reply rate is the metric that matters — opens are inflated by mail scanners. Only trust differences once each variant has 100+ sends.</div></div>';
 
