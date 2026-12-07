@@ -1935,8 +1935,51 @@ def shared_carrier_count(conn: sqlite3.Connection, email: str) -> int:
 
 
 def is_filing_agent(conn: sqlite3.Connection, email: str) -> bool:
+    """Detect filing agents (services that file FMCSA paperwork for many unrelated carriers)
+    WITHOUT false-flagging family operators who legitimately run 2-6 of their own carriers
+    under one personal email. Discriminator: filing agents file for UNRELATED carriers —
+    different phones, officers, addresses. Family clusters share phone/officer/zip."""
+    em = (email or "").strip().lower()
+    if not em or "@" not in em:
+        return False
     threshold = int(get_setting(conn, "shared_address_threshold") or 3)
-    return shared_carrier_count(conn, email) >= max(2, threshold)
+    count = shared_carrier_count(conn, em)
+    if count < max(2, threshold):
+        return False
+    if count >= 8:
+        return True  # nobody legitimately operates 8+ separate FMCSA carriers
+    try:
+        ensure_fmcsa_attached(conn)
+    except Exception:
+        return count >= max(2, threshold)
+    try:
+        rows = conn.execute(
+            "SELECT phone, cell_phone, company_officer, phy_zip FROM fmcsa.leads WHERE lower(trim(email_address))=? LIMIT 30",
+            (em,),
+        ).fetchall()
+    except Exception:
+        return count >= max(2, threshold)
+    if len(rows) < 2:
+        return False
+    total = len(rows)
+
+    def majority(values):
+        vals = [v for v in values if v]
+        if not vals:
+            return False
+        top = max(vals.count(x) for x in set(vals))
+        return top / total >= 0.5
+
+    def norm_phone(p):
+        digits = re.sub(r"\D", "", p or "")
+        return digits[-10:] if len(digits) >= 10 else ""
+
+    phones = [norm_phone(r["phone"]) or norm_phone(r["cell_phone"]) for r in rows]
+    officers = [re.sub(r"\s+", " ", (r["company_officer"] or "").strip().lower()) for r in rows]
+    zips = [(r["phy_zip"] or "").strip()[:5] for r in rows]
+    if majority(phones) or majority(officers) or majority(zips):
+        return False  # same-owner family cluster — these are prime targets, not agents
+    return True
 
 
 def _parse_dt(value: str) -> datetime | None:
