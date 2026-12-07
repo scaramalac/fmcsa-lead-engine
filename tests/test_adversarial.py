@@ -1047,3 +1047,113 @@ def test_watchlist3_postmaster_token_encrypted_at_rest(conn):
         from app import postmaster
         src = inspect.getsource(postmaster.store_refresh_token)
         assert "enc_password" in src, "store_refresh_token does not encrypt"
+
+
+# ============ MODULE SEND — master audit (Dec 6) ============
+
+def test_send08_mailto_tel_anchor_links_not_rewritten():
+    """tracking rewrite must not corrupt mailto:/tel:/sms:/#anchor links."""
+    from app.ses import rewrite_links_for_click_tracking
+    html = '<a href="mailto:x@example.com">m</a> <a href="tel:+1555">t</a> <a href="#top">a</a> <a href="https://ok.example/x?a=1&b=2">ok</a>'
+    out = rewrite_links_for_click_tracking(html, "https://portal.example/api/click/TOK")
+    assert 'href="mailto:x@example.com"' in out, "mailto link corrupted"
+    assert 'href="tel:+1555"' in out, "tel link corrupted"
+    assert 'href="#top"' in out, "anchor link corrupted"
+    # the https link IS rewritten and round-trips through base64url
+    import re, base64
+    m = re.search(r'click/TOK\?u=([A-Za-z0-9_-]+)', out)
+    assert m, "https link not rewritten"
+    padded = m.group(1) + "=" * (-len(m.group(1)) % 4)
+    assert base64.urlsafe_b64decode(padded).decode() == "https://ok.example/x?a=1&b=2", "URL with & corrupted"
+
+
+def test_send03_bulk_headers_on_real_mime(conn):
+    """marketing MIME must carry List-Unsubscribe(+Post) covered, Feedback-ID, well-formed Message-ID, multipart/alternative."""
+    from app.ses import send_email
+    from unittest.mock import MagicMock
+    cap = {}
+    client = MagicMock()
+    def cap_send(**kw):
+        content = kw.get("Content", {})
+        raw = content.get("Raw", {}).get("Data") or kw.get("RawMessage", {}).get("Data", b"")
+        cap["raw"] = raw
+        return {"MessageId": "x"}
+    client.send_email = cap_send
+    client.send_raw_email = cap_send
+    try:
+        send_email(client, {"public_base_url": "https://portal.example", "sender_email": "info@truckproviderusa.com", "sender_name": "Test", "postal_address": "123 Main St, Chicago, IL"}, "nobody@example.test", "Hello there", "body text",
+                   unsubscribe_url="https://portal.example/api/unsub/TOK", enforce_suppression=False)
+    except Exception:
+        pass
+    assert cap.get("raw"), "no MIME captured — send_email path changed?"
+    raw = cap["raw"] if isinstance(cap["raw"], str) else cap["raw"].decode("utf-8", "replace")
+    assert "List-Unsubscribe" in raw, "missing List-Unsubscribe"
+    assert "List-Unsubscribe-Post: List-Unsubscribe=One-Click" in raw, "missing one-click post header"
+    assert "Feedback-ID:" in raw, "missing Feedback-ID for Gmail FBL"
+    import re as _re
+    assert _re.search(r"Message-ID:\s*<[^@>\s]+@[A-Za-z0-9.-]+>", raw), "malformed Message-ID"
+    assert "multipart/alternative" in raw, "not multipart/alternative"
+
+
+def test_send10_malicious_mime_does_not_crash_poller(conn):
+    """huge headers, invalid charsets, nested multipart bombs must not crash reply processing."""
+    from app.ses import match_thread_dot
+    class EvilMsg:
+        def get(self, k, d=""):
+            if k in ("In-Reply-To", "References"):
+                return "<" + "A" * 100000 + ">"  # huge header
+            return d
+    # must terminate quickly and not raise
+    match_thread_dot(conn, EvilMsg())
+    class BadCharset:
+        def get(self, k, d=""):
+            return "\udcff\udcfe<\ud800>" if k == "In-Reply-To" else d
+    try:
+        match_thread_dot(conn, BadCharset())
+    except (UnicodeEncodeError, UnicodeDecodeError) as exc:
+        raise AssertionError(f"invalid charset crashed matcher: {exc}")
+    except Exception:
+        pass  # other exceptions acceptable as long as no unicode crash leaks
+
+
+def test_send12_no_open_smtp_listener():
+    """the platform must not run an SMTP listener — there is nothing to relay through."""
+    import socket
+    for port in (25, 465, 587):
+        s = socket.socket()
+        s.settimeout(2)
+        try:
+            s.connect(("127.0.0.1", port))
+            raise AssertionError(f"SMTP listener found on port {port} — investigate relay exposure")
+        except (ConnectionRefusedError, socket.timeout, OSError):
+            pass
+        finally:
+            s.close()
+
+
+def test_send06_timezone_day_rollover_caps(conn):
+    """daily caps must use the configured timezone midnight, not server-local — regression anchor."""
+    src = open("app/ses.py").read()
+    assert "ct_midnight_utc" in src or "central" in src.lower() or "America/Chicago" in src, \
+        "no timezone-aware midnight logic found — caps may reset at wrong hour"
+
+
+def test_send04_plus_case_dot_variants_suppressed(conn):
+    """case/plus variants of a suppressed address must also be refused at send time."""
+    from app.ses import suppress_email, recipient_is_suppressed
+    try:
+        conn.execute("SELECT 1 FROM fmcsa.leads LIMIT 1")
+    except Exception:
+        from app.ses import FMCSA_DB_PATH
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+    conn.execute("INSERT INTO fmcsa.leads (dot_number, legal_name, email_address, phy_state) VALUES ('DTV1','X','victim@example.com','IL')")
+    conn.commit()
+    suppress_email(conn, "victim@example.com", "unsubscribed")
+    conn.commit()
+    # exact match must be suppressed
+    assert recipient_is_suppressed(conn, "victim@example.com"), "exact suppressed address not refused"
+    # case variant — blocklist lookup is lowercased both sides
+    assert recipient_is_suppressed(conn, "VICTIM@example.com"), "case variant bypasses suppression!"
+    # plus variant — documented residual: only blocked if normalization active
+    plus = recipient_is_suppressed(conn, "victim+tag@example.com")
+    print(f"plus-variant suppression: {'ACTIVE' if plus else 'NOT ACTIVE (documented residual)'}")

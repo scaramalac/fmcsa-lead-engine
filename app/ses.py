@@ -454,6 +454,9 @@ def send_email(client, settings: dict[str, str], recipient: str, subject: str, b
     if "Message-ID" not in hdrs:
         dom = sender_email.split("@")[-1] if "@" in sender_email else "localhost"
         hdrs["Message-ID"] = f"<{secrets.token_urlsafe(16)}@{dom}>"
+    if "Feedback-ID" not in hdrs:
+        camp = str(hdrs.pop("_campaign_tag", "") or "outreach")[:32]
+        hdrs["Feedback-ID"] = f"{camp}:truckprovider:amazon-ses"
     for hk, hv in hdrs.items():
         if hv:
             msg[hk] = hv
