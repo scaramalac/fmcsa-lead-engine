@@ -3225,7 +3225,20 @@ def send_placement_probe(conn: sqlite3.Connection, settings: dict[str, str]) -> 
             "SELECT subject, body FROM templates WHERE channel='email' AND coalesce(active,1)=1 ORDER BY id LIMIT 1"
         ).fetchone()
         if tmpl and (tmpl["body"] or "").strip():
-            body = (tmpl["body"] or "") + "\n\n[probe-token: " + token + "]"
+            raw_body = tmpl["body"] or ""
+            try:
+                raw_body = spintax(raw_body)
+            except Exception:
+                pass
+            sample_fields = {
+                "officer_first_name": "Sample", "company_name": "Sample Carrier LLC", "state": "TX",
+                "sender_name": "Stan", "sender_postal_address": "3104 Edloe St, Houston TX 77027",
+                "unsubscribe_url": "https://portal.truck-provider.com/api/unsub/probe",
+            }
+            for k, v in sample_fields.items():
+                raw_body = raw_body.replace("{{" + k + "}}", v)
+            raw_body = re.sub(r"\{\{[a-z_]+\}\}", "", raw_body)  # strip any leftover merge tags
+            body = raw_body + "\n\n[probe-token: " + token + "]"
             tsub = (tmpl["subject"] or "").strip()
             subject = (("Placement check " + token + " — ") + tsub)[:180]
     except Exception:
