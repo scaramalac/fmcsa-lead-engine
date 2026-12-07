@@ -423,5 +423,6 @@ document.getElementById('leadForm').addEventListener('submit', async function(e)
   <a class="smc-call" href="tel:+17086072742">Call (708) 607-2742</a>
   <a class="smc-apply" href="#apply">Apply in 2 minutes</a>
 </div>
+<script>try{navigator.sendBeacon('/api/lpv')||fetch('/api/lpv',{method:'POST',keepalive:true}).catch(()=>{})}catch(e){}</script>
 </body>
 </html>

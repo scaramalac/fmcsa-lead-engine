@@ -1234,7 +1234,10 @@ async function loadSesAnalytics() {
       h += `<div class="ana-stat${note === 'action needed' && n ? ' ana-warn' : ''}"><div class="ana-num">${n}</div><div class="ana-lbl">${lbl}</div>${note && note !== 'action needed' ? `<div class="ana-note">${note}</div>` : ''}</div>`;
     });
     h += '</div>';
-    if ((f.inbound_total || 0) > 0) h += `<div class="ana-inbound">Landing page: <strong>${f.inbound_new}</strong> new / ${f.inbound_total} total inbound applications — see Inbound leads tab</div>`;
+    if ((f.inbound_total || 0) > 0 || (f.visits_30d || 0) > 0) {
+      const conv = (f.visits_30d || 0) > 0 ? (100 * (f.inbound_30d || 0) / f.visits_30d).toFixed(1) : null;
+      h += `<div class="ana-inbound">Landing page: <strong>${f.inbound_new}</strong> new / ${f.inbound_total} total applications (${f.inbound_30d || 0} in 30d)${conv !== null ? ` — <strong>${conv}%</strong> visitor→application conversion (30d, ${f.visits_30d} visits)` : ''} — see Inbound leads tab</div>`;
+    }
     h += '</div>';
 
     const pl = data.placement || {};

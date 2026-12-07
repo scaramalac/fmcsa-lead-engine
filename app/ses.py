@@ -4988,6 +4988,15 @@ def _period_since(period: str) -> str:
     return "2000-01-01"
 
 
+def _landing_visits_30d(conn) -> int:
+    try:
+        conn.execute("CREATE TABLE IF NOT EXISTS landing_visits(day TEXT PRIMARY KEY, visits INTEGER NOT NULL DEFAULT 0)")
+        cutoff = (date.today() - timedelta(days=30)).isoformat()
+        return int(conn.execute("SELECT coalesce(sum(visits),0) FROM landing_visits WHERE day>=?", (cutoff,)).fetchone()[0] or 0)
+    except Exception:
+        return 0
+
+
 def placement_summary(conn: sqlite3.Connection) -> dict[str, Any]:
     try:
         ensure_placement_schema(conn)
@@ -5202,6 +5211,8 @@ def ses_analytics(period: str = "all"):
             "do_not_contact": dnc,
             "inbound_new": inbound_new,
             "inbound_total": inbound_total,
+            "visits_30d": _landing_visits_30d(conn),
+            "inbound_30d": int(conn.execute("SELECT count(*) FROM inbound_leads WHERE created_at>=?", ((datetime.now(timezone.utc) - timedelta(days=30)).isoformat(),)).fetchone()[0] or 0),
             "negotiating": int(pipe_counts.get("negotiating", 0)) + int(pipe_counts.get("interested", 0)),
             "signed": int(pipe_counts.get("signed", 0)) + int(pipe_counts.get("active", 0)),
             "weekly_gross": weekly_gross_total,

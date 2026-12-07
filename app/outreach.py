@@ -1146,6 +1146,22 @@ Call/text: (708) 607-2742
 https://truck-provider.com"""
 
 
+@router.api_route("/api/lpv", methods=["GET", "POST"])
+def landing_page_visit():
+    """Landing-page visit beacon — anonymous daily counter for conversion measurement."""
+    conn = connect()
+    try:
+        conn.execute("CREATE TABLE IF NOT EXISTS landing_visits(day TEXT PRIMARY KEY, visits INTEGER NOT NULL DEFAULT 0)")
+        conn.execute("INSERT INTO landing_visits(day,visits) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET visits=visits+1", (date.today().isoformat(),))
+        conn.commit()
+    except Exception:
+        pass
+    finally:
+        conn.close()
+    from fastapi.responses import Response
+    return Response(status_code=204)
+
+
 @router.post("/api/inbound-leads")
 async def create_inbound_lead(request: Request):
     try:
