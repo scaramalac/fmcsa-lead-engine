@@ -3778,7 +3778,7 @@ def maybe_nightly_sanity() -> None:
 
 def escalate_unworked_positive_replies(conn: sqlite3.Connection, settings: dict[str, str]) -> int:
     """Speed-to-lead enforcement: if a positive reply sits unworked (lead still in positive/replied
-    status, not advanced to negotiating/signed/active) for 2+ hours during PT business hours,
+    status, and no outbound response of any kind since the reply) for 2+ hours during PT business hours,
     send ONE escalated SMS nudge. Deduped via outreach_events so each reply nags exactly once."""
     try:
         from zoneinfo import ZoneInfo
@@ -3795,7 +3795,11 @@ def escalate_unworked_positive_replies(conn: sqlite3.Connection, settings: dict[
             FROM replies r JOIN outreach_leads ol ON ol.dot_number=r.dot_number
             WHERE (r.classification LIKE 'positive%')
               AND ol.status IN ('positive','replied')
-              AND r.created_at < clockts('-2 hours') AND r.created_at > clockts('-2 days')
+              AND r.created_at < clockts('-2 hours') AND r.created_at > clockts('-7 days')
+              AND NOT EXISTS (
+                  SELECT 1 FROM sent_messages sm WHERE sm.dot_number=r.dot_number
+                    AND sm.status='sent' AND sm.created_at > r.created_at
+              )
             ORDER BY r.created_at DESC LIMIT 20
             """
         ).fetchall()
