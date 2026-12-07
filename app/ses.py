@@ -329,6 +329,14 @@ class SuppressedRecipient(Exception):
     """Raised when send_email is asked to send to a suppressed address."""
 
 
+ROLE_ADDRESSES = {
+    "info", "office", "admin", "administrator", "contact", "support", "sales", "dispatch",
+    "mail", "email", "hello", "help", "service", "billing", "abuse", "postmaster", "webmaster",
+    "noreply", "no-reply", "donotreply", "do-not-reply", "owner", "manager", "hr", "jobs",
+    "safety", "compliance", "accounting", "recruiting", "operations", "team", "inbox",
+}
+
+
 def recipient_is_suppressed(conn: sqlite3.Connection, email: str) -> str:
     """Central suppression check for EVERY send path. Fail-closed: any error means suppressed.
     Returns the suppression reason, or '' if clear."""
@@ -337,15 +345,22 @@ def recipient_is_suppressed(conn: sqlite3.Connection, email: str) -> str:
         return "invalid recipient"
     dom = email_l.rsplit("@", 1)[-1]
     try:
+        variants = {email_l}
+        if "+" in email_l.split("@")[0]:
+            variants.add(email_l.split("@")[0].split("+")[0] + "@" + dom)
+        marks = ",".join("?" * len(variants))
         r = conn.execute(
-            "SELECT reason FROM blocklist WHERE (kind='email' AND lower(value)=?) OR (kind='domain' AND lower(value)=?) LIMIT 1",
-            (email_l, dom),
+            f"SELECT reason FROM blocklist WHERE (kind='email' AND lower(value) IN ({marks})) OR (kind='domain' AND lower(value)=?) LIMIT 1",
+            (*variants, dom),
         ).fetchone()
         if r:
             return "blocklist: " + (r["reason"] or "listed")
     except Exception as exc:
         print(f"CENTRAL SUPPRESSION ERROR blocklist (fail-closed): {exc}", file=sys.stderr)
         return "suppression check error"
+    local = email_l.split("@")[0]
+    if local in ROLE_ADDRESSES:
+        return "role address (poor engagement, elevated complaint risk)"
     try:
         r = conn.execute(
             "SELECT 1 FROM sent_messages WHERE lower(recipient)=? AND complained_at IS NOT NULL LIMIT 1",
@@ -406,11 +421,32 @@ def store_wire_copy(conn: sqlite3.Connection, provider_message_id: str, recipien
 
 
 
+def complaint_rate_exceeded(conn: sqlite3.Connection) -> bool:
+    """Gmail/Microsoft hard ceiling: complaint rate must stay under 0.3% (target <0.1%).
+    Checked at send time; 0.3% or worse over the trailing 7 days halts sending automatically."""
+    try:
+        cutoff = (datetime.utcnow() - timedelta(days=7)).isoformat()
+        row = conn.execute(
+            "SELECT count(*) total, sum(case when complained_at IS NOT NULL then 1 else 0 end) comp FROM sent_messages WHERE created_at >= ? AND status='sent'",
+            (cutoff,),
+        ).fetchone()
+        total = int((row["total"] if hasattr(row, "keys") else row[0]) or 0)
+        comp = int((row["comp"] if hasattr(row, "keys") else row[1]) or 0)
+        if total >= 100 and comp / max(total, 1) >= 0.003:
+            return True
+    except Exception as exc:
+        print(f"complaint-rate check error (not blocking): {exc}", file=sys.stderr)
+    return False
+
+
 def send_email(client, settings: dict[str, str], recipient: str, subject: str, body: str, tracking_pixel_url: str = "", unsubscribe_url: str = "", account: dict[str, Any] | None = None, click_base: str = "", first_send: bool = False, extra_headers: dict[str, str] | None = None, enforce_suppression: bool = True) -> str:
     require_sender(settings)
     if enforce_suppression:
         conn_sup = connect()
         try:
+            if complaint_rate_exceeded(conn_sup):
+                conn_sup.close()
+                raise SuppressedRecipient("complaint rate at/above 0.3% ceiling — sending auto-paused (provider bulk-sender rules)")
             reason = recipient_is_suppressed(conn_sup, recipient)
         finally:
             conn_sup.close()

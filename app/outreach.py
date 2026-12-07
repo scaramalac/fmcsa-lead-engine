@@ -620,6 +620,27 @@ def save_outreach_lead(dot_number: str, request: Request, payload: dict[str, Any
 def remove_outreach_lead(dot_number: str, request: Request):
     conn = connect()
     try:
+        # GDPR/CCPA suppression-on-delete: blocklist the lead's emails BEFORE deleting so the
+        # nightly FMCSA re-ingest can never resurrect contactability. The deletion erases the
+        # lead record; the blocklist keeps only the address string needed to honor the erasure.
+        try:
+            try:
+                conn.execute("SELECT 1 FROM fmcsa.leads LIMIT 1")
+            except Exception:
+                from app.ses import FMCSA_DB_PATH
+                conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+            em_rows = conn.execute("SELECT email_address FROM fmcsa.leads WHERE dot_number=?", (dot_number,)).fetchall()
+            ts_dl = now_iso()
+            conn.execute("CREATE TABLE IF NOT EXISTS blocklist (id INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT NOT NULL UNIQUE, kind TEXT NOT NULL DEFAULT 'email', reason TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)")
+            for em_row in em_rows:
+                em = (em_row["email_address"] if hasattr(em_row, "keys") else em_row[0] or "").strip().lower()
+                if em and "@" in em:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO blocklist(value,kind,reason,created_at) VALUES(?,?,?,?)",
+                        (em, "email", "deleted by operator (GDPR suppression-on-delete)", ts_dl),
+                    )
+        except Exception as exc:
+            print(f"delete-suppression error for dot {dot_number} (continuing with delete): {exc}", flush=True)
         conn.execute("DELETE FROM outreach_leads WHERE dot_number=?", (dot_number,))
         _audit(request, conn, "lead_delete", f"dot {dot_number}")
         conn.execute(

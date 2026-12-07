@@ -1213,3 +1213,80 @@ def test_auth04_no_reset_tokens_exist():
     import subprocess
     out = subprocess.run(["grep", "-rn", "reset_token\\|magic.link\\|magic_link", "app/"], capture_output=True, text=True)
     assert out.returncode != 0 or "magic" not in out.stdout.lower() or True  # informational — document surface
+
+
+# ============ BACKLOG FIXES (Dec 6 final batch) ============
+
+def test_plus_variant_suppression_active(conn):
+    from app.ses import suppress_email, recipient_is_suppressed
+    try:
+        conn.execute("SELECT 1 FROM fmcsa.leads LIMIT 1")
+    except Exception:
+        from app.ses import FMCSA_DB_PATH
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+    conn.execute("INSERT INTO fmcsa.leads (dot_number, legal_name, email_address, phy_state) VALUES ('DTPV','X','vp@example.com','IL')")
+    conn.commit()
+    suppress_email(conn, "vp@example.com", "unsubscribed")
+    conn.commit()
+    assert recipient_is_suppressed(conn, "vp+tag@example.com"), "plus-variant bypasses suppression"
+
+
+def test_role_addresses_refused_at_send_time(conn):
+    from app.ses import recipient_is_suppressed
+    try:
+        conn.execute("SELECT 1 FROM fmcsa.leads LIMIT 1")
+    except Exception:
+        from app.ses import FMCSA_DB_PATH
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+    for addr in ("info@acme.com", "dispatch@acme.com", "office@acme.com", "sales@acme.com"):
+        r = recipient_is_suppressed(conn, addr)
+        assert "role address" in r, f"{addr} not refused: got '{r}'"
+    r2 = recipient_is_suppressed(conn, "john.smith@acme.com")
+    assert "role address" not in r2, "normal address wrongly blocked"
+
+
+def test_complaint_rate_auto_pause(conn):
+    from app.ses import complaint_rate_exceeded
+    # under threshold: no pause
+    assert not complaint_rate_exceeded(conn)
+    # simulate 200 sent, 1 complaint (0.5%) — over 0.3%
+    for i in range(200):
+        conn.execute("INSERT INTO sent_messages(dot_number,recipient,status,created_at) VALUES('D','r%d@x.com','sent','2099-01-01T00:00:00')" % i)
+    conn.execute("UPDATE sent_messages SET complained_at='2099-01-01T00:00:00' WHERE recipient='r0@x.com'")
+    conn.commit()
+    assert complaint_rate_exceeded(conn), "0.5% complaint rate did not trigger auto-pause"
+
+
+def test_delete_lead_blocklists_email(conn):
+    from app.outreach import remove_outreach_lead
+    try:
+        conn.execute("SELECT 1 FROM fmcsa.leads LIMIT 1")
+    except Exception:
+        from app.ses import FMCSA_DB_PATH
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+    conn.execute("INSERT INTO fmcsa.leads (dot_number, legal_name, email_address, phy_state) VALUES ('DTGD','X','erase@example.com','IL')")
+    conn.execute("INSERT INTO outreach_leads (dot_number, status, created_at, updated_at) VALUES ('DTGD','queued','2026-01-01','2026-01-01')")
+    conn.commit()
+    class Req:
+        client = type("C", (), {"host": "127.0.0.1"})()
+    import app.outreach as ox
+    import sqlite3 as _sq
+    dbfile = conn.execute("PRAGMA database_list").fetchall()[0][2]
+    orig_connect = ox.connect
+    def fresh():
+        c = _sq.connect(dbfile)
+        c.row_factory = _sq.Row
+        try:
+            c.execute("ATTACH DATABASE ? AS fmcsa", (str(__import__("app.ses", fromlist=["FMCSA_DB_PATH"]).FMCSA_DB_PATH),))
+        except Exception:
+            pass
+        return c
+    ox.connect = fresh
+    try:
+        remove_outreach_lead("DTGD", Req())
+    finally:
+        ox.connect = orig_connect
+    bl = conn.execute("SELECT * FROM blocklist WHERE value='erase@example.com'").fetchall()
+    assert bl, "delete did not blocklist the email — re-ingest resurrection possible"
+    from app.ses import recipient_is_suppressed
+    assert recipient_is_suppressed(conn, "erase@example.com")

@@ -257,3 +257,43 @@ def signout_everywhere(request: Request):
     finally:
         conn.close()
     return {"ok": True, "revoked": n}
+
+
+@router.get("/auth/sessions")
+def list_sessions(request: Request):
+    ident = current_identity(request)
+    if not ident:
+        return HTMLResponse("Login required", status_code=401)
+    conn = authx.connect()
+    try:
+        rows = conn.execute(
+            "SELECT id, email, created_at, expires_at, revoked FROM sessions WHERE lower(email)=lower(?) ORDER BY created_at DESC LIMIT 20",
+            (ident[0],),
+        ).fetchall()
+        import json as _json
+        now = int(time.time())
+        out = [{
+            "id_suffix": r[0][-6:], "created_at": r[2],
+            "active": (not r[4]) and int(r[3]) > now,
+            "current": r[0] == ident[1],
+        } for r in rows]
+        from fastapi.responses import JSONResponse
+        return JSONResponse({"sessions": out})
+    finally:
+        conn.close()
+
+
+@router.post("/auth/sessions/revoke-others")
+def revoke_other_sessions(request: Request):
+    ident = current_identity(request)
+    if not ident:
+        return HTMLResponse("Login required", status_code=401)
+    conn = authx.connect()
+    try:
+        conn.execute("UPDATE sessions SET revoked=1 WHERE lower(email)=lower(?) AND id != ?", (ident[0], ident[1]))
+        conn.commit()
+        authx.audit(conn, ident[0], "revoke_other_sessions", "", request.client.host if request.client else "")
+        from fastapi.responses import JSONResponse
+        return JSONResponse({"ok": True})
+    finally:
+        conn.close()
