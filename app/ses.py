@@ -2833,7 +2833,7 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                         conn.execute("UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE id=?", ("authority status disabled: " + (ast_norm or "none"), ts_ar, claim["id"]))
                         # defer rather than retire: authorities can reactivate. without a bump the lead
                         # is due again next batch and churns claim/cancel indefinitely.
-                        conn.execute("UPDATE outreach_leads SET next_follow_up=date('now','+14 days'),updated_at=? WHERE dot_number=? AND status IN ('queued','follow_up')", (ts_ar, claim["dot_number"]))
+                        conn.execute("UPDATE outreach_leads SET next_follow_up=substr(clockts('+14 days'),1,10),updated_at=? WHERE dot_number=? AND status IN ('queued','follow_up')", (ts_ar, claim["dot_number"]))
                         conn.commit()
                         item.update({"status": "cancelled", "reason": "authority status disabled"})
                         processed.append(item)
@@ -2855,7 +2855,7 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                             ts_xs = now_iso()
                             conn.execute("UPDATE send_queue SET status='cancelled',error='excluded state',updated_at=? WHERE id=?", (ts_xs, claim["id"]))
                             conn.execute("INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)", (claim["dot_number"], "excluded_state_skip", "email", "send-time cancel: excluded state", ts_xs))
-                            conn.execute("UPDATE outreach_leads SET next_follow_up=date('now','+30 days'),updated_at=? WHERE dot_number=? AND status IN ('queued','follow_up')", (ts_xs, claim["dot_number"]))
+                            conn.execute("UPDATE outreach_leads SET next_follow_up=substr(clockts('+30 days'),1,10),updated_at=? WHERE dot_number=? AND status IN ('queued','follow_up')", (ts_xs, claim["dot_number"]))
                             conn.commit()
                             item.update({"status": "cancelled", "reason": "excluded state"})
                             processed.append(item)
