@@ -1715,11 +1715,14 @@ def test_bandit_thompson_selection():
     import sqlite3
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
-    conn.execute("CREATE TABLE sent_messages(template_id INTEGER, status TEXT, replied_at TEXT)")
-    for _ in range(200):
-        conn.execute("INSERT INTO sent_messages VALUES(1,'sent',NULL)")
-    for _ in range(200):
-        conn.execute("INSERT INTO sent_messages VALUES(2,'sent','2026-01-01')")
+    # realistic shape: replies are stamped on a LATER bump message, not the first touch —
+    # the bandit must still credit the first-touch variant (template 2 here) via attribution.
+    conn.execute("CREATE TABLE sent_messages(template_id INTEGER, status TEXT, replied_at TEXT, dot_number TEXT, step_order INTEGER)")
+    for i in range(200):
+        conn.execute("INSERT INTO sent_messages VALUES(1,'sent',NULL,?,'1')", (f"a{i}",))
+    for i in range(200):
+        conn.execute("INSERT INTO sent_messages VALUES(2,'sent',NULL,?,'1')", (f"b{i}",))
+        conn.execute("INSERT INTO sent_messages VALUES(99,'sent','2026-01-01',?,2)", (f"b{i}",))
     conn.commit()
     wins = sum(1 for _ in range(50) if ses.bandit_pick_variant(conn, 1, 2) == 2)
     assert wins >= 45, f"bandit should overwhelmingly pick proven winner, got {wins}/50"
