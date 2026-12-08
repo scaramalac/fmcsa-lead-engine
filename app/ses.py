@@ -3815,7 +3815,7 @@ def maybe_nightly_sanity() -> None:
         except Exception:
             pass
         failures = nightly_sql_sanity(conn)
-        conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('last_sql_sanity_date',?)", (today,))
+        conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('last_sql_sanity_date',?,clockts())", (today,))
         conn.commit()
         if failures:
             settings = ses_settings(conn)
@@ -3898,7 +3898,7 @@ def maybe_send_digest() -> None:
             return
         if send_morning_digest(conn, settings):
             try:
-                conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('last_digest_date',?)", (today,))
+                conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('last_digest_date',?,clockts())", (today,))
                 conn.commit()
             except Exception as exc:
                 print(f"DIGEST GUARD WRITE FAILED: {exc}", flush=True)
