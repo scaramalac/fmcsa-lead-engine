@@ -2863,10 +2863,49 @@ async function selectInboxThread(id, skipListRefresh) {
     <div class="thread-reply">
       <textarea id="threadReplyBox" rows="4" placeholder="Write a reply… (or generate an AI draft)"></textarea>
       <div style="display:flex;gap:8px;margin-top:6px"><button class="button primary" id="threadSendBtn" type="button">Send reply</button><span id="threadSendStatus" class="muted" style="align-self:center"></span></div>
-    </div>`;
+    </div>
+    ${r.dot_number ? `<div class="thread-sms">
+      <div style="display:flex;gap:8px;align-items:center"><button class="button secondary small" id="smsToggleBtn" type="button">Text message</button><span id="smsStatus" class="muted"></span></div>
+      <div id="smsBox" class="hidden" style="margin-top:6px">
+        <div id="smsHistory" style="max-height:120px;overflow-y:auto;font-size:12px;margin-bottom:6px"></div>
+        <div style="display:flex;gap:6px"><input id="smsInput" type="text" maxlength="300" placeholder="Text the carrier…" style="flex:1;padding:6px;border:1px solid var(--border,#444);border-radius:6px;background:var(--panel,#111);color:inherit"><button class="button secondary small" id="smsSendBtn" type="button">Send SMS</button></div>
+      </div>
+    </div>` : ''}`;
   const scroller = thread.querySelector('.thread-scroll');
   if (scroller) scroller.scrollTop = scroller.scrollHeight;
   if (window.innerWidth <= 900) thread.scrollIntoView({ block: 'start', behavior: 'smooth' });
+
+  const smsToggle = $('smsToggleBtn');
+  if (smsToggle && r.dot_number) {
+    const loadSmsHistory = async () => {
+      try {
+        const d = await fetchJson(`/api/sms/thread/${r.dot_number}`);
+        const hist = $('smsHistory');
+        if (hist) {
+          hist.innerHTML = (d.messages || []).map(m =>
+            `<div style="margin:3px 0"><span class="muted">${m.direction === 'out' ? 'You' : 'Them'} · ${esc(fmtCT(m.created_at, true) || '')}:</span> ${esc(m.body)}</div>`
+          ).join('') || '<div class="muted">No texts yet</div>';
+        }
+      } catch (e) {}
+    };
+    smsToggle.addEventListener('click', () => {
+      const box = $('smsBox');
+      if (box) { box.classList.toggle('hidden'); if (!box.classList.contains('hidden')) loadSmsHistory(); }
+    });
+    const smsSend = $('smsSendBtn');
+    if (smsSend) smsSend.addEventListener('click', async () => {
+      const inp = $('smsInput');
+      const body = (inp?.value || '').trim();
+      if (!body) return;
+      smsSend.disabled = true;
+      try {
+        const res = await postJson('/api/sms/send', {dot_number: r.dot_number, body});
+        if (res.ok) { inp.value = ''; $('smsStatus').textContent = 'SMS sent'; loadSmsHistory(); }
+        else $('smsStatus').textContent = 'SMS failed — check logs';
+      } catch (e) { $('smsStatus').textContent = e.message || 'SMS failed'; }
+      smsSend.disabled = false;
+    });
+  }
 
   thread.querySelectorAll('.inbox-cls-btn').forEach(btn => btn.addEventListener('click', async () => {
     btn.disabled = true;

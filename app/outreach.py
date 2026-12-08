@@ -1230,12 +1230,56 @@ async def create_inbound_lead(request: Request):
                 send_sms(conn, settings, f"INBOUND APPLICATION: {name} {phone} — filled the form on your site, warmest possible lead. Call now."[:300])
             except Exception:
                 pass
+            try:
+                from app.ses import send_lead_sms, lead_sms_warm_text, normalize_us_phone
+                e164 = normalize_us_phone(phone)
+                if e164:
+                    first = (name or "there").strip().split()[0].title() if (name or "").strip() else "there"
+                    send_lead_sms(conn, settings, f"inbound-{cur.lastrowid}", e164, lead_sms_warm_text("inbound_application", first), "inbound_application")
+            except Exception:
+                pass
         except Exception:
             pass
         return {"ok": True, "id": cur.lastrowid}
     finally:
         conn.close()
 
+
+
+
+@router.post("/api/sms/send")
+def api_send_lead_sms(payload: dict = Body(...)):
+    dot = (payload.get("dot_number") or "").strip()
+    body = (payload.get("body") or "").strip()[:300]
+    if not dot or not body:
+        raise HTTPException(status_code=400, detail="dot_number and body required")
+    conn = connect()
+    try:
+        settings = ses_settings(conn)
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        lead = conn.execute("SELECT phone, cell_phone FROM fmcsa.leads WHERE dot_number=?", (dot,)).fetchone()
+        if not lead:
+            raise HTTPException(status_code=404, detail="lead not found")
+        from app.ses import send_lead_sms, normalize_us_phone
+        phone = normalize_us_phone(lead["cell_phone"] or "") or normalize_us_phone(lead["phone"] or "")
+        if not phone:
+            raise HTTPException(status_code=422, detail="no valid US phone on file")
+        ok = send_lead_sms(conn, settings, dot, phone, body, "manual")
+        return {"ok": ok, "phone": phone[-4:].rjust(10, "*") if ok else ""}
+    finally:
+        conn.close()
+
+
+@router.get("/api/sms/thread/{dot_number}")
+def api_lead_sms_thread(dot_number: str):
+    conn = connect()
+    try:
+        from app.ses import ensure_sms_schema
+        ensure_sms_schema(conn)
+        rows = conn.execute("SELECT direction, body, status, created_at FROM lead_sms WHERE dot_number=? ORDER BY created_at LIMIT 100", (dot_number,)).fetchall()
+        return {"messages": [dict(r) for r in rows]}
+    finally:
+        conn.close()
 
 @router.get("/api/inbound-leads")
 def list_inbound_leads():

@@ -1792,3 +1792,40 @@ def test_verification_live_behavior():
         print("verification probe unavailable in test env:", e)
     finally:
         conn.close()
+
+
+def test_lead_sms_structure():
+    src = open("app/ses.py").read()
+    # never cold: auto-triggers exist only in positive-reply handling
+    i = src.find("def send_lead_sms")
+    seg = src[i:i + 2600]
+    assert "LEAD_SMS_DAILY_CAP" in seg, "cost cap missing"
+    assert "trigger_kind" in seg and "dup" in seg, "auto dedupe missing"
+    # phone validation rejects bad numbers
+    from app.ses import normalize_us_phone, lead_sms_warm_text
+    assert normalize_us_phone("(858) 283-9390") == "+18582839390"
+    assert normalize_us_phone("12345") == ""
+    assert normalize_us_phone("0112345678") == ""
+    assert normalize_us_phone("") == ""
+    # opt-out language present in every warm auto-text
+    assert "STOP" in lead_sms_warm_text("positive_reply", "John")
+    assert "STOP" in lead_sms_warm_text("inbound_application", "John")
+
+
+def test_lead_sms_never_cold():
+    """auto sms triggers must only fire on positive replies / inbound applications, never cold."""
+    src = open("app/ses.py").read()
+    assert 'trigger_kind != "manual"' in src
+    # auto trigger is inside handle_positive_reply only
+    i = src.find("def handle_positive_reply")
+    seg = src[i:i + 4200]
+    assert 'send_lead_sms(conn, settings, reply_dot' in seg
+    # no send_lead_sms call in the cold-queue path
+    j = src.find("def auto_queue_leads")
+    k = src.find("def enqueue_due_funnel_steps")
+    cold = src[j:j + 4000] + src[k:k + 4000]
+    assert "send_lead_sms" not in cold
+    # inbound application text fires in outreach.py inbound path
+    osrc = open("app/outreach.py").read()
+    assert '"inbound_application"' in osrc
+    assert "/api/sms/send" in osrc

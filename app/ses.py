@@ -4824,6 +4824,90 @@ def extract_phone_from_text(text: str) -> str:
     return m.group(0).strip() if m else ""
 
 
+def ensure_sms_schema(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS lead_sms(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, dot_number TEXT NOT NULL, phone TEXT NOT NULL,
+            direction TEXT NOT NULL DEFAULT 'out', body TEXT NOT NULL, trigger_kind TEXT NOT NULL DEFAULT 'manual',
+            status TEXT NOT NULL DEFAULT 'sent', created_at TEXT NOT NULL
+        )"""
+    )
+
+
+def extract_first_name_from_text(text: str) -> str:
+    """Best-effort first name from a reply's sign-off (lines like 'Thanks, John' or trailing 'John')."""
+    t = (text or "").strip()
+    if not t:
+        return ""
+    for m in re.finditer(r"(?:thanks|thank you|best|regards|sincerely)[,\s]+([A-Z][a-z]{1,20})", t, re.IGNORECASE):
+        return m.group(1).title()
+    tail = t[-200:].strip().split()
+    if tail and re.fullmatch(r"[A-Z][a-z]{1,20}", tail[-1]):
+        return tail[-1]
+    return ""
+
+
+def normalize_us_phone(raw: str) -> str:
+    """US E.164 or ''. Rejects anything that isn't a plausible US mobile/landline."""
+    digits = re.sub(r"\D", "", raw or "")
+    if len(digits) == 11 and digits.startswith("1"):
+        digits = digits[1:]
+    if len(digits) != 10:
+        return ""
+    if digits[0] in "01" or digits[3] in "01":
+        return ""  # invalid NPA/NXX
+    return "+1" + digits
+
+
+LEAD_SMS_DAILY_CAP = 100
+
+
+def send_lead_sms(conn: sqlite3.Connection, settings: dict[str, str], dot: str, phone: str, body: str, trigger_kind: str = "manual") -> bool:
+    """Text a warm lead via SNS. Guards: valid US number, one auto-text per trigger per lead,
+    global daily cost cap. Only ever used for leads with an established relationship
+    (they replied or applied) — never cold."""
+    ensure_sms_schema(conn)
+    e164 = normalize_us_phone(phone)
+    if not e164:
+        return False
+    try:
+        if trigger_kind != "manual":
+            dup = conn.execute("SELECT 1 FROM lead_sms WHERE dot_number=? AND trigger_kind=? AND direction='out' LIMIT 1", (dot, trigger_kind)).fetchone()
+            if dup:
+                return False
+        today = date.today().isoformat()
+        used = int(conn.execute("SELECT count(*) FROM lead_sms WHERE direction='out' AND substr(created_at,1,10)=?", (today,)).fetchone()[0] or 0)
+        if used >= LEAD_SMS_DAILY_CAP:
+            print("LEAD SMS daily cap reached — skipping", flush=True)
+            return False
+        import boto3, os as _os
+        client = boto3.client(
+            "sns",
+            region_name=settings.get("region") or "us-east-2",
+            aws_access_key_id=_os.environ.get("AWS_ACCESS_KEY_ID"),
+            aws_secret_access_key=_os.environ.get("AWS_SECRET_ACCESS_KEY"),
+        )
+        client.publish(PhoneNumber=e164, Message=body[:320])
+        conn.execute(
+            "INSERT INTO lead_sms(dot_number,phone,direction,body,trigger_kind,status,created_at) VALUES(?,?,?,?,?,?,?)",
+            (dot, e164, "out", body[:320], trigger_kind, "sent", now_iso()),
+        )
+        conn.commit()
+        return True
+    except Exception as exc:
+        print(f"LEAD SMS FAILURE: {type(exc).__name__}: {exc}", flush=True)
+        return False
+
+
+def lead_sms_warm_text(kind: str, first: str) -> str:
+    if kind == "positive_reply":
+        return (f"Hi {first}, this is Stan with Truck Provider — thanks for your reply! "
+                f"I just sent the full details to your email. Happy to answer questions here or there. "
+                f"Reply STOP to opt out.")[:300]
+    return (f"Hi {first}, thanks for your application to Truck Provider — we received it "
+            f"and will be in touch very shortly. Reply STOP to opt out.")[:300]
+
+
 def handle_positive_reply(conn: sqlite3.Connection, settings: dict[str, str], reply_dot: str, sender: str, snippet: str) -> None:
     """Shared hot-lead automation for positive replies, regardless of ingest path:
     instant operator notification + positive-branch enrollment + call task."""
@@ -4855,6 +4939,14 @@ def handle_positive_reply(conn: sqlite3.Connection, settings: dict[str, str], re
         send_sms(conn, settings, f"HOT REPLY: {cname} {cphone} — positive reply just in, call now. Portal inbox has details."[:300])
     except Exception as _se:
         print(f"HOT REPLY SMS ERROR: {_se}", flush=True)
+    try:
+        lead_phone = normalize_us_phone(cphone)
+        if lead_phone:
+            first = extract_first_name_from_text(snippet) or "there"
+            if send_lead_sms(conn, settings, reply_dot, lead_phone, lead_sms_warm_text("positive_reply", first), "positive_reply"):
+                record_event(conn, reply_dot, "lead_sms_sent", "sms", None, None, "auto-texted warm lead after positive reply")
+    except Exception as _le:
+        print(f"LEAD SMS AUTO ERROR: {_le}", flush=True)
     try:
         lead_row = conn.execute("SELECT sequence_id FROM outreach_leads WHERE dot_number=?", (reply_dot,)).fetchone()
         pos_branch = None
