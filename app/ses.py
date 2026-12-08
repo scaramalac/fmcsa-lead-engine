@@ -3015,9 +3015,14 @@ def bandit_pick_variant(conn: sqlite3.Connection, id_a: int, id_b: int) -> int:
     distribution and pick the winner — automatically favors proven templates while still
     exploring uncertain ones. Prior Beta(1,1) = uniform; evidence accrues per send."""
     def params(tid: int) -> tuple[float, float]:
+        # reward must credit the first-touch variant for ANY downstream reply — replies are
+        # stamped on the latest sent message (usually the bump), so naive per-template reply
+        # counts starve first touches of their own reward and the bandit never converges.
         try:
             r = conn.execute(
-                "SELECT count(*) s, sum(case when replied_at is not null then 1 else 0 end) rp FROM sent_messages WHERE template_id=? AND status='sent'",
+                """SELECT count(*) s,
+                     sum(case when EXISTS (SELECT 1 FROM sent_messages r2 WHERE r2.dot_number=sm.dot_number AND r2.replied_at IS NOT NULL) then 1 else 0 end) rp
+                   FROM sent_messages sm WHERE sm.template_id=? AND sm.status='sent' AND sm.step_order<=1""",
                 (tid,),
             ).fetchone()
             sent = int(r["s"] or 0)
