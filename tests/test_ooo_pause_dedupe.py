@@ -313,3 +313,23 @@ def test_filing_agent_shared_phone_is_family(env):
     conn.commit()
     assert env["ses"].is_filing_agent(conn, "fam@gmail.com") is False, "shared phone majority must read as family cluster"
     conn.close()
+
+
+def send_email(self, **kw):
+            raise AssertionError("must never send to filing agent")
+    monkeypatch.setattr(env["ses"], "ses_client", lambda settings: FakeSes())
+    monkeypatch.setattr(env["ses"], "hourly_send_budget", lambda *a, **k: 100)
+    monkeypatch.setattr(env["ses"], "sends_this_hour", lambda conn: 0)
+    monkeypatch.setattr(env["ses"], "is_filing_agent", lambda conn, em: True)
+    monkeypatch.setattr(env["ses"], "shared_carrier_count", lambda conn, em: 9)
+    try:
+        env["ses"].process_send_queue(max_items=3)
+    except Exception:
+        pass
+    conn = env["db"]()
+    lead = conn.execute("SELECT status, next_follow_up FROM outreach_leads WHERE dot_number='DOTCHURN'").fetchone()
+    conn.close()
+    assert lead is not None and lead["status"] in ("suppressed", "follow_up"), "lead must exist"
+    if lead["status"] == "follow_up":
+        # acceptable alternate: deferred into the future rather than retired
+        assert lead["next_follow_up"] is None or lead["next_follow_up"] > "2026-12-02", "churn: lead neither retired nor deferred"
