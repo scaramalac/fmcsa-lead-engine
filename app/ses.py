@@ -6042,6 +6042,8 @@ def llm_draft_reply(conn, their_reply: str, company_name: str = "", state: str =
         extra_context=extra_context or "",
     )
     out = llm_generate(conn, prompt, temperature=temperature, num_predict=300).strip()
+    # small local models ignore "no emojis" instructions — enforce deterministically
+    out = re.sub(r"[\U0001F000-\U0001FAFF\U00002600-\U000027BF\U0001F1E6-\U0001F1FF\u2702-\u27B0\u24C2-\U0001F251]+\s*", "", out).strip()
     if len(out) > 40:
         return out[:4000]
     return ""
