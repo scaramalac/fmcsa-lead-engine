@@ -1187,6 +1187,7 @@ def send_now(payload: dict[str, Any], request: Request):
             )
         }
         queue_candidates: list[dict[str, Any]] = []
+        seen_batch: set[str] = set()
         for dot in dots:
             lead = leads.get(dot)
             if not lead:
@@ -1202,6 +1203,12 @@ def send_now(payload: dict[str, Any], request: Request):
                 result["skipped"] += 1
                 result["items"].append({"dot_number": dot, "status": "skipped", "reason": "missing email"})
                 continue
+            em_low = (email or "").lower()
+            if em_low in seen_batch:
+                result["skipped"] += 1
+                result["items"].append({"dot_number": dot, "status": "skipped", "reason": "duplicate: repeated in this batch"})
+                continue
+            seen_batch.add(em_low)
             pending_dupe = conn.execute(
                 "SELECT id FROM send_queue WHERE lower(recipient)=lower(?) AND status IN ('pending','processing') LIMIT 1",
                 (email,),
