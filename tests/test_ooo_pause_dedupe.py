@@ -253,3 +253,63 @@ def test_send_time_filing_agent_cancel(monkeypatch, tmp_path):
     assert ses.is_filing_agent(conn, "normal@carrier.com") is False
     assert ses.shared_carrier_count(conn, "agent@shared.com") == 5
     conn.close()
+
+
+def test_filing_agent_zip_only_majority_is_still_agent(env):
+    """Zip-only overlap must NOT count as family evidence — unrelated carriers hiring a local
+    filing agent cluster in the same metro zips (johnlollio@aol.com regression)."""
+    conn = env["db"]()
+    env["ses"]._ensure_schema(conn)
+    fconn = sqlite3.connect(str(env["odb"]).replace("outreach.db", "fmcsa.db"))
+    try:
+        fconn.execute("ALTER TABLE leads ADD COLUMN company_officer TEXT")
+    except Exception:
+        pass
+    try:
+        fconn.execute("ALTER TABLE leads ADD COLUMN phy_zip TEXT")
+    except Exception:
+        pass
+    try:
+        fconn.execute("ALTER TABLE leads ADD COLUMN phone TEXT")
+    except Exception:
+        pass
+    rows = [
+        ("DOTZ1", "zipagent@aol.com", "W AND W TRUCKING", "WILLIAM WORLEY", "7343075099", "48180"),
+        ("DOTZ2", "zipagent@aol.com", "CHAMOS TOWING", "EDGAR REINA", "5864439479", "48210"),
+        ("DOTZ3", "zipagent@aol.com", "R CLAY LLC", "ROBERT CLAY", "7343896146", "48174"),
+        ("DOTZ4", "zipagent@aol.com", "W L BOWLES", "RUTH BOWLES", "7345952902", "48174"),
+    ]
+    for dot, em, nm, off, ph, z in rows:
+        fconn.execute("INSERT OR IGNORE INTO leads(dot_number,email_address,legal_name,phy_state,power_units,company_officer,phy_zip,phone) VALUES(?,?,?,?,1,?,?,?)", (dot, em, nm, "MI", off, z, ph))
+    fconn.commit()
+    fconn.close()
+    conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('shared_address_threshold','3','2026-12-04')")
+    conn.commit()
+    assert env["ses"].is_filing_agent(conn, "zipagent@aol.com") is True, "shared zip alone must not make unrelated carriers a family"
+    conn.close()
+
+
+def test_filing_agent_shared_phone_is_family(env):
+    """Shared phone across majority of carriers sharing one email = family cluster, NOT agent
+    (bartolorodezno92@gmail.com regression — these are prime targets, must not be skipped)."""
+    conn = env["db"]()
+    env["ses"]._ensure_schema(conn)
+    fconn = sqlite3.connect(str(env["odb"]).replace("outreach.db", "fmcsa.db"))
+    for col in ("company_officer", "phy_zip", "phone", "cell_phone"):
+        try:
+            fconn.execute(f"ALTER TABLE leads ADD COLUMN {col} TEXT")
+        except Exception:
+            pass
+    rows = [
+        ("DOTFAM1", "fam@gmail.com", "ARIEL TRUCKING", "ARIEL EUGELLES", "8326827537", "77373"),
+        ("DOTFAM2", "fam@gmail.com", "BARTOLOME TRUCKING", "BARTOLOME RODEZNO", "8326827537", "77373"),
+        ("DOTFAM3", "fam@gmail.com", "YURISANDRA TRUCKING", "YURISANDRA PUERTO", "8326826537", "77014"),
+    ]
+    for dot, em, nm, off, ph, z in rows:
+        fconn.execute("INSERT OR IGNORE INTO leads(dot_number,email_address,legal_name,phy_state,power_units,company_officer,phy_zip,phone) VALUES(?,?,?,?,1,?,?,?)", (dot, em, nm, "TX", off, z, ph))
+    fconn.commit()
+    fconn.close()
+    conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('shared_address_threshold','3','2026-12-04')")
+    conn.commit()
+    assert env["ses"].is_filing_agent(conn, "fam@gmail.com") is False, "shared phone majority must read as family cluster"
+    conn.close()
