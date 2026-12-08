@@ -3459,10 +3459,14 @@ def auto_queue_leads() -> int:
                 if prior:
                     continue
                 skey = _status_key(lead["authority_status"] if "authority_status" in lead.keys() else "")
+                # registry can carry duplicate rows for one dot across refreshes — INSERT OR IGNORE
+                # plus a change-count check keeps one bad apple from aborting the whole batch
                 conn.execute(
-                    "INSERT INTO outreach_leads(dot_number,status,assigned_campaign,sequence_id,current_step,notes,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                    "INSERT OR IGNORE INTO outreach_leads(dot_number,status,assigned_campaign,sequence_id,current_step,notes,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
                     (dot, "queued", "auto", seq_for(skey), 0, "auto-queued", ts, ts),
                 )
+                if conn.execute("SELECT changes()").fetchone()[0] == 0:
+                    continue
                 conn.execute(
                     "INSERT INTO outreach_events(dot_number,event_type,channel,sequence_id,notes,created_at) VALUES(?,?,?,?,?,?)",
                     (dot, "auto_queued", "email", seq_for(skey), f"auto-pipeline replenishment ({skey})", ts),
