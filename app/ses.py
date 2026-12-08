@@ -3422,7 +3422,7 @@ def auto_queue_leads() -> int:
             if "state_scores" not in locals():
                 state_scores = state_engagement_scores(conn)
                 if state_scores:
-                    order_parts = ",".join("WHEN '%s' THEN %.5f" % (st.replace("'", ""), sc) for st, sc in sorted(state_scores.items(), key=lambda kv: -kv[1])[:60])
+                    order_parts = " ".join("WHEN '%s' THEN %.5f" % (st.replace("'", ""), sc) for st, sc in sorted(state_scores.items(), key=lambda kv: -kv[1])[:60])
                     state_order_sql = "CASE upper(coalesce(l.phy_state,'')) " + order_parts + " ELSE 0 END DESC, "
                 else:
                     state_order_sql = ""
@@ -3624,11 +3624,17 @@ def maybe_auto_queue() -> None:
         today = date.today().isoformat()
         if (get_setting(conn, "last_auto_queue_date") or "") == today:
             return
-        conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('last_auto_queue_date',?,clockts())", (today,))
-        conn.commit()
     finally:
         conn.close()
-    auto_queue_leads()
+    added = auto_queue_leads()
+    # write the date guard only after the run completes — writing it first meant a
+    # failure silently skipped the whole day with zero retries (happened Dec 8).
+    conn2 = connect()
+    try:
+        conn2.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('last_auto_queue_date',?,clockts())", (today,))
+        conn2.commit()
+    finally:
+        conn2.close()
     nurture_sweep()
     reengagement_sweep()
     positive_escalation()
