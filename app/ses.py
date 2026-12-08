@@ -4889,7 +4889,7 @@ def send_lead_sms(conn: sqlite3.Connection, settings: dict[str, str], dot: str, 
             aws_access_key_id=_os.environ.get("AWS_ACCESS_KEY_ID"),
             aws_secret_access_key=_os.environ.get("AWS_SECRET_ACCESS_KEY"),
         )
-        client.publish(PhoneNumber=e164, Message=body[:320])
+        client.publish(PhoneNumber=e164, Message=body[:320], MessageAttributes={'AWS.SNS.SMS.SMSType': {'DataType': 'String', 'StringValue': 'Transactional'}})
         conn.execute(
             "INSERT INTO lead_sms(dot_number,phone,direction,body,trigger_kind,status,created_at) VALUES(?,?,?,?,?,?,?)",
             (dot, e164, "out", body[:320], trigger_kind, "sent", now_iso()),

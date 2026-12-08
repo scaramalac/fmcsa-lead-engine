@@ -62,7 +62,7 @@ def send_sms(conn, settings, message: str) -> bool:
             aws_access_key_id=os.environ.get("AWS_ACCESS_KEY_ID"),
             aws_secret_access_key=os.environ.get("AWS_SECRET_ACCESS_KEY"),
         )
-        client.publish(PhoneNumber=number, Message=message[:320])
+        client.publish(PhoneNumber=number, Message=message[:320], MessageAttributes={'AWS.SNS.SMS.SMSType': {'DataType': 'String', 'StringValue': 'Transactional'}})
         return True
     except Exception as exc:
         print(f"SMS ALERT FAILURE: {type(exc).__name__}: {exc}", flush=True)
