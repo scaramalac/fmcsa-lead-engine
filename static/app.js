@@ -2427,14 +2427,14 @@ window.loadPostmaster = loadPostmaster;
       if (n && n.view) switchView(n.view);
       if (n && n.reply_id) {
         setTimeout(() => {
-          let row = document.querySelector('.inbox-item[data-id="' + n.reply_id + '"]');
+          let row = document.querySelector('.reply-row[data-reply-id="' + n.reply_id + '"]');
           if (!row) {
             // reply may be hidden by the active classification filter — switch to All and retry once
             const allBtn = document.querySelector('.inbox-filter[data-filter=""]');
             if (allBtn && !allBtn.classList.contains('active')) {
               allBtn.click();
               setTimeout(() => {
-                const r2 = document.querySelector('.inbox-item[data-id="' + n.reply_id + '"]');
+                const r2 = document.querySelector('.reply-row[data-reply-id="' + n.reply_id + '"]');
                 if (r2) {
                   r2.scrollIntoView({ behavior: 'smooth', block: 'center' });
                   selectInboxThread(Number(n.reply_id), true);
