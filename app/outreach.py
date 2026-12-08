@@ -543,7 +543,7 @@ def notifications(hours: int = 72):
                     conn.execute("ATTACH DATABASE ? AS fmcsa", (fmcsa_path,))
                     tbl = conn.execute("SELECT name FROM fmcsa.sqlite_master WHERE type='table' AND name='status_history'").fetchone()
                     if tbl:
-                        for r in conn.execute(
+                        act_rows = conn.execute(
                             """SELECT sh.dot_number, sh.changed_at, l.legal_name FROM fmcsa.status_history sh
                                JOIN outreach_leads ol ON ol.dot_number = sh.dot_number
                                LEFT JOIN fmcsa.leads l ON l.dot_number = sh.dot_number
@@ -552,8 +552,13 @@ def notifications(hours: int = 72):
                                  AND sh.changed_at >= clockts(?)
                                ORDER BY sh.changed_at DESC LIMIT 20""",
                             (cutoff,),
-                        ):
+                        ).fetchall()
+                        # collapse into one summary line — individually these bury replies in noise
+                        if len(act_rows) == 1:
+                            r = act_rows[0]
                             items.append({"type": "status_change", "text": f"Authority went ACTIVE: {r[2] or r[0]} (was Pending)", "dot": r[0], "ts": r[1], "view": "pipelineView"})
+                        elif act_rows:
+                            items.append({"type": "status_change", "text": f"{len(act_rows)} carriers' authorities went ACTIVE — already auto-queued", "dot": act_rows[0][0], "ts": act_rows[0][1], "view": "pipelineView"})
         except Exception:
             pass
         try:
