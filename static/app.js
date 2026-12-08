@@ -2732,12 +2732,21 @@ function startInboxAutoPoll() {
   if (inboxPollTimer) return;
   inboxPollTimer = setInterval(async () => {
     try {
-      const sec = document.getElementById('inboxView');
-      if (!sec || sec.classList.contains('hidden')) return;
-      // cheap check: only re-render when the newest reply actually changed
+      // cheap check runs in ANY view: new-reply awareness portal-wide
       const latest = await fetchJson('/api/ses/replies?limit=1');
       const topId = latest.rows && latest.rows.length ? String(latest.rows[0].id) : '';
       const curId = (typeof inboxRows !== 'undefined' && inboxRows && inboxRows.length) ? String(inboxRows[0].id) : '';
+      const isNew = topId && curId && topId !== curId;
+      const sec = document.getElementById('inboxView');
+      const inboxVisible = sec && !sec.classList.contains('hidden');
+      if (!inboxVisible) {
+        if (isNew) {
+          showToast('New reply arrived — check the inbox');
+          const nt = document.querySelector('[data-view="inboxView"]');
+          if (nt) nt.classList.add('has-new');
+        }
+        return;
+      }
       if (topId && topId === curId) return;
       const list = $('inboxList');
       const scrollPos = list ? list.scrollTop : 0;
@@ -2766,6 +2775,7 @@ if (document.readyState === 'loading') {
 async function loadInbox() {
   const list = $('inboxList');
   if (!list) return;
+  document.querySelectorAll('.has-new').forEach(el => el.classList.remove('has-new'));
   const data = await fetchJson('/api/ses/replies?limit=200');
   inboxRows = (data.rows || []).filter(r => {
     const cls = (r.classification || '').toLowerCase();

@@ -966,3 +966,6 @@ html.dark .health-red { background: #4c1d1d; color: #fca5a5; }
 @media (max-width: 900px) { .app-nav.nav-open #navClose { display: block; } }
 
 .reply-flash { outline: 2px solid #f59e0b; outline-offset: 2px; border-radius: 6px; transition: outline-color .4s; }
+
+.nav-tab.has-new, .mtab.has-new { position: relative; }
+.nav-tab.has-new::after, .mtab.has-new::after { content: ''; position: absolute; top: 6px; right: 6px; width: 8px; height: 8px; border-radius: 50%; background: #ef4444; }
