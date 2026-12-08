@@ -2839,8 +2839,8 @@ async function selectInboxThread(id, skipListRefresh) {
     convo = c.messages || [];
   } catch (e) {}
   const convoHtml = convo.length ? convo.map(m => `
-    <div class="thread-msg ${m.direction === 'out' ? 'thread-out' : 'thread-in'}">
-      <div class="thread-meta">${m.direction === 'out' ? 'You' : esc(m.sender || r.sender)} · ${esc(fmtCT(m.created_at, true) || '')}</div>
+    <div class="thread-msg ${m.direction === 'out' ? 'thread-out' : 'thread-in'}"${m.channel === 'sms' ? ' style="border-left:3px solid #22c55e"' : ''}>
+      <div class="thread-meta">${m.channel === 'sms' ? 'SMS · ' : ''}${m.direction === 'out' ? 'You' : esc(m.sender || r.sender)} · ${esc(fmtCT(m.created_at, true) || '')}</div>
       <div class="thread-body">${esc((m.body || m.snippet || '').slice(0, 30000))}</div>
     </div>`).join('') : `<div class="thread-msg thread-in"><div class="thread-meta">${esc(r.sender)} · ${esc(fmtCT(r.created_at, true))}</div><div class="thread-body">${esc(r.body || r.snippet || '')}</div></div>`;
 

@@ -5471,6 +5471,12 @@ def reply_conversation(reply_id: int):
             messages.append({"direction": "out", "subject": sm["subject"], "body": sm["body"], "created_at": sm["created_at"], "step_order": sm["step_order"], "sender": "you"})
         for rp in inbound:
             messages.append({"direction": "in", "subject": rp["subject"], "body": rp["body"] or rp["snippet"], "created_at": rp["created_at"], "sender": rp["sender"]})
+        try:
+            ensure_sms_schema(conn)
+            for sms in rows(conn, "SELECT direction, body, created_at FROM lead_sms WHERE dot_number=? ORDER BY created_at ASC LIMIT 100", (reply["dot_number"],)):
+                messages.append({"direction": sms["direction"], "subject": "SMS", "body": sms["body"], "created_at": sms["created_at"], "sender": "you (sms)" if sms["direction"] == "out" else reply["sender"], "channel": "sms"})
+        except Exception:
+            pass
         messages.sort(key=lambda m: m.get("created_at") or "")
         return {"messages": messages, "reply": {"subject": reply["subject"], "body": reply["body"], "created_at": reply["created_at"], "from_email": reply["sender"]}}
     finally:
