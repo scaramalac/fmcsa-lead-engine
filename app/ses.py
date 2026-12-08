@@ -2009,7 +2009,9 @@ def is_filing_agent(conn: sqlite3.Connection, email: str) -> bool:
     phones = [norm_phone(r["phone"]) or norm_phone(r["cell_phone"]) for r in rows]
     officers = [re.sub(r"\s+", " ", (r["company_officer"] or "").strip().lower()) for r in rows]
     zips = [(r["phy_zip"] or "").strip()[:5] for r in rows]
-    if majority(phones) or majority(officers) or majority(zips):
+    # zip is deliberately NOT standalone family evidence: unrelated carriers hiring a local
+    # filing agent cluster in the same metro zips. only shared phone/officer prove family.
+    if majority(phones) or majority(officers):
         return False  # same-owner family cluster — these are prime targets, not agents
     return True
 
