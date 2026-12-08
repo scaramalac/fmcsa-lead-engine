@@ -2727,6 +2727,42 @@ async function loadSendHealth() {
   }
 }
 
+let inboxPollTimer = null;
+function startInboxAutoPoll() {
+  if (inboxPollTimer) return;
+  inboxPollTimer = setInterval(async () => {
+    try {
+      const sec = document.getElementById('inboxView');
+      if (!sec || sec.classList.contains('hidden')) return;
+      // cheap check: only re-render when the newest reply actually changed
+      const latest = await fetchJson('/api/ses/replies?limit=1');
+      const topId = latest.rows && latest.rows.length ? String(latest.rows[0].id) : '';
+      const curId = (typeof inboxRows !== 'undefined' && inboxRows && inboxRows.length) ? String(inboxRows[0].id) : '';
+      if (topId && topId === curId) return;
+      const list = $('inboxList');
+      const scrollPos = list ? list.scrollTop : 0;
+      const openItem = document.querySelector('.inbox-item.active');
+      const openId = openItem ? openItem.dataset.id : null;
+      await loadInbox();
+      if (list) list.scrollTop = scrollPos;
+      if (openId) {
+        const stillThere = document.querySelector(`.inbox-item[data-id="${openId}"]`);
+        if (stillThere) {
+          stillThere.classList.add('active');
+          selectInboxThread(Number(openId), true);
+        }
+      }
+      if (topId && curId && topId !== curId) showToast('New reply arrived');
+    } catch (e) { /* silent background poll */ }
+  }, 60000);
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', startInboxAutoPoll);
+} else {
+  startInboxAutoPoll();
+}
+
 async function loadInbox() {
   const list = $('inboxList');
   if (!list) return;
