@@ -2810,6 +2810,16 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                         (ts_fa, claim["id"]),
                     )
                     conn.execute("INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)", (claim["dot_number"], "filing_agent_skip", "email", f"send-time cancel: shared address ({n_shared} carriers)", ts_fa))
+                    # retire the lead so it never re-enters the queue — otherwise it churns
+                    # through claim/cancel every batch forever
+                    conn.execute(
+                        "UPDATE outreach_leads SET status='suppressed',next_follow_up=NULL,updated_at=? WHERE dot_number=? AND status IN ('queued','follow_up','positive')",
+                        (ts_fa, claim["dot_number"]),
+                    )
+                    conn.execute(
+                        "UPDATE send_queue SET status='cancelled',error='filing agent: shared address',updated_at=? WHERE dot_number=? AND status='pending'",
+                        (ts_fa, claim["dot_number"]),
+                    )
                     conn.commit()
                     item.update({"status": "cancelled", "reason": "filing agent shared address"})
                     processed.append(item)
