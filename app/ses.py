@@ -3051,7 +3051,9 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
             WHERE ol.sequence_id IS NOT NULL
               AND ol.status IN ('queued','follow_up','positive')
               AND coalesce(ol.next_follow_up, substr(clockts(),1,10)) <= substr(clockts(),1,10)
-            ORDER BY (ol.status='positive') DESC, coalesce(ol.next_follow_up, substr(clockts(),1,10)) ASC
+            ORDER BY (ol.status='positive') DESC,
+              (SELECT count(*) FROM sent_messages smx WHERE smx.dot_number=ol.dot_number AND smx.opened_at IS NOT NULL AND coalesce(smx.bot_open,0)=0) > 0 DESC,
+              coalesce(ol.next_follow_up, substr(clockts(),1,10)) ASC
             LIMIT ?
             """,
             (batch * 4,),
