@@ -1566,7 +1566,7 @@ def pick_sender_account(conn: sqlite3.Connection, settings: dict[str, str], slac
 
 def status_aware_first_line(company: str, state: str, authority_status: str) -> str:
     """Spintax first line that never claims the carrier is brand-new unless they are."""
-    comp = company or "your company"
+    comp = _sentence_case_company(company) or "your company"
     where = (" in " + state) if state else ""
     st = (authority_status or "").strip().lower()
     if st in ("active", "pending", ""):
