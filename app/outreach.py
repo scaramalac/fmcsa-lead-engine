@@ -1076,6 +1076,7 @@ def render_text(text: str, lead: dict[str, Any], extra: dict[str, Any] | None = 
         {
             "company_name": smart_case(lead.get("legal_name") or "") or "your company",
             "officer_first_name": first_name(lead.get("company_officer")),
+            "first_name": first_name(lead.get("company_officer")),
             "state": lead.get("phy_state") or "your state",
             "sender_name": (extra or {}).get("sender_name") or "Stan",
             "previous_subject": (extra or {}).get("previous_subject") or "Quick question",
