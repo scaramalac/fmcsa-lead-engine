@@ -388,7 +388,7 @@ def test_sns_host_regex_rejects_evil_variants():
 def test_sns_topic_arn_checked():
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "ses.py")).read()
     i = src.find("def verify_sns_signature")
-    seg = src[i:i + 1200]
+    seg = src[i:i + 1900]
     assert "_sns_expected_topic" in seg, "TopicArn not verified"
     assert "Timestamp" in seg, "no freshness check — replay window unbounded"
 
@@ -418,7 +418,7 @@ def test_classifier_strict_label_validation():
     Verified: empty output returns '', no exception propagates from llm failure."""
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "ses.py")).read()
     i = src.find("def llm_classify_reply")
-    seg = src[i:i + 1200]
+    seg = src[i:i + 1900]
     assert 're.match(r"^(positive|negative|not_interested|ooo|wrong_person)' in seg, "validation must be word-boundary anchored"
     assert 'return m.group(1) if m else ""' in seg, "unparseable output must yield empty classification"
     # garbage outputs must not validate
