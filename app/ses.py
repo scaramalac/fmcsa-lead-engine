@@ -3922,6 +3922,17 @@ def send_morning_digest(conn: sqlite3.Connection, settings: dict[str, str]) -> b
     inbound = conn.execute("SELECT count(*) c FROM inbound_leads WHERE substr(created_at,1,10)=?", (yesterday,)).fetchone()["c"]
     inbound_new = conn.execute("SELECT count(*) c FROM inbound_leads WHERE status='new'").fetchone()["c"]
     replies_y = conn.execute("SELECT count(*) c FROM replies WHERE substr(created_at,1,10)=?", (yesterday,)).fetchone()["c"]
+    positive_y = conn.execute("SELECT count(*) c FROM replies WHERE classification='positive' AND substr(created_at,1,10)=?", (yesterday,)).fetchone()["c"]
+    try:
+        accts = rows(conn, "SELECT * FROM sender_accounts WHERE enabled=1")
+        eff_cap = sum(effective_daily_cap(dict(a)) for a in accts)
+    except Exception:
+        eff_cap = 0
+    try:
+        min_ramp = conn.execute("SELECT min(ramp_start) mr, count(*) c FROM sender_accounts WHERE enabled=1 AND warmup_enabled=1 AND coalesce(ramp_start,'')!=''").fetchone()
+        ramp_days = (date.today() - date.fromisoformat(min_ramp["mr"])).days if min_ramp and min_ramp["mr"] else 0
+    except Exception:
+        ramp_days = 0
     unclassified = conn.execute("SELECT count(*) c FROM replies WHERE coalesce(classification,'')=''").fetchone()["c"]
     complaints = conn.execute("SELECT count(*) c FROM sent_messages WHERE complained_at IS NOT NULL").fetchone()["c"]
     hot_leads_digest = rows(
@@ -3958,7 +3969,7 @@ def send_morning_digest(conn: sqlite3.Connection, settings: dict[str, str]) -> b
         f"Yesterday ({yesterday}):",
         f"  Sent: {sent}",
         f"  Opened: {opened} ({round(100.0*opened/sent,1) if sent else 0}%)",
-        f"  Replies detected: {replies_y}",
+        f"  Replies detected: {replies_y}" + (f"  ({positive_y} POSITIVE)" if positive_y else ""),
         f"  Bounced: {int(row['bounced'] or 0)}",
         "",
         f"Landing page applications yesterday: {inbound}  (total awaiting response: {inbound_new})",
@@ -4019,6 +4030,7 @@ def send_morning_digest(conn: sqlite3.Connection, settings: dict[str, str]) -> b
     lines += [
         "",
         f"All-time sent: {totals} · queue pending: {queue}",
+        f"Capacity: {sent}/{eff_cap} used ({round(100.0*sent/eff_cap) if eff_cap else 0}%) · warmup day {ramp_days} — caps keep rising automatically",
         "",
         "Portal: https://portal.truck-provider.com",
     ]
