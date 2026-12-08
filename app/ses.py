@@ -4048,7 +4048,8 @@ def apply_behavior_tags(conn) -> int:
 
 
 def generate_first_lines(conn, batch: int = 8) -> int:
-    """Pre-generate AI personalized opening lines for queued leads — runs in scheduler, never blocks sends."""
+    """Disabled: LLM first-lines produced flattery/fake-familiarity slop ("just checking in", "I'm impressed") that hurts cold-email trust. The deterministic status_aware_first_line fallback is factual and better. Returns 0 so the scheduler call is a no-op."""
+    return 0
     try:
         ensure_fmcsa_attached(conn)
     except Exception:
