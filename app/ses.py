@@ -1668,10 +1668,11 @@ def llm_classify_reply(conn, subject: str, text: str) -> str:
         return ""
     prompt = (
         "Classify this email reply into exactly one category: positive, negative, not_interested, ooo, wrong_person.\n"
-        "positive = interested, wants details/terms, asks questions about the offer.\n"
-        "not_interested = declines politely or says no thanks (not angry).\n"
-        "negative = hostile, angry, demands removal, threatens complaints.\n"
-        "ooo = out-of-office or automatic reply. wrong_person = not the right contact.\n"
+        "positive = interested, wants details/terms, asks questions about the offer, describes their equipment or situation as relevant, agrees to next steps.\n"
+        "not_interested = declines politely, says no thanks, OR explains they are not a fit (different equipment type, different freight, not an owner-operator, retired, sold the truck).\n"
+        "negative = hostile, angry, demands removal, threatens complaints or legal action.\n"
+        "ooo = ONLY automated absence messages (out of office, on vacation, automatic reply). A human writing about their business is NEVER ooo.\n"
+        "wrong_person = says you reached the wrong person or the company is not theirs.\n"
         "Reply with ONLY the category word.\n\nEmail:\n" + snippet
     )
     out = llm_generate(conn, prompt, temperature=0, num_predict=16).strip().lower().strip(". ")
