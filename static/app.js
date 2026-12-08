@@ -2373,6 +2373,9 @@ async function loadPostmaster() {
     box.innerHTML = '<p class="help-text">Could not load Postmaster stats.</p>';
   }
 }
+// loadPostmaster is (accidentally) nested inside wireCrmEvents — expose it so the
+// settings/sending view loader can reach it without restructuring the wiring block.
+window.loadPostmaster = loadPostmaster;
 
   // outside-click closer for the mobile drawer; must ignore taps on BOTH menu
   // buttons or the drawer opens and closes within the same tap.
