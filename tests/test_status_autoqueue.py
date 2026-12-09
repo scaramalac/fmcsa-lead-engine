@@ -59,6 +59,8 @@ def env(tmp_path, monkeypatch):
     conn.execute("INSERT INTO sequences(id,name,active,created_at,updated_at) VALUES(1,'default',1,'2026-01-01','2026-01-01')")
     conn.execute("INSERT INTO settings(key,value,updated_at) VALUES('auto_queue_enabled','1','2026-01-01')")
     conn.execute("INSERT INTO settings(key,value,updated_at) VALUES('auto_queue_daily','100','2026-01-01')")
+    # high-capacity sender so the dynamic intake throttle (capacity/7) doesn't constrain this test's target
+    conn.execute("INSERT INTO sender_accounts(label,sender_email,sender_name,daily_limit,enabled,created_at,warmup_enabled) VALUES('t','t@x.com','T',2000,1,'2026-01-01',0)")
     conn.commit()
     conn.close()
     return {"odb": odb, "fdb": fdb, "ses": ses}

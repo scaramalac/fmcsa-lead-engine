@@ -3355,7 +3355,23 @@ def auto_queue_leads() -> int:
         settings = ses_settings(conn)
         if (settings.get("auto_queue_enabled") or "0") != "1":
             return 0
-        target = max(1, min(int(settings.get("auto_queue_daily") or 50), 2000))
+        # dynamic capacity-aware throttle: each first-touch eventually costs up to
+        # 7 sequence sends, so sustainable daily intake = total warmup capacity / 7.
+        # rises automatically as the warmup ramp grows. (stan decision dec 8)
+        try:
+            total_cap = sum(
+                effective_daily_cap(dict(a)) if hasattr(a, "keys") else effective_daily_cap(a)
+                for a in conn.execute("SELECT * FROM sender_accounts WHERE enabled=1").fetchall()
+            )
+        except Exception:
+            total_cap = 0
+        try:
+            seq_row = conn.execute("SELECT id FROM sequences WHERE active=1 ORDER BY id LIMIT 1").fetchone()
+            steps_depth = int(conn.execute("SELECT count(*) FROM sequence_steps WHERE sequence_id=?", (seq_row[0],)).fetchone()[0] or 7) if seq_row else 7
+        except Exception:
+            steps_depth = 7
+        dynamic = max(30, total_cap // max(1, steps_depth))
+        target = max(1, min(dynamic, int(settings.get("auto_queue_daily") or 2000), 2000))
         today = date.today().isoformat()
         already = int(conn.execute("SELECT count(*) FROM outreach_events WHERE event_type='auto_queued' AND substr(created_at,1,10)=?", (today,)).fetchone()[0] or 0)
         remaining = target - already
