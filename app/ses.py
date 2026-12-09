@@ -6412,6 +6412,76 @@ def period_stats(period: str = "today"):
         conn.close()
 
 
+@router.get("/api/ses/analytics-trend")
+def analytics_trend(days: int = 14):
+    """Per-day sending activity for dashboard charting plus all-time funnel totals.
+    Opens/replies counted when they happened; human-only engagement."""
+    conn = connect()
+    try:
+        days = max(7, min(int(days or 14), 90))
+        offset_hours = round((datetime.now() - datetime.utcnow()).total_seconds() / 3600)
+        out_days = []
+        today = date.today()
+        for i in range(days - 1, -1, -1):
+            d = today - timedelta(days=i)
+            start = (datetime(d.year, d.month, d.day) - timedelta(hours=offset_hours)).isoformat(timespec="seconds") + "Z"
+            end_d = d + timedelta(days=1)
+            end = (datetime(end_d.year, end_d.month, end_d.day) - timedelta(hours=offset_hours)).isoformat(timespec="seconds") + "Z"
+            sent = conn.execute(
+                "SELECT count(*) c FROM sent_messages WHERE status='sent' AND created_at>=? AND created_at<?",
+                (start, end),
+            ).fetchone()["c"]
+            opened = conn.execute(
+                "SELECT count(*) c FROM sent_messages WHERE status='sent' AND opened_at IS NOT NULL AND opened_at>=? AND opened_at<? AND coalesce(bot_open,0)=0",
+                (start, end),
+            ).fetchone()["c"]
+            bounced = conn.execute(
+                "SELECT count(*) c FROM sent_messages WHERE status='sent' AND bounced_at IS NOT NULL AND bounced_at>=? AND bounced_at<?",
+                (start, end),
+            ).fetchone()["c"]
+            replies_n = conn.execute(
+                "SELECT count(*) c FROM replies WHERE created_at>=? AND created_at<?",
+                (start, end),
+            ).fetchone()["c"]
+            out_days.append({
+                "date": d.isoformat(), "label": d.strftime("%b %d"),
+                "sent": int(sent or 0), "opened": int(opened or 0),
+                "replies": int(replies_n or 0), "bounced": int(bounced or 0),
+            })
+        # all-time funnel totals
+        tot = conn.execute(
+            """
+            SELECT count(*) sent,
+                   sum(case when replied_at is not null then 1 else 0 end) replied,
+                   sum(case when bounced_at is not null then 1 else 0 end) bounced,
+                   sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened
+            FROM sent_messages WHERE status='sent'
+            """
+        ).fetchone()
+        sent_all = int(tot["sent"] or 0)
+        opened_all = int(tot["opened"] or 0)
+        replied_all = int(tot["replied"] or 0)
+        bounced_all = int(tot["bounced"] or 0)
+        positive_all = conn.execute(
+            "SELECT count(*) c FROM replies WHERE classification IN ('positive','positive-auto','positive-llm')"
+        ).fetchone()["c"]
+        replies_all = conn.execute("SELECT count(*) c FROM replies").fetchone()["c"]
+        return {
+            "days": out_days,
+            "totals": {
+                "sent": sent_all, "opened": opened_all, "replied": replied_all,
+                "bounced": bounced_all, "replies_inbox": int(replies_all or 0),
+                "positive": int(positive_all or 0),
+                "open_rate": round(100.0 * opened_all / sent_all, 1) if sent_all else 0,
+                "reply_rate": round(100.0 * replied_all / sent_all, 2) if sent_all else 0,
+                "bounce_rate": round(100.0 * bounced_all / sent_all, 2) if sent_all else 0,
+                "positive_rate": round(100.0 * (positive_all or 0) / sent_all, 2) if sent_all else 0,
+            },
+        }
+    finally:
+        conn.close()
+
+
 @router.get("/api/ses/warm-leads.csv")
 def warm_leads_csv():
     import csv as _csv

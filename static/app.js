@@ -2164,6 +2164,7 @@ async function loadDashboard() {
     const period = ($('dashPeriod') && $('dashPeriod').value) || 'today';
     const ps = await fetchJson('/api/ses/period-stats?period=' + period).catch(() => null);
     loadSendHealth().catch(() => {});
+    loadPerfPanel().catch(() => {});
     const dv = $('dashboardView');
     if (dv) {
       const old1 = $('unworkedStrip'); if (old1) old1.remove();
@@ -3427,3 +3428,68 @@ async function loadOnboarding(dot) {
     }
   } catch (e) { console.warn('onboarding load', e); }
 }
+
+async function loadPerfPanel() {
+  const kpis = $('perfKpis');
+  if (!kpis) return;
+  const data = await fetchJson('/api/ses/analytics-trend?days=14').catch(() => null);
+  if (!data || !data.days) return;
+  const t = data.totals || {};
+  const todayRow = data.days[data.days.length - 1] || {};
+  const week = data.days.slice(-7).reduce((a, d) => a + d.sent, 0);
+  const k = [
+    [(todayRow.sent || 0).toLocaleString(), 'sent today', week.toLocaleString() + ' last 7 days', ''],
+    [(t.sent || 0).toLocaleString(), 'sent all time', (t.replies_inbox || 0) + ' total replies in inbox', ''],
+    [(t.open_rate || 0) + '%', 'open rate', (t.opened || 0).toLocaleString() + ' human opens all time', t.open_rate >= 15 ? 'good' : ''],
+    [(t.reply_rate || 0) + '%', 'reply rate', (t.replied || 0).toLocaleString() + ' replied of ' + (t.sent || 0).toLocaleString(), t.reply_rate >= 1 ? 'good' : ''],
+    [(t.bounce_rate || 0) + '%', 'bounce rate', (t.bounced || 0).toLocaleString() + ' bounces · keep under 2%', t.bounce_rate > 2 ? 'warn' : 'good'],
+    [(t.positive || 0).toLocaleString(), 'positive replies', (t.positive_rate || 0) + '% of all sends', 'good'],
+  ];
+  kpis.innerHTML = k.map(([n, l, s, cls]) =>
+    `<div class="perf-kpi${cls ? ' pk-' + cls : ''}"><div class="pk-num">${n}</div><div class="pk-lbl">${l}</div><div class="pk-sub">${s}</div></div>`
+  ).join('');
+
+  const ch = $('perfChart');
+  const W = 720, H = 150, padL = 34, padB = 20, padT = 8, padR = 6;
+  const n = data.days.length;
+  const maxSent = Math.max(10, ...data.days.map(d => d.sent));
+  const bw = (W - padL - padR) / n;
+  const x = i => padL + i * bw + bw * 0.18;
+  const bh = v => (H - padT - padB) * (v / maxSent);
+  const y = v => H - padB - bh(v);
+  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="sending activity chart">`;
+  for (let g = 0; g <= 2; g++) {
+    const gv = Math.round(maxSent * g / 2);
+    const gy = y(gv);
+    svg += `<line x1="${padL}" y1="${gy}" x2="${W - padR}" y2="${gy}" stroke="#e3e8ee" stroke-width="1"/>`;
+    svg += `<text x="${padL - 4}" y="${gy + 3}" text-anchor="end" font-size="9" fill="#8496a6">${gv}</text>`;
+  }
+  data.days.forEach((d, i) => {
+    const bx = x(i), bwid = bw * 0.64, hh = bh(d.sent);
+    const op = i === n - 1 ? '1' : '0.75';
+    svg += `<rect x="${bx}" y="${H - padB - hh}" width="${bwid}" height="${hh}" rx="2" fill="#0b66c3" fill-opacity="${op}"><title>${d.label}: ${d.sent} sent, ${d.opened} opens, ${d.replies} replies</title></rect>`;
+    if (d.opened) svg += `<circle cx="${bx + bwid / 2}" cy="${Math.max(padT + 3, y(d.opened))}" r="2.6" fill="#b45309"><title>${d.label}: ${d.opened} human opens</title></circle>`;
+    if (i % 2 === 0 || i === n - 1) svg += `<text x="${bx + bwid / 2}" y="${H - 5}" text-anchor="middle" font-size="8.5" fill="#8496a6">${d.label}</text>`;
+  });
+  const maxRep = Math.max(1, ...data.days.map(d => d.replies));
+  const ry = v => H - padB - (H - padT - padB) * (v / Math.max(maxRep, maxSent * 0.06)) * 0.5;
+  const pts = data.days.map((d, i) => `${x(i) + bw * 0.32},${ry(d.replies)}`).join(' ');
+  svg += `<polyline points="${pts}" fill="none" stroke="#1a7f4b" stroke-width="2" stroke-linejoin="round"/>`;
+  data.days.forEach((d, i) => {
+    if (d.replies) svg += `<circle cx="${x(i) + bw * 0.32}" cy="${ry(d.replies)}" r="2.8" fill="#1a7f4b"><title>${d.label}: ${d.replies} replies</title></circle>`;
+  });
+  svg += '</svg>';
+  ch.innerHTML = svg;
+
+  const fu = $('perfFunnel');
+  const stages = [
+    ['Sent', t.sent || 0, ''],
+    ['Opened', t.opened || 0, t.open_rate + '% of sent'],
+    ['Replied', t.replied || 0, t.reply_rate + '% of sent'],
+    ['Positive', t.positive || 0, t.positive_rate + '% of sent'],
+  ];
+  fu.innerHTML = stages.map(([l, num, rate]) =>
+    `<div class="pf-stage"><div class="pf-num">${(num || 0).toLocaleString()}</div><div class="pf-lbl">${l}</div>${rate ? `<div class="pf-rate">${rate}</div>` : ''}</div>`
+  ).join('');
+}
+window.loadPerfPanel = loadPerfPanel;

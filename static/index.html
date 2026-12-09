@@ -40,6 +40,12 @@
     <div class="section-tabs hidden" id="sectionTabs" role="tablist"></div>
 
     <section class="view-section" id="dashboardView">
+      <div class="perf-panel crm-panel" id="perfPanel">
+        <div class="section-header"><div><h2>Sending performance</h2><p>Volume, engagement and conversion — updated live.</p></div></div>
+        <div class="perf-kpis" id="perfKpis"></div>
+        <div class="perf-chart-wrap"><div class="perf-chart" id="perfChart"></div><div class="perf-legend"><span><i class="lg-bar"></i>Sent</span><span><i class="lg-line"></i>Replies</span><span><i class="lg-dot"></i>Opens (human)</span></div></div>
+        <div class="perf-funnel" id="perfFunnel"></div>
+      </div>
       <div class="dash-grid">
         <div class="crm-panel">
           <div class="section-header"><div><h2>Replies waiting for you</h2><p>Carriers who wrote back — speed-to-lead closes deals.</p></div></div>
@@ -751,7 +757,7 @@
     <button data-view="more" class="mtab" id="mtabMore"><span>≡</span>More</button>
   </nav>
   <div class="toast" id="toast"></div>
-  <script src="/static/app.js?v=22"></script>
+  <script src="/static/app.js?v=23"></script>
 
 </body>
 </html>
