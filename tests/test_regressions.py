@@ -180,3 +180,51 @@ def test_sqlite_wal_and_busy_timeout():
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "outreach.py")).read()
     assert "journal_mode=WAL" in src, "WAL not enabled — lock contention under concurrent writes"
     assert "busy_timeout" in src, "no busy_timeout — writes fail fast under load"
+
+
+def test_unsub_footer_link_not_nested_in_href():
+    """Dec 11 regression: the esc_u replace ran AFTER the footer link was appended,
+    rewriting the url inside the footer's own href → nested broken html that rendered
+    as visible text 'unsubscribe">Unsubscribe' in every html email."""
+    import sys, os
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    import app.ses as ses
+
+    calls = {}
+
+    class FakeSES:
+        def send_email(self, **kw):
+            calls["raw"] = kw["Content"]["Raw"]["Data"]
+            return {"MessageId": "t1"}
+
+    unsub = "https://portal.truck-provider.com/api/unsub/TOKabc"
+    settings = {"provider": "ses", "postal_address": "X, 1 Main St, IL",
+                "sender_email": "s@truckprovider.com", "sender_name": "S"}
+    acct = {"sender_email": "s@truckprovider.com", "sender_name": "S", "provider": "ses",
+            "reply_to": "", "app_password": "", "smtp_username": "", "smtp_host": "", "smtp_port": 0}
+    ses.send_email(FakeSES(), settings, "r@example.com", "hi", "hello there",
+                   tracking_pixel_url="https://portal.truck-provider.com/api/track/open/x.gif",
+                   unsubscribe_url=unsub, account=acct,
+                   click_base="https://portal.truck-provider.com/api/click/TT")
+    import email
+    m = email.message_from_string(calls["raw"].decode())
+    html_part = None
+    for part in m.walk():
+        if part.get_content_type() == "text/html":
+            html_part = part.get_payload(decode=True).decode()
+    assert html_part is not None
+    assert '<a href="<a href' not in html_part, "nested anchor regression"
+    assert f'<a href="{unsub}">Unsubscribe</a>' in html_part
+    # mid-body embedded unsubscribe url must also be a link, not raw text
+    calls.clear()
+    ses.send_email(FakeSES(), settings, "r@example.com", "hi",
+                   "hello\n\nunsubscribe here: {{unsubscribe_url}}",
+                   unsubscribe_url=unsub, account=acct,
+                   click_base="https://portal.truck-provider.com/api/click/TT")
+    m2 = email.message_from_string(calls["raw"].decode())
+    html2 = None
+    for part in m2.walk():
+        if part.get_content_type() == "text/html":
+            html2 = part.get_payload(decode=True).decode()
+    assert '<a href="<a href' not in html2
+    assert "unsubscribe here: http" not in html2, "raw mid-body unsub url leaked"
