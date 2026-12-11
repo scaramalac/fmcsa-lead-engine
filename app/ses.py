@@ -1035,7 +1035,8 @@ def send_test_email(payload: dict[str, Any]):
             allowed = {e.lower() for e in authx.allowed_emails(conn_v)}
         except Exception:
             allowed = set()
-        if recipient.lower() not in allowed:
+        extra = {e.strip().lower() for e in (get_setting(conn_v, "allowed_test_recipients") or "").split(",") if e.strip()}
+        if recipient.lower() not in allowed and recipient.lower() not in extra:
             raise HTTPException(status_code=400, detail="test sends are limited to portal user addresses")
         try:
             if is_blocked(conn_v, recipient):
