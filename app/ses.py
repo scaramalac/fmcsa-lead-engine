@@ -4562,20 +4562,12 @@ p{color:#64748b;font-size:14px;line-height:1.6;margin:0;}
 
 @router.get("/api/unsub/{token}", response_class=HTMLResponse)
 def unsubscribe_get(token: str):
-    conn = connect()
-    try:
-        match = conn.execute("SELECT id FROM sent_messages WHERE tracking_token=?", (token,)).fetchone()
-    finally:
-        conn.close()
-    if not match:
-        return HTMLResponse(UNSUB_PAGE.replace("{message}", "This unsubscribe link is invalid or has already been used."))
-    confirm = UNSUB_PAGE.replace(
-        "{message}",
-        "Click the button below to confirm you want to stop receiving emails from us."
-        + "<form method='post' action='/api/unsub/" + token + "' style='margin-top:18px'>"
-        + "<button type='submit' style='background:#1a56db;color:#fff;border:0;border-radius:8px;padding:12px 28px;font-size:15px;cursor:pointer'>Confirm unsubscribe</button></form>",
-    )
-    return HTMLResponse(confirm)
+    # true one-click: the GET itself performs the unsubscribe (operator decision dec 11,
+    # reversing the earlier scanner-protection confirm step). rfc 8058 post path unchanged.
+    email = perform_unsubscribe(token)
+    if email:
+        return HTMLResponse(UNSUB_PAGE.replace("{message}", "The address associated with this link will no longer receive emails from us."))
+    return HTMLResponse(UNSUB_PAGE.replace("{message}", "This unsubscribe link is invalid or has already been used."))
 
 
 @router.post("/api/unsub/{token}", response_class=HTMLResponse)

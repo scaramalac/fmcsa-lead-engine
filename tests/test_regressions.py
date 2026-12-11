@@ -156,13 +156,16 @@ def test_suppression_rechecked_at_send_time():
 
 # ---------- link-scanner protection ----------
 
-def test_unsub_get_requires_confirmation():
+def test_unsub_get_is_true_one_click():
+    """Dec 11 operator decision: GET performs the unsubscribe immediately (no confirm
+    step). Supersedes the earlier scanner-protection design — operator accepted the
+    scanner risk explicitly."""
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "ses.py")).read()
     i = src.find("def unsubscribe_get")
     j = src.find("\ndef ", i + 10)
     seg = src[i:j]
-    assert "perform_unsubscribe" not in seg, "GET executes unsubscribe — link scanners will mass-unsubscribe leads"
-    assert "Confirm" in seg or "confirm" in seg, "no confirmation step in GET flow"
+    assert "perform_unsubscribe" in seg, "GET must perform unsubscribe in one click"
+    assert "Confirm unsubscribe" not in seg, "confirm step must be gone"
 
 
 # ---------- click redirect requires valid token ----------
