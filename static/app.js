@@ -2506,7 +2506,8 @@ window.loadPostmaster = loadPostmaster;
       }
       const pct = p.combined_cap ? Math.min(100, Math.round((p.sent_today / p.combined_cap) * 100)) : 0;
       const state = p.window_open ? 'sending now' : 'window closed (7am–7pm CT)';
-      bar.innerHTML = `<div class="sp-head"><strong>${p.sent_today} sent today of ${Math.max(p.sent_today, p.combined_cap || 0)} planned</strong><span class="muted">${p.pending_in_queue.toLocaleString()} in queue · ${state}</span></div><div class="sp-track"><div class="sp-fill" style="width:${pct}%"></div></div>`;
+      const mix = (p.followup_backlog || p.first_touches_ready) ? ` · ${(p.followup_backlog||0).toLocaleString()} follow-ups waiting · ${(p.first_touches_ready||0).toLocaleString()} first-touches ready` : '';
+      bar.innerHTML = `<div class="sp-head"><strong>${p.sent_today} sent today of ${Math.max(p.sent_today, p.combined_cap || 0)} planned</strong><span class="muted">${p.pending_in_queue.toLocaleString()} in queue · ${state}${mix}</span></div><div class="sp-track"><div class="sp-fill" style="width:${pct}%"></div></div>`;
     } catch (e) { /* silent */ }
   }
   renderSendProgress();

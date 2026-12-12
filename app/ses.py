@@ -6419,7 +6419,22 @@ def send_progress():
         except Exception:
             pass
         window_open = send_window_open(ses_settings(conn))
-        return {"sent_today": sent, "pending_in_queue": pending_today, "combined_cap": cap, "window_open": bool(window_open)}
+        # backlog composition: followups waiting vs first-touches ready — makes the
+        # monday compression wave (and its digestion) visible instead of surprising.
+        fup_backlog = ft_ready = 0
+        try:
+            ensure_fmcsa_attached(conn)
+            today_d = date.today().isoformat()
+            fup_backlog = conn.execute(
+                "SELECT count(*) FROM outreach_leads ol WHERE ol.sequence_id IS NOT NULL AND ol.status IN ('queued','follow_up','positive') AND coalesce(ol.current_step,0) >= 1 AND coalesce(ol.next_follow_up, ?) <= ?",
+                (today_d, today_d)).fetchone()[0]
+            ft_ready = conn.execute(
+                "SELECT count(*) FROM outreach_leads ol WHERE ol.sequence_id IS NOT NULL AND ol.status IN ('queued','follow_up','positive') AND coalesce(ol.current_step,0) = 0 AND coalesce(ol.next_follow_up, ?) <= ?",
+                (today_d, today_d)).fetchone()[0]
+        except Exception:
+            pass
+        return {"sent_today": sent, "pending_in_queue": pending_today, "combined_cap": cap, "window_open": bool(window_open),
+                "followup_backlog": fup_backlog, "first_touches_ready": ft_ready}
     finally:
         conn.close()
 
