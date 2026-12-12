@@ -20,6 +20,8 @@ import smtplib
 import sqlite3
 import time
 from datetime import date, datetime, timedelta, timezone
+import logging
+_log = logging.getLogger("fmcsa.ses")
 from email import message_from_bytes
 from email.message import EmailMessage
 from email.utils import formataddr, parseaddr
@@ -3023,6 +3025,7 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     item.update({"status": "deferred", "reason": "sender accounts at capacity", "scheduled_at": iso_z(retry_dt)})
                     processed.append(item)
                     break
+                _log.error("send failed qid=%s rcpt=%s retry=%s: %s", claim.get("id"), claim.get("recipient"), retry, error[:300])
                 if retry:
                     retry_dt = datetime.utcnow().replace(microsecond=0) + timedelta(minutes=15)
                     conn.execute(

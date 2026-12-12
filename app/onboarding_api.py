@@ -49,6 +49,11 @@ def save_onboarding(dot: str, payload: dict, request: Request):
         ts = now_iso()
         vals = {k: int(bool(payload.get(k, 0))) for k in CHECKLIST}
         vals["signed_date"] = payload.get("signed_date") or None
+        if vals["signed_date"]:
+            try:
+                datetime.strptime(vals["signed_date"], "%Y-%m-%d")
+            except (ValueError, TypeError):
+                raise HTTPException(status_code=400, detail="signed_date must be YYYY-MM-DD")
         try:
             vals["revenue"] = float(payload.get("revenue") or 0)
         except (TypeError, ValueError):
@@ -141,7 +146,10 @@ def analytics_onboarding():
             pass
         emails_sent = conn.execute("SELECT COUNT(*) FROM sent_messages").fetchone()[0]
         t = total[0] if total else {"signed": 0, "revenue": 0}
-        t["cost_per_signed"] = round(emails_sent / t["signed"], 1) if t["signed"] else None
+        # emails_per_signed is a volume ratio, not a cost. cac_dollars is monetary:
+        # SES at $0.10/1000 emails; domain/infra amortized separately — floor estimate.
+        t["emails_per_signed"] = round(emails_sent / t["signed"], 1) if t["signed"] else None
+        t["cac_dollars"] = round((emails_sent * 0.0001) / t["signed"], 2) if t["signed"] else None
         t["emails_sent"] = emails_sent
         return {"totals": t, "by_status": by_status}
     finally:

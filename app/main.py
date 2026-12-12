@@ -180,6 +180,7 @@ class _QueryScrubFilter(_logging.Filter):
         return True
 
 
+_logging.basicConfig(level=_logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 _logging.getLogger("uvicorn.access").addFilter(_QueryScrubFilter())
 
 refresh_state: dict[str, Any] = {"running": False, "started_at": None, "finished_at": None, "returncode": None, "log_tail": ""}
