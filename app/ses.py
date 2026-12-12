@@ -3727,8 +3727,20 @@ def send_placement_probe(conn: sqlite3.Connection, settings: dict[str, str]) -> 
         return False
     today = date.today().isoformat()
     ensure_placement_schema(conn)
-    if conn.execute("SELECT 1 FROM placement_probes WHERE substr(sent_at,1,10)=?", (today,)).fetchone():
-        return False  # one probe per day
+    per_day = int(get_setting(conn, "placement_probes_per_day") or 4)
+    sent_today = int(conn.execute("SELECT count(*) c FROM placement_probes WHERE substr(sent_at,1,10)=?", (today,)).fetchone()["c"] or 0)
+    if sent_today >= per_day:
+        return False
+    # space probes through the day — the sender loop runs every 15s, without spacing
+    # the whole daily batch would fire within a minute of midnight.
+    last = conn.execute("SELECT max(sent_at) m FROM placement_probes WHERE substr(sent_at,1,10)=?", (today,)).fetchone()["m"]
+    if last:
+        try:
+            last_dt = datetime.fromisoformat(str(last).replace("Z", ""))
+            if (datetime.utcnow() - last_dt).total_seconds() < max(3600, int(20 / max(1, per_day) * 3600)):
+                return False
+        except Exception:
+            pass
     accounts = rows(conn, "SELECT * FROM sender_accounts WHERE enabled=1 AND provider='ses' ORDER BY id")
     if not accounts:
         return False
@@ -5731,7 +5743,13 @@ def placement_summary(conn: sqlite3.Connection) -> dict[str, Any]:
         ).fetchall()
         out = {r["result"]: r["n"] for r in rows_}
         recent = rows(conn, "SELECT sender_email, result, folder, substr(sent_at,1,10) day FROM placement_probes ORDER BY id DESC LIMIT 14")
-        return {"counts": out, "recent": recent}
+        by_domain = rows(conn, """
+            SELECT substr(sender_email, instr(sender_email,'@')+1) domain,
+                   sum(case when result='inbox' then 1 else 0 end) inbox_n,
+                   sum(case when result='spam' then 1 else 0 end) spam_n,
+                   sum(case when result='pending' then 1 else 0 end) pending_n
+            FROM placement_probes GROUP BY domain ORDER BY domain""")
+        return {"counts": out, "recent": recent, "by_domain": by_domain}
     except Exception:
         return {"counts": {}, "recent": []}
 

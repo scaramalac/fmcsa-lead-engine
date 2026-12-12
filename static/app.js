@@ -1255,6 +1255,14 @@ async function loadSesAnalytics() {
         });
         h += '</tbody></table>';
       }
+            if (pl.by_domain && pl.by_domain.length) {
+        h += '<table class="ana-table"><thead><tr><th>Sending domain</th><th>Inbox</th><th>Spam</th><th>Placement</th></tr></thead><tbody>' +
+          pl.by_domain.map(d => {
+            const tot = (d.inbox_n || 0) + (d.spam_n || 0);
+            const pct = tot ? Math.round(100 * d.inbox_n / tot) + '%' : '—';
+            return `<tr><td>${esc(d.domain)}</td><td>${d.inbox_n || 0}</td><td>${d.spam_n || 0}</td><td>${tot ? pct : 'pending'}</td></tr>`;
+          }).join('') + '</tbody></table>';
+      }
       h += '<div class="ana-note">Daily automated probe: each sending identity mails your own Gmail in rotation; placement is read back over IMAP. This is the truest measure available without seed panels.</div></div>';
     }
 
