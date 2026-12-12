@@ -7,7 +7,7 @@ import urllib.parse
 import urllib.request
 
 API_BASE = "https://gmailpostmastertools.googleapis.com/v1"
-SCOPE = "https://www.googleapis.com/auth/postmaster.readonly"
+SCOPE = "https://www.googleapis.com/auth/postmaster.traffic.readonly https://www.googleapis.com/auth/postmaster.domain"
 
 
 def configured() -> bool:
@@ -85,7 +85,8 @@ def get_refresh_token(conn) -> str:
 
 
 def pull_daily(conn, fire_alert=None) -> dict:
-    """Pull spam rate + reputation for every verified domain. Returns {'domains': n, 'rows': m} or {'error': ...}."""
+    """Pull spam/auth/tls stats for every verified domain via postmaster api v2.
+    Returns {'domains': n, 'rows': m} or {'error': ...}."""
     ensure_table(conn)
     token_rt = get_refresh_token(conn)
     if not token_rt:
@@ -100,32 +101,79 @@ def pull_daily(conn, fire_alert=None) -> dict:
                 pass
         return {"error": f"token refresh failed: {str(exc)[:150]}"}
     try:
-        domains = _api_get("/domains", access).get("domains", [])
+        domains = _api_get("/v2/domains", access).get("domains", [])
     except Exception as exc:
         return {"error": f"domains list failed: {str(exc)[:150]}"}
     from app.clock import now_iso
+    from datetime import date as _date, timedelta as _td
+
+    def _post(path: str, payload: dict) -> dict:
+        data = json.dumps(payload).encode()
+        req = urllib.request.Request(API_BASE + path, data=data, headers={"Authorization": "Bearer " + access, "Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return json.loads(resp.read().decode() or "{}")
+
+    end_d = _date.today() - _td(days=1)  # postmaster data lags ~24-48h; yesterday is latest possible
+    start_d = end_d - _td(days=6)
+    def _ymd(d):
+        return {"year": d.year, "month": d.month, "day": d.day}
+    metric_defs = [
+        {"name": "spam_rate", "baseMetric": {"standardMetric": "SPAM_RATE"}},
+        {"name": "spf", "baseMetric": {"standardMetric": "AUTH_SUCCESS_RATE"}, "filter": 'auth_type="spf"'},
+        {"name": "dkim", "baseMetric": {"standardMetric": "AUTH_SUCCESS_RATE"}, "filter": 'auth_type="dkim"'},
+        {"name": "dmarc", "baseMetric": {"standardMetric": "AUTH_SUCCESS_RATE"}, "filter": 'auth_type="dmarc"'},
+        {"name": "tls", "baseMetric": {"standardMetric": "TLS_ENCRYPTION_RATE"}, "filter": 'traffic_direction="outbound"'},
+    ]
     rows_written = 0
+    errors = []
     for d in domains:
         name = d.get("name", "")
         if not name:
             continue
         domain = name.split("/")[-1]
+        per_date: dict[str, dict] = {}
         try:
-            stats = _api_get(f"/{name}/trafficStats", access).get("trafficStats", [])
-        except Exception:
+            result = _post(f"/v2/{name}/domainStats:query", {
+                "parent": name,
+                "metricDefinitions": metric_defs,
+                "timeQuery": {"dateRanges": [{"start": _ymd(start_d), "end": _ymd(end_d)}]},
+                "aggregationGranularity": "DAILY",
+                "pageSize": 500,
+            })
+        except Exception as exc:
+            errors.append(f"{domain}: {str(exc)[:80]}")
             continue
-        for s in stats:
-            date = s.get("date", "")
-            spam = s.get("spamRate")
-            rep = s.get("domainReputation", "")
-            def ratio(key):
-                v = s.get(key)
-                return v if isinstance(v, (int, float)) else None
+        for stat in result.get("domainStats", []):
+            dt = stat.get("date") or {}
+            if isinstance(dt, dict):
+                dstr = f"{dt.get('year'):04d}-{dt.get('month'):02d}-{dt.get('day'):02d}"
+            else:
+                dstr = str(dt)[:10]
+            if len(dstr) < 10:
+                continue
+            rec = per_date.setdefault(dstr, {})
+            metric = stat.get("metric", "")
+            val = stat.get("value") or {}
+            num = val.get("doubleValue", val.get("floatValue"))
+            if metric == "spam_rate":
+                rec["spam_rate"] = num
+            elif metric in ("spf", "dkim", "dmarc"):
+                rec[metric] = num
+            elif metric == "tls":
+                rec["encryption"] = num
+        # deliverability verdict as reputation proxy (v2 has no reputation metric)
+        verdict = ""
+        try:
+            comp = _api_get(f"/v2/{name}/getComplianceStatus", access)
+            data = (comp.get("complianceData") or {})
+            verdict = ((data.get("deliverabilityStatusVerdict") or {}).get("state") or "")
+        except Exception:
+            pass
+        for dstr, rec in per_date.items():
             try:
                 conn.execute(
                     "INSERT OR REPLACE INTO postmaster_stats(domain,date,spam_rate,reputation,spf,dkim,dmarc,encryption,fetched_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                    (domain, date, spam if isinstance(spam, (int, float)) else None, rep,
-                     ratio("spfSuccessRatio"), ratio("dkimSuccessRatio"), ratio("dmarcSuccessRatio"), ratio("inboundEncryptionRatio"), now_iso()),
+                    (domain, dstr, rec.get("spam_rate"), verdict, rec.get("spf"), rec.get("dkim"), rec.get("dmarc"), rec.get("encryption"), now_iso()),
                 )
                 rows_written += 1
             except Exception:
@@ -134,10 +182,15 @@ def pull_daily(conn, fire_alert=None) -> dict:
     if fire_alert:
         try:
             badrep = [r["domain"] for r in conn.execute(
-                "SELECT domain, reputation FROM postmaster_stats WHERE reputation IN ('LOW','BAD') AND date >= date('now','-2 days') GROUP BY domain"
+                "SELECT domain, reputation FROM postmaster_stats WHERE reputation IN ('LOW','BAD','FAIL','FAILING') AND date >= date('now','-2 days') GROUP BY domain"
             ).fetchall()]
             if badrep:
                 fire_alert(conn, "postmaster_reputation", "postmaster-rep", f"Postmaster reputation LOW/BAD: {', '.join(r[0] for r in badrep)}")
         except Exception:
             pass
-    return {"domains": len(domains), "rows": rows_written}
+    out = {"domains": len(domains), "rows": rows_written}
+    if errors:
+        out["errors"] = errors[:4]
+    return out
+
+
