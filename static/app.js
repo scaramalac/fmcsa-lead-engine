@@ -2832,13 +2832,14 @@ async function loadInbox() {
     </div>`;
   }).join('');
   list.querySelectorAll('.inbox-item').forEach(el => el.addEventListener('click', () => selectInboxThread(Number(el.dataset.id))));
-  if (!inboxSelected || !rows.find(r => r.id === inboxSelected)) {
+  if (window.innerWidth > 900 && (!inboxSelected || !rows.find(r => r.id === inboxSelected))) {
     selectInboxThread(rows[0].id, true);
   }
 }
 
 async function selectInboxThread(id, skipListRefresh) {
   inboxSelected = id;
+  document.body.classList.add('inbox-thread-open');
   document.querySelectorAll('.inbox-item').forEach(el => el.classList.toggle('sel', Number(el.dataset.id) === id));
   const r = inboxRows.find(x => x.id === id);
   if (!r) return;
@@ -2858,7 +2859,7 @@ async function selectInboxThread(id, skipListRefresh) {
 
   const oooBar = isOoo ? `<div class="ooo-bar">Out of office — funnel paused${r.paused_until ? ' until <strong>' + esc(String(r.paused_until).slice(0, 10)) + '</strong>' : ''}. <button class="button secondary small" id="oooResumeBtn" type="button">Resume now</button> <button class="button secondary small danger" id="oooStopBtn" type="button">Stop funnel</button></div>` : '';
 
-  thread.innerHTML = `
+  thread.innerHTML = `<button class="inbox-back" onclick="document.body.classList.remove('inbox-thread-open')">&larr; Back to inbox</button>
     <div class="thread-head"><strong>${esc(r.subject || '(no subject)')}</strong><div class="muted">${esc(r.sender)}${r.company_name ? ' · ' + esc(r.company_name) : ''}</div></div>
     ${oooBar}
     <div class="thread-scroll">${convoHtml}</div>
