@@ -2265,7 +2265,7 @@ async function loadPipeline() {
   try {
     const cols = await Promise.all(KANBAN_STAGES.map(async ([stage]) => {
       const data = await fetchJson('/api/outreach/leads?status=' + stage + '&page_size=100&sort=score').catch(() => ({rows: []}));
-      return [stage, data.rows || []];
+      return [stage, (data.rows || []).filter(r => /^\d+$/.test(String(r.dot_number || '')))];
     }));
     const CAP = 15;
     board.innerHTML = KANBAN_STAGES.map(([stage, label, color], i) => {
