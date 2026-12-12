@@ -1839,6 +1839,16 @@ def next_business_day(d: date) -> date:
     return out
 
 
+def us_weekend_now() -> bool:
+    """Weekend test in US Pacific time — recipients are US carriers, so PT better
+    approximates their actual saturday/sunday than server UTC does."""
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo("America/Los_Angeles")).weekday() >= 5
+    except Exception:
+        return datetime.utcnow().weekday() >= 5
+
+
 def weekday_only(d: date) -> date:
     """Push weekend dates forward to Monday — follow-up sequence steps only
     land Mon-Fri (owner-operators read email on weekends, so weekends are
@@ -3116,7 +3126,7 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
     try:
         ensure_fmcsa_attached(conn)
         settings = ses_settings(conn)
-        weekend_now = datetime.utcnow().weekday() >= 5
+        weekend_now = us_weekend_now()
         # on weekends only first-touch-stage leads are eligible (current_step=0); otherwise
         # ancient-due followups would crowd the batch window and then be skipped downstream,
         # starving the weekend first-touch flow the operator wants.
@@ -3147,7 +3157,7 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
             # weekend rule (operator directive): follow-ups are Mon-Fri only. new first touches
             # (step 1) still flow on weekends — that's when owner-operators actually read email.
             # without this guard, capacity-starved past-due followups would leak onto Sat/Sun.
-            if int(step["step_order"] or 0) >= 2 and datetime.utcnow().weekday() >= 5:
+            if int(step["step_order"] or 0) >= 2 and us_weekend_now():
                 continue
             variant_id = step["template_id"]
             b_id = step["template_b_id"] if "template_b_id" in step.keys() else None
@@ -3426,7 +3436,19 @@ def auto_queue_leads() -> int:
             steps_depth = int(conn.execute("SELECT count(*) FROM sequence_steps WHERE sequence_id=?", (seq_row[0],)).fetchone()[0] or 7) if seq_row else 7
         except Exception:
             steps_depth = 7
-        dynamic = max(30, total_cap // max(1, steps_depth))
+        # weekend-aware weekly budget (operator directive dec 11): followups only send
+        # mon-fri, so the binding constraint is that weekly followup demand
+        # (intake x (depth-1)) fits in 5 weekday capacities: budget = 5C/(depth-1).
+        # intake is skewed toward weekends (2.2x weight) because first-touches face zero
+        # followup competition there and owner-operators actually read email on weekends.
+        # total weekly intake is unchanged-or-slightly-lower vs the old uniform math —
+        # send volume is untouched (capacity-bound either way); what improves is that
+        # sequences finish on time instead of starving behind an oversubscribed backlog.
+        weekly_budget = int(5 * total_cap / max(1, steps_depth - 1)) if total_cap else 0
+        wd_weight, we_weight = 0.745, 1.638  # 5*wd + 2*we = 7, ratio ~2.2
+        dow = date.today().weekday()
+        daily_share = weekly_budget * (we_weight if dow >= 5 else wd_weight) / 7.0
+        dynamic = max(30, int(daily_share))
         target = max(1, min(dynamic, int(settings.get("auto_queue_daily") or 2000), 2000))
         today = date.today().isoformat()
         already = int(conn.execute("SELECT count(*) FROM outreach_events WHERE event_type='auto_queued' AND substr(created_at,1,10)=?", (today,)).fetchone()[0] or 0)
