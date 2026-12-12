@@ -3411,6 +3411,55 @@ def state_engagement_scores(conn: sqlite3.Connection) -> dict[str, float]:
         return {}
 
 
+def provider_engagement_scores(conn: sqlite3.Connection) -> dict[str, float]:
+    """Bayesian-smoothed per-provider engagement (gmail/yahoo/outlook/aol/custom).
+    Production data dec 2025: custom-domain carriers engage ~2x gmail rates, yahoo/aol
+    are near-zero — ordering intake by this redirects capacity toward leads who read."""
+    try:
+        try:
+            ensure_fmcsa_attached(conn)
+        except Exception:
+            pass
+        total_sent = conn.execute("SELECT count(*) FROM sent_messages WHERE status='sent'").fetchone()[0] or 0
+        if total_sent < 500:
+            return {}
+        rows_ = conn.execute(
+            """
+            SELECT CASE
+                     WHEN lower(l.email_address) LIKE '%@gmail.com' THEN 'gmail'
+                     WHEN lower(l.email_address) LIKE '%@yahoo%' THEN 'yahoo'
+                     WHEN lower(l.email_address) LIKE '%@outlook%' OR lower(l.email_address) LIKE '%@hotmail%' THEN 'outlook'
+                     WHEN lower(l.email_address) LIKE '%@aol%' THEN 'aol'
+                     ELSE 'custom' END pv,
+                   count(*) sent,
+                   sum(case when sm.replied_at is not null then 1 else 0 end) replies,
+                   sum(case when sm.opened_at is not null and coalesce(sm.bot_open,0)=0 then 1 else 0 end) opens
+            FROM sent_messages sm JOIN fmcsa.leads l ON l.dot_number=sm.dot_number
+            WHERE sm.status='sent' GROUP BY pv
+            """
+        ).fetchall()
+        tot_r = sum(r[2] for r in rows_) or 0
+        tot_o = sum(r[3] for r in rows_) or 0
+        tot_s = sum(r[1] for r in rows_) or 1
+        prior = (2.0 * tot_r + tot_o) / (2.0 * tot_s)
+        scores: dict[str, float] = {}
+        for pv, sent, rep, opn in rows_:
+            obs = (2.0 * rep + opn) / (2.0 * sent)
+            w = sent / (sent + 200.0)
+            scores[pv] = w * obs + (1 - w) * prior
+        return scores
+    except Exception as exc:
+        print(f"PROVIDER SCORING ERROR: {exc}", flush=True)
+        return {}
+
+
+def provider_bucket_sql(email_expr: str = "lower(l.email_address)") -> str:
+    return ("CASE WHEN {e} LIKE '%@gmail.com' THEN 'gmail'"
+            " WHEN {e} LIKE '%@yahoo%' THEN 'yahoo'"
+            " WHEN {e} LIKE '%@outlook%' OR {e} LIKE '%@hotmail%' THEN 'outlook'"
+            " WHEN {e} LIKE '%@aol%' THEN 'aol' ELSE 'custom' END").format(e=email_expr)
+
+
 def auto_queue_leads() -> int:
     conn = connect()
     added = 0
@@ -3515,9 +3564,21 @@ def auto_queue_leads() -> int:
                 excl_params = sorted(excl_states)
             if "state_scores" not in locals():
                 state_scores = state_engagement_scores(conn)
+                provider_scores = provider_engagement_scores(conn)
+                state_case = ""
                 if state_scores:
                     order_parts = " ".join("WHEN '%s' THEN %.5f" % (st.replace("'", ""), sc) for st, sc in sorted(state_scores.items(), key=lambda kv: -kv[1])[:60])
-                    state_order_sql = "CASE upper(coalesce(l.phy_state,'')) " + order_parts + " ELSE 0 END DESC, "
+                    state_case = "(CASE upper(coalesce(l.phy_state,'')) " + order_parts + " ELSE 0 END)"
+                prov_case = ""
+                if provider_scores:
+                    prov_parts = " ".join("WHEN '%s' THEN %.5f" % (pv, sc) for pv, sc in provider_scores.items())
+                    prov_case = "(CASE " + provider_bucket_sql() + " " + prov_parts + " ELSE 0 END)"
+                if state_case and prov_case:
+                    # multiplicative: both are engagement-rate evidence on the same scale;
+                    # a dead provider can't be rescued by a hot state and vice versa
+                    state_order_sql = "(coalesce(" + state_case + ",0)+0.0001) * (coalesce(" + prov_case + ",0)+0.0001) DESC, "
+                elif state_case or prov_case:
+                    state_order_sql = (state_case or prov_case) + " DESC, "
                 else:
                     state_order_sql = ""
             candidates = rows(
