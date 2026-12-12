@@ -2974,7 +2974,7 @@ async function selectInboxThread(id, skipListRefresh) {
 
   // side panel: lead details
   const side = $('inboxSide');
-  if (r.dot_number) {
+  if (r.dot_number && /^\d+$/.test(String(r.dot_number))) {
     side.innerHTML = '<div class="empty">Loading lead…</div>';
     try {
       const lead = await fetchJson('/api/leads/' + encodeURIComponent(r.dot_number));
