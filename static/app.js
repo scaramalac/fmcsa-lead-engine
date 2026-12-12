@@ -2164,7 +2164,7 @@ async function loadDashboard() {
     const period = ($('dashPeriod') && $('dashPeriod').value) || 'today';
     const ps = await fetchJson('/api/ses/period-stats?period=' + period).catch(() => null);
     loadSendHealth().catch(() => {});
-    loadPerfPanel().catch(() => {});
+    loadPerfPanel(); loadTimingPanel().catch(() => {});
     const dv = $('dashboardView');
     if (dv) {
       const old1 = $('unworkedStrip'); if (old1) old1.remove();
@@ -3492,4 +3492,21 @@ async function loadPerfPanel() {
     `<div class="pf-stage"><div class="pf-num">${(num || 0).toLocaleString()}</div><div class="pf-lbl">${l}</div>${rate ? `<div class="pf-rate">${rate}</div>` : ''}</div>`
   ).join('');
 }
+async function loadTimingPanel() {
+  const el = $('timingPanel');
+  if (!el) return;
+  try {
+    const d = await fetchJson('/api/ses/send-timing');
+    const names = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+    const rows = (d.by_dow || []).map(x => {
+      const rate = x.sent >= 100 ? x.open_rate.toFixed(1) + '%' : 'n/a';
+      const barW = Math.min(100, x.open_rate * 12);
+      return `<div class="pf-stage"><span>${names[x.dow]}</span><div class="pf-bar"><div class="pf-fill" style="width:${barW}%"></div></div><b>${rate}</b><span class="muted">${fmtNum(x.sent)} sent</span></div>`;
+    }).join('');
+    el.innerHTML = `<div class="panel-title">Human open rate by send day <span class="muted" style="font-weight:400">(opens within 24h, bots excluded)</span></div>${rows || '<div class="muted">Not enough data yet</div>'}`;
+  } catch (e) {
+    el.innerHTML = '';
+  }
+}
+window.loadTimingPanel = loadTimingPanel;
 window.loadPerfPanel = loadPerfPanel;

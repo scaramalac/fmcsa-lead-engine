@@ -6491,6 +6491,39 @@ def analytics_trend(days: int = 14):
         conn.close()
 
 
+@router.get("/api/ses/send-timing")
+def send_timing_analytics():
+    """Human open/reply rates by send day-of-week and hour, recency-controlled:
+    only sends older than 24h, only opens within 24h of send. This isolates
+    send-timing effects from open-accumulation bias."""
+    conn = connect()
+    try:
+        rows = conn.execute(
+            """SELECT cast(strftime('%w', created_at) as int) dow,
+                      cast(strftime('%H', created_at) as int) hr,
+                      count(*) tot,
+                      sum(case when opened_at is not null and coalesce(bot_open,0)=0
+                           and (julianday(opened_at)-julianday(created_at)) <= 1.0 then 1 else 0 end) hum24
+               FROM sent_messages
+               WHERE status IN ('sent','opened') AND julianday('now') - julianday(created_at) > 1.0
+               GROUP BY dow, hr"""
+        ).fetchall()
+        dow_agg: dict[int, list[int]] = {}
+        cells = []
+        for dow, hr, tot, hum in rows:
+            dow_agg.setdefault(dow, [0, 0])
+            dow_agg[dow][0] += tot
+            dow_agg[dow][1] += hum
+            cells.append({"dow": dow, "hour": hr, "sent": tot, "human_opens_24h": hum})
+        dow_out = [
+            {"dow": d, "sent": v[0], "human_opens_24h": v[1], "open_rate": round(100.0 * v[1] / v[0], 2) if v[0] else 0}
+            for d, v in sorted(dow_agg.items())
+        ]
+        return {"by_dow": dow_out, "cells": cells}
+    finally:
+        conn.close()
+
+
 @router.get("/api/ses/warm-leads.csv")
 def warm_leads_csv():
     import csv as _csv
