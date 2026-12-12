@@ -5867,6 +5867,24 @@ def placement_summary(conn: sqlite3.Connection) -> dict[str, Any]:
         return {"counts": {}, "recent": []}
 
 
+@router.get("/api/ses/placement-probes")
+def placement_probes_history(page: int = 1, page_size: int = 25):
+    """Full paginated probe history — ground-truth placement per sender identity."""
+    conn = connect()
+    try:
+        page = max(1, int(page or 1))
+        page_size = max(1, min(int(page_size or 25), 100))
+        total = conn.execute("SELECT count(*) FROM placement_probes").fetchone()[0] or 0
+        rows_ = rows(
+            conn,
+            "SELECT sender_email, result, folder, substr(sent_at,1,10) day, substr(sent_at,12,5) time, substr(coalesce(checked_at,''),12,5) checked_time FROM placement_probes ORDER BY id DESC LIMIT ? OFFSET ?",
+            (page_size, (page - 1) * page_size),
+        )
+        return {"rows": rows_, "total": total, "page": page, "page_size": page_size, "pages": max(1, (total + page_size - 1) // page_size)}
+    finally:
+        conn.close()
+
+
 @router.get("/api/ses/analytics")
 def ses_analytics(period: str = "all"):
     since = _period_since(period)

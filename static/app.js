@@ -1206,6 +1206,29 @@ async function addSenderAccount() {
   finally { els.addSenderAccountBtn.disabled = false; }
 }
 
+async function loadProbeHistory(page) {
+  const host = $('probeHistory');
+  if (!host) return;
+  const d = await fetchJson('/api/ses/placement-probes?page=' + page + '&page_size=25');
+  const badge = r => r.result === 'inbox' ? '<span style="color:#059669;font-weight:600">inbox</span>'
+    : r.result === 'spam' ? '<strong style="color:#dc2626">🚨 SPAM</strong>'
+    : '<span class="muted">pending</span>';
+  let t = '<table class="ana-table"><thead><tr><th>Day</th><th>Time</th><th>Sender</th><th>Placement</th><th>Folder</th></tr></thead><tbody>';
+  (d.rows || []).forEach(r => {
+    t += `<tr><td>${esc(r.day || '')}</td><td class="muted">${esc(r.time || '')}</td><td>${esc(r.sender_email || '')}</td><td>${badge(r)}</td><td class="muted">${esc(r.folder || '—')}</td></tr>`;
+  });
+  t += '</tbody></table>';
+  if ((d.pages || 1) > 1) {
+    t += '<div class="probe-pager">';
+    if (d.page > 1) t += `<button class="button secondary probe-pg" data-pg="${d.page - 1}">← newer</button>`;
+    t += `<span class="muted" style="font-size:12px">page ${d.page} of ${d.pages} · ${d.total.toLocaleString()} probes</span>`;
+    if (d.page < d.pages) t += `<button class="button secondary probe-pg" data-pg="${d.page + 1}">older →</button>`;
+    t += '</div>';
+  }
+  host.innerHTML = t;
+  host.querySelectorAll('.probe-pg').forEach(b => b.addEventListener('click', () => loadProbeHistory(parseInt(b.dataset.pg, 10)).catch(() => {})));
+}
+
 async function loadSesAnalytics() {
   if (!els.sesAnalytics) return;
   try {
@@ -1247,14 +1270,7 @@ async function loadSesAnalytics() {
       const rate = plTotal ? Math.round(100 * (plc.inbox || 0) / plTotal) : 0;
       h += '<div class="ana-sec"><h4>Inbox placement probes — ground truth deliverability</h4>';
       h += `<div class="ana-strip"><div class="ana-stat${rate >= 80 ? '' : ' ana-warn'}"><div class="ana-num">${rate}%</div><div class="ana-lbl">inbox placement</div><div class="ana-note">${plc.inbox || 0} inbox / ${plc.spam || 0} spam / ${plc.pending || 0} pending</div></div></div>`;
-      if ((pl.recent || []).length) {
-        h += '<table class="ana-table"><thead><tr><th>Day</th><th>Sender</th><th>Placement</th></tr></thead><tbody>';
-        pl.recent.slice(0, 7).forEach(r => {
-          const badge = r.result === 'inbox' ? '✅ inbox' : (r.result === 'spam' ? '🚨 SPAM' : r.result);
-          h += `<tr><td>${esc(r.day || '')}</td><td>${esc(r.sender_email || '')}</td><td>${r.result === 'spam' ? '<strong style="color:#dc2626">' + badge + '</strong>' : esc(badge)}</td></tr>`;
-        });
-        h += '</tbody></table>';
-      }
+      h += '<div id="probeHistory"></div>';
             if (pl.by_domain && pl.by_domain.length) {
         h += '<table class="ana-table"><thead><tr><th>Sending domain</th><th>Inbox</th><th>Spam</th><th>Placement</th></tr></thead><tbody>' +
           pl.by_domain.map(d => {
@@ -1263,7 +1279,7 @@ async function loadSesAnalytics() {
             return `<tr><td>${esc(d.domain)}</td><td>${d.inbox_n || 0}</td><td>${d.spam_n || 0}</td><td>${tot ? pct : 'pending'}</td></tr>`;
           }).join('') + '</tbody></table>';
       }
-      h += '<div class="ana-note">Daily automated probe: each sending identity mails your own Gmail in rotation; placement is read back over IMAP. This is the truest measure available without seed panels.</div></div>';
+      h += '<div class="ana-note">Probes: each sending identity mails your own Gmail in rotation (4/day); placement is read back over IMAP. Caveat: the probe inbox is inside your own workspace, so truck-provider.com senders read slightly optimistic (same-org mail is trusted) — treat it as a relative early-warning gauge, not absolute truth. Postmaster Tools is the authoritative source.</div></div>';
     }
 
     h += '<div class="ana-sec"><h4>Per-template performance — A/B readout</h4>';
@@ -1374,6 +1390,7 @@ async function loadSesAnalytics() {
     h += `<div class="ana-sec ana-foot">Totals: ${t.sent || 0} sent · ${t.opened || 0} opened · ${t.total_opens || 0} total opens · ${t.clicked || 0} clicked · ${t.replied || 0} replied · ${t.bounced || 0} bounced &nbsp;·&nbsp; Queue: ${q.pending || 0} pending · ${q.sent || 0} sent · ${q.cancelled || 0} cancelled · ${q.failed || 0} failed</div>`;
 
     els.sesAnalytics.innerHTML = h;
+    if ($('probeHistory')) loadProbeHistory(1).catch(() => {});
     loadOpenHeatmap().catch(() => {});
   } catch (e) {
     els.sesAnalytics.textContent = e.message;
