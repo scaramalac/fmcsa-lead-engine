@@ -2332,7 +2332,7 @@ def imap_poll_once() -> dict[str, Any]:
                                 auto_positive = (not auto_negative) and bool(POSITIVE_REPLY_RE.search(fresh_text or ""))
                                 cls = "out_of_office" if ooo else ("negative-auto" if auto_negative else ("positive-auto" if auto_positive else ""))
                                 llm_cls = ""
-                                if not cls:
+                                if not cls and len((fresh_text or "").split()) >= 8:
                                     try:
                                         llm_cls = llm_classify_reply(conn, decode_mime_header(msg.get("Subject") or ""), fresh_text or "")
                                         if llm_cls and llm_cls != "other":
@@ -5197,7 +5197,7 @@ def record_inbound_message(conn: sqlite3.Connection, sender: str, subject: str, 
     auto_negative = bool(NEGATIVE_REPLY_RE.search(fresh_text or "") or NEGATIVE_REPLY_RE.search(subject or ""))
     auto_positive = (not auto_negative) and bool(POSITIVE_REPLY_RE.search(fresh_text or ""))
     cls = "out_of_office" if ooo else ("negative-auto" if auto_negative else ("positive-auto" if auto_positive else ""))
-    if not cls:
+    if not cls and len((fresh_text or "").split()) >= 8:
         try:
             llm_cls = llm_classify_reply(conn, decode_mime_header(subject or ""), fresh_text or "")
             if llm_cls and llm_cls != "other":
