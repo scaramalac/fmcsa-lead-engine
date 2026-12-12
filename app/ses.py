@@ -712,17 +712,28 @@ def recipient_is_suppressed(conn: sqlite3.Connection, email: str) -> str:
 
 
 def store_wire_copy(conn: sqlite3.Connection, provider_message_id: str, recipient: str, subject: str, body: str, headers: dict[str, str]) -> None:
-    try:
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS wire_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, provider_message_id TEXT NOT NULL DEFAULT '', recipient TEXT NOT NULL, subject TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', headers_json TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)"
-        )
-        conn.execute(
-            "INSERT INTO wire_messages(provider_message_id,recipient,subject,body,headers_json,created_at) VALUES(?,?,?,?,?,?)",
-            (provider_message_id or "", recipient, subject, body, json.dumps(headers or {}), now_iso()),
-        )
-        conn.commit()
-    except Exception as exc:
-        print(f"WIRE COPY STORAGE ERROR: {exc}", file=sys.stderr)
+    import time as _time
+    args = (provider_message_id or "", recipient, subject, body, json.dumps(headers or {}), now_iso())
+    for attempt in range(3):
+        try:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS wire_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, provider_message_id TEXT NOT NULL DEFAULT '', recipient TEXT NOT NULL, subject TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', headers_json TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)"
+            )
+            conn.execute(
+                "INSERT INTO wire_messages(provider_message_id,recipient,subject,body,headers_json,created_at) VALUES(?,?,?,?,?,?)",
+                args,
+            )
+            conn.commit()
+            return
+        except sqlite3.OperationalError as exc:
+            if "locked" in str(exc) and attempt < 2:
+                _time.sleep(0.4 * (attempt + 1))
+                continue
+            print(f"WIRE COPY STORAGE ERROR: {exc}", file=sys.stderr)
+            return
+        except Exception as exc:
+            print(f"WIRE COPY STORAGE ERROR: {exc}", file=sys.stderr)
+            return
 
 
 
