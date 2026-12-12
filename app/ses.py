@@ -2225,17 +2225,26 @@ def imap_poll_once() -> dict[str, Any]:
                 mailbox = imaplib.IMAP4_SSL(imap_host, imap_port)
                 mailbox.login(username, password)
                 mailbox.select("INBOX")
-                _, data = mailbox.search(None, "(UNSEEN)")
-                ids = data[0].split()[-60:]
+                # scan recent messages regardless of \Seen state: relying on UNSEEN meant
+                # any reply the operator read on their phone first was skipped FOREVER
+                # (bigbogietrucking replies lost dec 2026). dedupe is by message-id in
+                # imap_processed, so re-scanning is safe. two-phase fetch: cheap headers
+                # first, full body only for unprocessed messages.
+                since_days = int(get_setting(conn, "imap_scan_days") or 7)
+                since_str = (date.today() - timedelta(days=since_days)).strftime("%d-%b-%Y")
+                _, data = mailbox.search(None, f'(SINCE "{since_str}")')
+                ids = data[0].split()[-300:]
                 for num in ids:
                     try:
-                        _, msg_data = mailbox.fetch(num, "(RFC822)")
-                        raw = msg_data[0][1]
-                        msg = message_from_bytes(raw)
-                        message_id = (msg.get("Message-ID") or msg.get("Message-Id") or f"uid-{num.decode()}").strip()
+                        _, hdr_data = mailbox.fetch(num, "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
+                        hdr_msg = message_from_bytes(hdr_data[0][1])
+                        message_id = (hdr_msg.get("Message-ID") or hdr_msg.get("Message-Id") or f"uid-{num.decode()}").strip()
                         already = conn.execute("SELECT message_id FROM imap_processed WHERE message_id=?", (message_id,)).fetchone()
                         if already:
                             continue
+                        _, msg_data = mailbox.fetch(num, "(BODY.PEEK[])")
+                        raw = msg_data[0][1]
+                        msg = message_from_bytes(raw)
                         conn.execute("INSERT OR IGNORE INTO imap_processed(message_id,processed_at) VALUES(?,?)", (message_id, now_iso()))
                         sender = parseaddr(msg.get("From") or "")[1].lower()
                         subject = decode_mime_header(msg.get("Subject") or "").lower()
