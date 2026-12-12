@@ -1454,7 +1454,13 @@ def run_due_sending(payload: dict[str, Any], request: Request):
                     new_status = "follow_up"
                 else:
                     follow_up = None
-                    new_status = "nurture"
+                    # positive-branch completion: a carrier who replied positively must stay visible
+                    # in the Positive pipeline column until a human works them — never buried in nurture.
+                    try:
+                        _is_pos_seq = conn.execute("SELECT 1 FROM sequences WHERE positive_sequence_id=? LIMIT 1", (int(lead["sequence_id"]),)).fetchone()
+                    except Exception:
+                        _is_pos_seq = None
+                    new_status = "positive" if _is_pos_seq else "nurture"
                 conn.execute(
                     "UPDATE outreach_leads SET status=?,current_step=?,next_follow_up=?,last_contacted_at=?,updated_at=? WHERE dot_number=?",
                     (new_status, int(step["step_order"]), follow_up, ts, ts, dot),
