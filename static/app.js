@@ -1850,7 +1850,7 @@ function updateNavBadges() {
   const ic = $('inboxCount');
   if (ic) ic.textContent = ((tabCounts.inboxView || 0) + (tabCounts.inboundView || 0)) || '';
   const tc = $('todoCount');
-  if (tc) tc.textContent = (tasksDueCount + (tabCounts.calllistView || 0)) || '';
+  if (tc) tc.textContent = tasksDueCount || '';
 }
 function openSection(sec) {
   const def = SECTIONS[sec];
