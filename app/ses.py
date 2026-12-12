@@ -5668,7 +5668,10 @@ def list_replies(limit: int = 50):
             SELECT r.*, l.legal_name company_name, l.company_officer, l.phone lead_phone, l.cell_phone lead_cell,
                    l.power_units lead_trucks, l.phy_state lead_state, l.authority_grant_date,
                    (SELECT count(*) FROM sent_messages sm WHERE sm.dot_number=r.dot_number AND sm.opened_at IS NOT NULL) opens,
-                   (SELECT count(*) FROM sent_messages sm WHERE sm.dot_number=r.dot_number AND sm.status='sent') sends
+                   (SELECT count(*) FROM sent_messages sm WHERE sm.dot_number=r.dot_number AND sm.status='sent') sends,
+                   (CASE WHEN r.classification IN ('positive','positive-auto','positive-llm','interested','negotiating')
+                         AND NOT EXISTS (SELECT 1 FROM sent_messages sm99 WHERE sm99.dot_number=r.dot_number AND sm99.step_order=99 AND sm99.created_at > r.created_at)
+                         THEN 1 ELSE 0 END) positive_unworked
             FROM replies r LEFT JOIN fmcsa.leads l ON l.dot_number=r.dot_number
             ORDER BY r.id DESC LIMIT ?
             """,

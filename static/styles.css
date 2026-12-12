@@ -1013,3 +1013,5 @@ html.dark .health-red { background: #4c1d1d; color: #fca5a5; }
 .pk-delta.down{color:#d0453e}
 .perf-kpi{transition:transform .15s ease,box-shadow .15s ease}
 .perf-kpi:hover{transform:translateY(-2px);box-shadow:var(--shadow-lg)}
+
+.inbox-hot{background:linear-gradient(90deg,#e8600c,#f59242);color:#fff;font-size:9.5px;font-weight:800;letter-spacing:.5px;padding:2px 7px;border-radius:20px;margin-left:6px;vertical-align:2px;box-shadow:0 1px 4px rgba(232,96,12,.4)}

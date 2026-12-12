@@ -2689,7 +2689,7 @@ let inboxSearch = '';
 function inboxMatches(r, f) {
   const cls = (r.classification || '').toLowerCase();
   const isAuto = cls.includes('out_of_office') || cls.includes('ooo');
-  if (f === 'needs') return !cls && !isAuto;
+  if (f === 'needs') return (!cls && !isAuto) || !!r.positive_unworked;
   if (f === 'positive') return cls.includes('positive');
   if (f === 'negative') return cls.includes('negative') || cls === 'not_interested';
   if (f === 'out_of_office') return cls.includes('out_of_office') || cls === 'ooo';
@@ -2803,7 +2803,7 @@ async function loadInbox() {
     rows = rows.filter(r => ((r.sender || '') + (r.subject || '') + (r.snippet || '') + (r.company_name || '')).toLowerCase().includes(q));
   }
   // needs-reply: oldest waiting first
-  if (inboxFilter === 'needs') rows.sort((a, b) => (a.created_at || '').localeCompare(b.created_at || ''));
+  if (inboxFilter === 'needs') rows.sort((a, b) => ((b.positive_unworked || 0) - (a.positive_unworked || 0)) || (a.created_at || '').localeCompare(b.created_at || ''));
   else rows.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
 
   if (!rows.length) {
@@ -2818,7 +2818,7 @@ async function loadInbox() {
     const ageTxt = inboxFilter === 'needs' ? `<span class="inbox-wait" title="waiting">${ageH >= 24 ? Math.floor(ageH / 24) + 'd' + (ageH % 24) + 'h' : ageH + 'h'} waiting</span>` : '';
     const clsBadge = r.classification ? `<span class="inbox-cls cls-${esc((r.classification || '').replace(/[^a-z_]/g, ''))}">${esc(r.classification)}</span>` : '';
     return `<div class="inbox-item${inboxSelected === r.id ? ' sel' : ''}" data-id="${r.id}">
-      <div class="inbox-item-top"><strong>${esc(r.company_name || r.sender)}</strong>${ageTxt}</div>
+      <div class="inbox-item-top"><strong>${esc(r.company_name || r.sender)}</strong>${r.positive_unworked ? '<span class="inbox-hot">HOT</span>' : ''}${ageTxt}</div>
       <div class="inbox-item-sub">${esc((r.snippet || '').slice(0, 70))}</div>
       <div class="inbox-item-meta">${esc(fmtCT(r.created_at, true))} ${clsBadge}</div>
     </div>`;
