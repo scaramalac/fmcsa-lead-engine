@@ -2755,7 +2755,7 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
             bl_hit = conn.execute(
                 "SELECT count(*) c FROM blocklist WHERE lower(value)=lower(?) AND kind='email'", (rcpt,)
             ).fetchone() if rcpt else {"c": 0}
-            suppressed_now = (lead_state and lead_state["status"] in ("do_not_contact", "not_interested", "unsubscribed")) or (dom_unsub and int(dom_unsub["c"] or 0) > 0) or (bl_hit and int(bl_hit["c"] or 0) > 0)
+            suppressed_now = (lead_state and lead_state["status"] in ("do_not_contact", "not_interested", "unsubscribed")) or (dom_unsub and int(dom_unsub["c"] or 0) > 0) or (bl_hit and int(bl_hit["c"] or 0) > 0) or is_blocked(conn, rcpt)
             if suppressed_now:
                 conn.execute(
                     "UPDATE send_queue SET status='cancelled',error='suppressed at send time',updated_at=? WHERE id=?",

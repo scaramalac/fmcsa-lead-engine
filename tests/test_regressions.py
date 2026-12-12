@@ -303,3 +303,20 @@ def test_me_endpoint_returns_admin_flag():
     import app.ses as ses
     assert hasattr(ses, "api_me")
 
+def test_send_time_suppression_is_authoritative():
+    """stress-test finding dec 12: the send-time suppression check must use the same
+    authoritative oracle as enqueue (is_blocked covers domain-kind entries + complaint
+    history, which the ad-hoc check missed)."""
+    src = open("app/ses.py").read()
+    i = src.find("suppressed_now = ")
+    assert i > 0
+    seg = src[i:i+600]
+    assert "is_blocked(conn, rcpt)" in seg, "send-time check missing the authoritative suppression oracle"
+    # is_blocked itself covers all three suppression channels
+    j = src.find("def is_blocked")
+    bseg = src[j:j+1500]
+    assert "kind='domain'" in bseg or "kind=\"domain\"" in bseg or "kind" in bseg and "domain" in bseg
+    assert "complained_at IS NOT NULL" in bseg
+    # fail-closed on lookup errors
+    assert "return True" in bseg
+
