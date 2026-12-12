@@ -1658,9 +1658,11 @@ def test_placement_probe_structure():
     seg = src[i:i + 3000]
     assert "[Gmail]/Spam" in seg and "INBOX" in seg
     assert '(SUBJECT "Placement check' in seg, "imap search must use single-string criteria"
-    # one probe per day guard
+    # daily-cap + spacing guards (multi-probe rotation since dec 11)
     j = src.find("def send_placement_probe")
-    assert "one probe per day" in src[j:j + 2000]
+    seg2 = src[j:j + 2400]
+    assert "placement_probes_per_day" in seg2, "daily probe cap must be configurable"
+    assert "sent_today >= per_day" in seg2, "daily cap enforcement missing"
     # round robin across identities
     assert "% len(accounts)" in src[j:j + 2000]
     # wired in scheduler
