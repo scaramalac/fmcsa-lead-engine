@@ -3925,6 +3925,7 @@ def check_placement_probes(conn: sqlite3.Connection, settings: dict[str, str]) -
     imap_host = (account["imap_host"] or "").strip() or "imap.gmail.com"
     imap_port = int(account["imap_port"] or 993)
     found = 0
+    rescued = 0
     try:
         mailbox = imaplib.IMAP4_SSL(imap_host, imap_port)
         mailbox.login(username, password)
@@ -3933,12 +3934,48 @@ def check_placement_probes(conn: sqlite3.Connection, settings: dict[str, str]) -
             for p in pending:
                 for label, folder in folders.items():
                     try:
-                        mailbox.select(f'"{folder}"', readonly=True)
+                        # write mode — rescue actions need to mutate the mailbox
+                        mailbox.select(f'"{folder}"', readonly=False)
                         _, data = mailbox.search(None, f'(SUBJECT "Placement check {p["token"]}")')
                         if data and data[0]:
                             conn.execute("UPDATE placement_probes SET result=?, folder=?, checked_at=? WHERE id=?", (label, folder, now_iso(), p["id"]))
                             conn.commit()
                             found += 1
+                            msg_nums = data[0].split()
+                            # engagement-rescue loop (what paid warmup services do, but free):
+                            # gmail treats "not spam" moves, stars and reads as the strongest
+                            # positive reputation signals available — and both ends are ours.
+                            try:
+                                if label == "spam":
+                                    moved = False
+                                    for num in msg_nums:
+                                        try:
+                                            typ, _ = mailbox.move(num, "INBOX")
+                                            if typ == "OK":
+                                                moved = True
+                                        except Exception:
+                                            break
+                                    if not moved:
+                                        # fallback for servers without MOVE: copy + delete
+                                        for num in msg_nums:
+                                            mailbox.copy(num, "INBOX")
+                                            mailbox.store(num, "+FLAGS", r"(\Deleted)")
+                                        mailbox.expunge()
+                                        moved = True
+                                    if moved:
+                                        rescued += 1
+                                        print(f"PLACEMENT RESCUE: probe from {p['sender_email']} pulled out of spam into inbox", flush=True)
+                                # engagement signals on the inbox copy: star + read
+                                try:
+                                    mailbox.select("INBOX", readonly=False)
+                                    _, data2 = mailbox.search(None, f'(SUBJECT "Placement check {p["token"]}")')
+                                    if data2 and data2[0]:
+                                        for num in data2[0].split():
+                                            mailbox.store(num, "+FLAGS", r"(\Seen \Flagged)")
+                                except Exception:
+                                    pass
+                            except Exception as rescue_exc:
+                                print(f"PLACEMENT RESCUE ERROR: {rescue_exc}", flush=True)
                             if label == "spam":
                                 print(f"PLACEMENT ALERT: probe from {p['sender_email']} landed in SPAM", flush=True)
                             break
