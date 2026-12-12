@@ -1006,3 +1006,10 @@ html.dark .health-red { background: #4c1d1d; color: #fca5a5; }
 .tm-sent{width:72px;text-align:right;font-size:11.5px;color:var(--muted);flex:none}
 @media(max-width:700px){.tm-sent{display:none}.tm-rate{width:46px}}
 #timingPanel{padding:14px 18px 12px}
+
+/* kpi trend deltas + hover polish */
+.pk-delta{font-size:12px;font-weight:700;vertical-align:2px}
+.pk-delta.up{color:#1a9e54}
+.pk-delta.down{color:#d0453e}
+.perf-kpi{transition:transform .15s ease,box-shadow .15s ease}
+.perf-kpi:hover{transform:translateY(-2px);box-shadow:var(--shadow-lg)}

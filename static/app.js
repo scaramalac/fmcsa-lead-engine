@@ -3436,9 +3436,15 @@ async function loadPerfPanel() {
   if (!data || !data.days) return;
   const t = data.totals || {};
   const todayRow = data.days[data.days.length - 1] || {};
+  const yestRow = data.days[data.days.length - 2] || {};
   const week = data.days.slice(-7).reduce((a, d) => a + d.sent, 0);
+  let delta = '';
+  if (yestRow.sent) {
+    const pct = Math.round(((todayRow.sent || 0) - yestRow.sent) / yestRow.sent * 100);
+    delta = ` <span class="pk-delta ${pct >= 0 ? 'up' : 'down'}">${pct >= 0 ? '▲' : '▼'} ${Math.abs(pct)}%</span>`;
+  }
   const k = [
-    [(todayRow.sent || 0).toLocaleString(), 'sent today', week.toLocaleString() + ' last 7 days', ''],
+    [(todayRow.sent || 0).toLocaleString() + delta, 'sent today', week.toLocaleString() + ' last 7 days', ''],
     [(t.sent || 0).toLocaleString(), 'sent all time', (t.replies_inbox || 0) + ' total replies in inbox', ''],
     [(t.open_rate || 0) + '%', 'open rate', (t.opened || 0).toLocaleString() + ' human opens all time', t.open_rate >= 15 ? 'good' : ''],
     [(t.reply_rate || 0) + '%', 'reply rate', (t.replied || 0).toLocaleString() + ' replied of ' + (t.sent || 0).toLocaleString(), t.reply_rate >= 1 ? 'good' : ''],
@@ -3457,24 +3463,34 @@ async function loadPerfPanel() {
   const x = i => padL + i * bw + bw * 0.18;
   const bh = v => (H - padT - padB) * (v / maxSent);
   const y = v => H - padB - bh(v);
-  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="sending activity chart">`;
+  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="sending activity chart">
+  <defs>
+    <linearGradient id="barGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3b8ee8"/><stop offset="1" stop-color="#0b5cb8"/>
+    </linearGradient>
+    <linearGradient id="repArea" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1a7f4b" stop-opacity="0.22"/><stop offset="1" stop-color="#1a7f4b" stop-opacity="0"/>
+    </linearGradient>
+  </defs>`;
   for (let g = 0; g <= 2; g++) {
     const gv = Math.round(maxSent * g / 2);
     const gy = y(gv);
-    svg += `<line x1="${padL}" y1="${gy}" x2="${W - padR}" y2="${gy}" stroke="#e3e8ee" stroke-width="1"/>`;
-    svg += `<text x="${padL - 4}" y="${gy + 3}" text-anchor="end" font-size="9" fill="#8496a6">${gv}</text>`;
+    svg += `<line x1="${padL}" y1="${gy}" x2="${W - padR}" y2="${gy}" stroke="var(--line-soft)" stroke-width="1" stroke-dasharray="${g === 0 ? '0' : '3 4'}"/>`;
+    svg += `<text x="${padL - 4}" y="${gy + 3}" text-anchor="end" font-size="9" fill="var(--muted)">${gv}</text>`;
   }
   data.days.forEach((d, i) => {
     const bx = x(i), bwid = bw * 0.64, hh = bh(d.sent);
-    const op = i === n - 1 ? '1' : '0.75';
-    svg += `<rect x="${bx}" y="${H - padB - hh}" width="${bwid}" height="${hh}" rx="2" fill="#0b66c3" fill-opacity="${op}"><title>${d.label}: ${d.sent} sent, ${d.opened} opens, ${d.replies} replies</title></rect>`;
-    if (d.opened) svg += `<circle cx="${bx + bwid / 2}" cy="${Math.max(padT + 3, y(d.opened))}" r="2.6" fill="#b45309"><title>${d.label}: ${d.opened} human opens</title></circle>`;
-    if (i % 2 === 0 || i === n - 1) svg += `<text x="${bx + bwid / 2}" y="${H - 5}" text-anchor="middle" font-size="8.5" fill="#8496a6">${d.label}</text>`;
+    const op = i === n - 1 ? '1' : '0.82';
+    svg += `<rect x="${bx}" y="${H - padB - hh}" width="${bwid}" height="${hh}" rx="3" fill="url(#barGrad)" fill-opacity="${op}"><title>${d.label}: ${d.sent} sent, ${d.opened} opens, ${d.replies} replies</title></rect>`;
+    if (d.opened) svg += `<circle cx="${bx + bwid / 2}" cy="${Math.max(padT + 3, y(d.opened))}" r="2.6" fill="#e8930c" stroke="var(--panel)" stroke-width="1"><title>${d.label}: ${d.opened} human opens</title></circle>`;
+    if (i % 2 === 0 || i === n - 1) svg += `<text x="${bx + bwid / 2}" y="${H - 5}" text-anchor="middle" font-size="8.5" fill="var(--muted)">${d.label}</text>`;
   });
   const maxRep = Math.max(1, ...data.days.map(d => d.replies));
   const ry = v => H - padB - (H - padT - padB) * (v / Math.max(maxRep, maxSent * 0.06)) * 0.5;
   const pts = data.days.map((d, i) => `${x(i) + bw * 0.32},${ry(d.replies)}`).join(' ');
-  svg += `<polyline points="${pts}" fill="none" stroke="#1a7f4b" stroke-width="2" stroke-linejoin="round"/>`;
+  const areaPts = `${x(0) + bw * 0.32},${H - padB} ` + pts + ` ${x(n - 1) + bw * 0.32},${H - padB}`;
+  svg += `<polygon points="${areaPts}" fill="url(#repArea)"/>`;
+  svg += `<polyline points="${pts}" fill="none" stroke="#22a35e" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
   data.days.forEach((d, i) => {
     if (d.replies) svg += `<circle cx="${x(i) + bw * 0.32}" cy="${ry(d.replies)}" r="2.8" fill="#1a7f4b"><title>${d.label}: ${d.replies} replies</title></circle>`;
   });
