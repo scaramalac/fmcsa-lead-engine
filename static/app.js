@@ -3501,7 +3501,7 @@ async function loadTimingPanel() {
     const rows = (d.by_dow || []).map(x => {
       const rate = x.sent >= 100 ? x.open_rate.toFixed(1) + '%' : 'n/a';
       const barW = Math.min(100, x.open_rate * 12);
-      return `<div class="pf-stage"><span>${names[x.dow]}</span><div class="pf-bar"><div class="pf-fill" style="width:${barW}%"></div></div><b>${rate}</b><span class="muted">${fmtNum(x.sent)} sent</span></div>`;
+      return `<div class="tm-row"><span class="tm-day">${names[x.dow]}</span><div class="tm-barwrap"><div class="tm-fill" style="width:${barW}%"></div></div><b class="tm-rate">${rate}</b><span class="tm-sent muted">${fmtNum(x.sent)} sent</span></div>`;
     }).join('');
     el.innerHTML = `<div class="panel-title">Human open rate by send day <span class="muted" style="font-weight:400">(opens within 24h, bots excluded)</span></div>${rows || '<div class="muted">Not enough data yet</div>'}`;
   } catch (e) {

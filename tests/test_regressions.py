@@ -254,3 +254,20 @@ def test_audit_signature_correct_order():
     from app.outreach import _audit
     params = list(inspect.signature(_audit).parameters)
     assert params[0] == "request", f"_audit first param must be request, got {params}"
+
+
+def test_followups_never_land_on_weekend():
+    """operator directive dec 11: follow-up sequence steps land Mon-Fri only;
+    weekend dates push forward to Monday. First touches may still flow on weekends."""
+    import sys, os
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from app.ses import weekday_only
+    from datetime import date
+    # saturday -> monday
+    assert weekday_only(date(2026, 12, 12)).weekday() == 0  # sat dec 12 2026 -> mon dec 14
+    assert weekday_only(date(2026, 12, 12)) == date(2026, 12, 14)
+    # sunday -> monday
+    assert weekday_only(date(2026, 12, 13)) == date(2026, 12, 14)
+    # weekday unchanged
+    assert weekday_only(date(2026, 12, 11)) == date(2026, 12, 11)  # friday stays friday
+    assert weekday_only(date(2026, 12, 9)).weekday() == 2

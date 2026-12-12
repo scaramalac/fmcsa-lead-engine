@@ -1439,7 +1439,7 @@ def run_due_sending(payload: dict[str, Any], request: Request):
                 following = next_step(conn, int(lead["sequence_id"]), int(step["step_order"]))
                 if following:
                     delay_delta = max(0, int(following["delay_days"] or 0) - int(step["delay_days"] or 0))
-                    follow_up = (today + timedelta(days=delay_delta)).isoformat()
+                    follow_up = weekday_only(today + timedelta(days=delay_delta)).isoformat()
                     new_status = "follow_up"
                 else:
                     follow_up = None
@@ -1818,6 +1818,15 @@ def next_business_day(d: date) -> date:
     while out.weekday() >= 5:
         out += timedelta(days=1)
     return out
+
+
+def weekday_only(d: date) -> date:
+    """Push weekend dates forward to Monday — follow-up sequence steps only
+    land Mon-Fri (owner-operators read email on weekends, so weekends are
+    reserved for first touches per operator directive)."""
+    while d.weekday() >= 5:
+        d += timedelta(days=1)
+    return d
 
 
 MONTHS = {m: i + 1 for i, m in enumerate(["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"])}
