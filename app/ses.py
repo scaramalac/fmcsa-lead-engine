@@ -382,7 +382,7 @@ ROLE_ADDRESSES = {
     "noreply", "no-reply", "donotreply", "do-not-reply", "owner", "manager", "hr", "jobs",
     "safety", "compliance", "accounting", "recruiting", "operations", "team", "inbox",
     "infos", "inquiries", "customerservice", "customer-service", "customersupport", "main",
-    "central", "reception", "frontdesk", "front-desk", "corporate", "genera",
+    "central", "reception", "frontdesk", "front-desk", "corporate", "general",
 }
 
 
