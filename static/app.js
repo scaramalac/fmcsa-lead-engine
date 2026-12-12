@@ -3405,7 +3405,7 @@ async function loadOnboarding(dot) {
     if ($('obSignedDate')) $('obSignedDate').value = o.signed_date || '';
     if ($('obRevenue')) $('obRevenue').value = o.revenue || '';
     const docs = $('obDocs');
-    if (docs) docs.innerHTML = (d.documents || []).map(x => '<a href="/api/outreach/leads/' + encodeURIComponent(dot) + '/documents/' + x.id + '">' + x.filename + '</a>').join(' &middot; ');
+    if (docs) docs.innerHTML = (d.documents || []).map(x => '<a href="/api/outreach/leads/' + encodeURIComponent(dot) + '/documents/' + x.id + '">' + esc(x.filename) + '</a>').join(' &middot; ');
     if ($('obSaveBtn')) {
       $('obSaveBtn').onclick = async () => {
         await postJson('/api/outreach/leads/' + encodeURIComponent(dot) + '/onboarding', {

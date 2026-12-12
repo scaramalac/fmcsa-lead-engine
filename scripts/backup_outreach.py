@@ -34,6 +34,35 @@ def main() -> int:
     size_kb = gz.stat().st_size // 1024
     print(f"local backup: {gz.name} ({size_kb} KB)")
 
+    # lead documents (operator-uploaded signed-carrier paperwork — irreplaceable)
+    docs_dir = Path("/home/ubuntu/fmcsa-lead-engine/data/lead_documents")
+    if docs_dir.exists() and any(docs_dir.iterdir()):
+        import tarfile
+        docs_gz = BKDIR / f"lead-docs-{stamp}.tar.gz"
+        with tarfile.open(docs_gz, "w:gz") as tar:
+            tar.add(str(docs_dir), arcname="lead_documents")
+        print(f"documents backup: {docs_gz.name} ({docs_gz.stat().st_size // 1024} KB)")
+
+    # fmcsa registry db — weekly (sundays); re-derivable from public data but slow
+    leads_db = Path("/home/ubuntu/fmcsa-lead-engine/data/fmcsa_leads.db")
+    if datetime.utcnow().weekday() == 6 and leads_db.exists():
+        raw2 = BKDIR / f"leads-{stamp}.db"
+        src2 = sqlite3.connect(str(leads_db))
+        try:
+            dst2 = sqlite3.connect(str(raw2))
+            with dst2:
+                src2.backup(dst2)
+            dst2.close()
+        finally:
+            src2.close()
+        gz2 = raw2.with_suffix(".db.gz")
+        with open(raw2, "rb") as f_in, gzip.open(gz2, "wb", compresslevel=6) as f_out:
+            shutil.copyfileobj(f_in, f_out)
+        raw2.unlink()
+        print(f"registry backup: {gz2.name} ({gz2.stat().st_size // 1024 // 1024} MB)")
+        for old2 in sorted(BKDIR.glob("leads-*.db.gz"))[:-4]:
+            old2.unlink()
+
     backups = sorted(BKDIR.glob("outreach-*.db.gz"))
     for old in backups[:-KEEP_LOCAL]:
         old.unlink()
@@ -53,6 +82,9 @@ def main() -> int:
             print(f"created private bucket {BUCKET}")
         s3.upload_file(str(gz), BUCKET, f"daily/{gz.name}")
         print("uploaded to s3")
+        for extra in sorted(BKDIR.glob(f"lead-docs-{stamp}.tar.gz")) + sorted(BKDIR.glob(f"leads-{stamp}.db.gz")):
+            s3.upload_file(str(extra), BUCKET, f"daily/{extra.name}")
+            print(f"uploaded {extra.name}")
         objects = s3.list_objects_v2(Bucket=BUCKET, Prefix="daily/").get("Contents", [])
         objects.sort(key=lambda o: o["Key"])
         for obj in objects[:-30]:

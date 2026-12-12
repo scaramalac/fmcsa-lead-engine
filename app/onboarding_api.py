@@ -1,7 +1,7 @@
 """Section 7: onboarding checklist + documents + cost-per-signed analytics."""
 import os
 from datetime import datetime, timezone
-from fastapi import APIRouter, HTTPException, UploadFile, File
+from fastapi import APIRouter, HTTPException, UploadFile, File, Request
 from fastapi.responses import FileResponse
 
 router = APIRouter()
@@ -42,7 +42,7 @@ def get_onboarding(dot: str):
         conn.close()
 
 @router.post("/api/outreach/leads/{dot}/onboarding")
-def save_onboarding(dot: str, payload: dict):
+def save_onboarding(dot: str, payload: dict, request: Request):
     conn = _conn()
     try:
         ensure(conn)
@@ -66,7 +66,7 @@ def save_onboarding(dot: str, payload: dict):
                 (dot, vals["agreement_sent"], vals["agreement_signed"], vals["w9_received"], vals["insurance_cert"], vals["authority_verified"], vals["first_load"], vals["signed_date"], vals["revenue"], ts))
         try:
             from app.outreach import _audit
-            _audit(conn, "onboarding_update", dot, str({k: v for k, v in vals.items() if v})[:200])
+            _audit(request, conn, "onboarding_update", f"dot {dot}: " + str({k: v for k, v in vals.items() if v})[:200])
         except Exception:
             pass
         conn.commit()
@@ -91,7 +91,8 @@ async def upload_document(dot: str, file: UploadFile = File(...)):
     ext = os.path.splitext(safe)[1].lower()
     if ext not in ALLOWED_DOC_EXTS:
         raise HTTPException(status_code=400, detail=f"File type not allowed — PDF, JPG, PNG or DOCX only (got '{ext or 'no extension'}')")
-    stored = f"{dot}_{int(datetime.now().timestamp())}_{safe}"
+    safe_dot = "".join(c for c in dot if c.isalnum() or c in "._-")[:60] or "unknown"
+    stored = f"{safe_dot}_{int(datetime.now().timestamp())}_{safe}"
     content = await file.read()
     if len(content) > 25 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="File too large (25MB max)")
@@ -116,7 +117,9 @@ def download_document(dot: str, doc_id: int):
         r = conn.execute("SELECT * FROM lead_documents WHERE id=? AND dot_number=?", (doc_id, dot)).fetchone()
         if not r:
             raise HTTPException(status_code=404, detail="Not found")
-        path = os.path.join(DOCS_DIR, r["stored_path"])
+        path = os.path.realpath(os.path.join(DOCS_DIR, r["stored_path"]))
+        if not path.startswith(os.path.realpath(DOCS_DIR) + os.sep):
+            raise HTTPException(status_code=400, detail="invalid path")
         if not os.path.exists(path):
             raise HTTPException(status_code=404, detail="File missing")
         return FileResponse(path, filename=r["filename"])

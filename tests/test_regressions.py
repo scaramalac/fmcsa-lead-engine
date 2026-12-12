@@ -231,3 +231,26 @@ def test_unsub_footer_link_not_nested_in_href():
             html2 = part.get_payload(decode=True).decode()
     assert '<a href="<a href' not in html2
     assert "unsubscribe here: http" not in html2, "raw mid-body unsub url leaked"
+
+
+def test_upload_security_controls():
+    """dec 11 external-audit round: filename sanitization strips traversal/markup chars,
+    extension whitelist enforced, magic bytes validated, dot param sanitized for fs use."""
+    import sys, os
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "onboarding_api.py")).read()
+    assert "ALLOWED_DOC_EXTS" in src
+    assert "DOC_MAGIC" in src, "magic-byte content validation missing"
+    assert "safe_dot" in src, "dot param must be sanitized before filesystem use"
+    assert "realpath" in src, "download path confinement missing"
+    # audit signature must be (request, conn, action, detail)
+    assert "_audit(request, conn," in src, "audit call must pass request first"
+
+
+def test_audit_signature_correct_order():
+    import sys, os
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    import inspect
+    from app.outreach import _audit
+    params = list(inspect.signature(_audit).parameters)
+    assert params[0] == "request", f"_audit first param must be request, got {params}"
