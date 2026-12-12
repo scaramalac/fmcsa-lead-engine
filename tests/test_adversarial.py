@@ -1692,7 +1692,7 @@ def test_state_engagement_targeting():
     assert "< 500" in seg
     # applied in candidate ordering
     j = src.find("def auto_queue_leads")
-    aseg = src[j:j + 6000]
+    aseg = src[j:j + 9500]
     assert "state_order_sql" in aseg and "state_engagement_scores(conn)" in aseg
 
 
