@@ -867,6 +867,39 @@ async function deleteSequence() {
   await ensureCrmMeta(true);
   renderSequenceList();
 }
+const SPAM_PHRASES = ['free','guarantee','no obligation','act now','limited time','click here','risk-free','100%','urgent','offer expires','cash bonus','winner','congratulations','no cost','buy now','cheapest','best price','money back','sign up free','amazing deal','once in a lifetime','not spam','this is not spam','no catch','winner','cheap','bargain','discount now'];
+function spamLint(subject, body) {
+  const text = ((subject || '') + '\n' + (body || '')).toLowerCase();
+  const flags = [];
+  let score = 100;
+  const hits = SPAM_PHRASES.filter(p => text.includes(p));
+  if (hits.length) { score -= hits.length * 8; flags.push('spam-trigger phrases: ' + hits.slice(0, 5).join(', ')); }
+  const caps = ((subject || '') + ' ' + (body || '')).match(/\b[A-Z]{4,}\b/g) || [];
+  const capsReal = caps.filter(w => !['USDOT','FMCSA','MC','IFTA','ELD','USA','CDL'].includes(w));
+  if (capsReal.length > 1) { score -= 10; flags.push('ALL-CAPS words (' + capsReal.slice(0, 3).join(', ') + ') — filters read this as shouting'); }
+  const excl = (text.match(/!/g) || []).length;
+  if (excl > 2) { score -= 8; flags.push(excl + ' exclamation marks — keep at most 1-2'); }
+  if ((subject || '').includes('!')) { score -= 6; flags.push('exclamation in subject line'); }
+  const links = (body || '').match(/https?:\/\//g) || [];
+  if (links.length > 2) { score -= 10; flags.push(links.length + ' links — more than 2 hurts placement'); }
+  const emoji = ((body || '').match(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu) || []).length;
+  if (emoji > 2) { score -= 6; flags.push(emoji + ' emojis — consumer-style formatting triggers bulk filters'); }
+  if ((subject || '').length > 65) { score -= 4; flags.push('subject over 65 chars gets truncated on mobile'); }
+  const words = (body || '').split(/\s+/).filter(Boolean).length;
+  if (words > 250) { score -= 5; flags.push(words + ' words — cold emails over ~150 words underperform'); }
+  if (/\bdear\b/i.test(body || '')) { score -= 4; flags.push('"Dear" openings pattern-match formal spam'); }
+  return { score: Math.max(0, score), flags };
+}
+function renderSpamLint() {
+  const host = $('spamLintPanel');
+  if (!host || !els.templateBody) return;
+  const r = spamLint(els.templateSubject ? els.templateSubject.value : '', els.templateBody.value || '');
+  const cls = r.score >= 85 ? 'lint-good' : r.score >= 65 ? 'lint-mid' : 'lint-bad';
+  host.innerHTML = '<div class="lint-score ' + cls + '">' + r.score + '/100</div>' +
+    (r.flags.length ? '<ul class="lint-flags">' + r.flags.map(f => '<li>' + esc(f) + '</li>').join('') + '</ul>' : '<div class="lint-clean">no spam-risk patterns detected</div>');
+  host.style.display = '';
+}
+
 async function saveTemplate() {
   try {
     await postJson('/api/templates', {
@@ -2006,14 +2039,31 @@ const SPAM_WORDS = ['free money','act now','limited time','guarantee','guarantee
 function runSpamCheck() {
   const box = $('spamCheck');
   if (!box) return;
-  const text = (($('templateSubject')?.value || '') + ' ' + ($('templateBody')?.value || '')).toLowerCase();
+  const subj = $('templateSubject')?.value || '';
+  const body = $('templateBody')?.value || '';
+  const text = (subj + ' ' + body).toLowerCase();
   if (!text.trim()) { box.innerHTML = ''; return; }
   const hits = SPAM_WORDS.filter(w => text.includes(w));
-  if (hits.length) {
-    box.innerHTML = `<div class="spam-warn"><strong>Spam-trigger words detected — higher junk-folder risk:</strong>${hits.map(esc).join(' · ')}<br>Consider rewording these before sending at volume.</div>`;
-  } else {
-    box.innerHTML = '<div class="spam-clean">No spam-trigger words detected in this template.</div>';
-  }
+  const flags = [];
+  let score = 100;
+  if (hits.length) { score -= hits.length * 8; flags.push('trigger phrases: ' + hits.slice(0, 5).join(', ')); }
+  const caps = (subj + ' ' + body).match(/\b[A-Z]{4,}\b/g) || [];
+  const capsReal = caps.filter(w => !['USDOT','FMCSA','IFTA','ELD','USA','CDL','MC'].includes(w));
+  if (capsReal.length > 1) { score -= 10; flags.push('ALL-CAPS words (' + capsReal.slice(0, 3).join(', ') + ') read as shouting to filters'); }
+  const excl = (text.match(/!/g) || []).length;
+  if (excl > 2) { score -= 8; flags.push(excl + ' exclamation marks — keep to 1-2'); }
+  if (subj.includes('!')) { score -= 6; flags.push('exclamation in subject line'); }
+  const links = (body.match(/https?:\/\//g) || []).length;
+  if (links > 2) { score -= 10; flags.push(links + ' links — more than 2 hurts placement'); }
+  const emoji = (body.match(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu) || []).length;
+  if (emoji > 2) { score -= 6; flags.push(emoji + ' emojis trigger bulk-mail heuristics'); }
+  const words = body.split(/\s+/).filter(Boolean).length;
+  if (words > 250) { score -= 5; flags.push(words + ' words — cold emails over ~150 underperform'); }
+  score = Math.max(0, score);
+  const cls = score >= 85 ? 'spam-clean' : 'spam-warn';
+  const label = score >= 85 ? '✓ low spam risk' : score >= 65 ? 'moderate spam risk' : 'HIGH spam risk';
+  box.innerHTML = `<div class="${cls}"><strong>${label} — ${score}/100</strong>` +
+    (flags.length ? '<br>' + flags.map(esc).join('<br>') : ' — no risk patterns detected') + '</div>';
 }
 
 
@@ -2715,6 +2765,7 @@ window.loadPostmaster = loadPostmaster;
     window.location.href = '/api/outreach/export.csv?' + p.toString();
   });
   els.saveTemplateBtn.addEventListener('click', saveTemplate);
+
   if (els.testSpintaxBtn) els.testSpintaxBtn.addEventListener('click', testSpintax);
   if (els.deleteTemplateBtn) els.deleteTemplateBtn.addEventListener('click', deleteTemplate);
   if (els.deleteSequenceBtn) els.deleteSequenceBtn.addEventListener('click', deleteSequence);
