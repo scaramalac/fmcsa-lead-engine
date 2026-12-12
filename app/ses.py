@@ -3116,6 +3116,11 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
     try:
         ensure_fmcsa_attached(conn)
         settings = ses_settings(conn)
+        weekend_now = datetime.utcnow().weekday() >= 5
+        # on weekends only first-touch-stage leads are eligible (current_step=0); otherwise
+        # ancient-due followups would crowd the batch window and then be skipped downstream,
+        # starving the weekend first-touch flow the operator wants.
+        fup_sql = "AND ol.current_step = 0" if weekend_now else ""
         due = rows(
             conn,
             """
@@ -3124,6 +3129,7 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
             FROM outreach_leads ol JOIN fmcsa.leads l ON l.dot_number=ol.dot_number
             WHERE ol.sequence_id IS NOT NULL
               AND ol.status IN ('queued','follow_up','positive')
+              """ + fup_sql + """
               AND coalesce(ol.next_follow_up, substr(clockts(),1,10)) <= substr(clockts(),1,10)
             ORDER BY (ol.status='positive') DESC,
               (SELECT count(*) FROM sent_messages smx WHERE smx.dot_number=ol.dot_number AND smx.opened_at IS NOT NULL AND coalesce(smx.bot_open,0)=0) > 0 DESC,
@@ -3137,6 +3143,11 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
                 break
             step = next_step(conn, int(lead["sequence_id"]), int(lead["current_step"] or 0))
             if not step or step["channel"] != "email":
+                continue
+            # weekend rule (operator directive): follow-ups are Mon-Fri only. new first touches
+            # (step 1) still flow on weekends — that's when owner-operators actually read email.
+            # without this guard, capacity-starved past-due followups would leak onto Sat/Sun.
+            if int(step["step_order"] or 0) >= 2 and datetime.utcnow().weekday() >= 5:
                 continue
             variant_id = step["template_id"]
             b_id = step["template_b_id"] if "template_b_id" in step.keys() else None
