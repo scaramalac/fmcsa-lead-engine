@@ -1852,6 +1852,49 @@ function updateNavBadges() {
   const tc = $('todoCount');
   if (tc) tc.textContent = tasksDueCount || '';
 }
+let cachedMe = null;
+async function fetchMe() {
+  if (cachedMe) return cachedMe;
+  try { cachedMe = await fetchJson('/api/me'); } catch (e) { cachedMe = { email: '', is_admin: false }; }
+  return cachedMe;
+}
+async function applySettingsRole() {
+  const me = await fetchMe();
+  const view = $('settingsView');
+  if (!view) return;
+  // admins: strip any previous read-only state
+  if (me.is_admin) {
+    applySettingsRole._passes = 99;
+    view.classList.remove('settings-readonly');
+    view.querySelectorAll('[data-ro-disabled]').forEach(el => { el.disabled = false; delete el.dataset.roDisabled; });
+    const old = $('settingsRoNotice'); if (old) old.remove();
+    return;
+  }
+  view.classList.add('settings-readonly');
+  if (!$('settingsRoNotice')) {
+    const notice = document.createElement('div');
+    notice.id = 'settingsRoNotice';
+    notice.className = 'settings-ro-notice';
+    notice.innerHTML = '🔒 View only — only the primary admin (' + esc(me.primary_admin || 'stan@truckprovider.com') + ') can change settings. You are signed in as ' + esc(me.email || '') + '.';
+    const hdr = view.querySelector('.section-header');
+    if (hdr) hdr.insertAdjacentElement('afterend', notice); else view.prepend(notice);
+  }
+  // disable every interactive control inside the settings view; values stay visible
+  view.querySelectorAll('input, select, textarea, button').forEach(el => {
+    if (!el.disabled) { el.disabled = true; el.dataset.roDisabled = '1'; }
+  });
+  view.querySelectorAll('a').forEach(el => { el.style.pointerEvents = 'none'; el.style.opacity = '.5'; });
+  // controls render asynchronously — re-apply the lock as async sections settle (bounded)
+  applySettingsRole._passes = (applySettingsRole._passes || 0) + 1;
+  if (applySettingsRole._passes < 4) {
+    setTimeout(() => {
+      if (!$('settingsView')?.classList.contains('hidden')) applySettingsRole().catch(() => {});
+      else applySettingsRole._passes = 0;
+    }, 1200);
+  } else {
+    applySettingsRole._passes = 0;
+  }
+}
 function openSection(sec) {
   const def = SECTIONS[sec];
   if (!def) return;
@@ -1918,6 +1961,7 @@ function switchView(viewId, skipHash) {
     loadPostmaster().catch(() => {});
     loadSesDomains();
     loadAutomationSettings().catch(() => {});
+    applySettingsRole().catch(() => {});
   } else if (viewId === 'analyticsView') {
     loadSesAnalytics();
   } else if (viewId === 'inboxView') {

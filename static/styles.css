@@ -1031,3 +1031,8 @@ html.dark .health-red { background: #4c1d1d; color: #fca5a5; }
   .inbox-back { display: inline-flex !important; }
 }
 .inbox-back { display: none; align-items: center; gap: 4px; background: none; border: 1px solid var(--line-soft); color: var(--ink); border-radius: 8px; padding: 5px 10px; font-size: 13px; margin-bottom: 8px; cursor: pointer; }
+
+.settings-ro-notice{background:linear-gradient(90deg,#fffbeb,#fef3c7);border:1px solid #fbbf24;border-left:4px solid #d97706;color:#92400e;border-radius:10px;padding:10px 14px;margin-bottom:14px;font-size:.9rem}
+html.dark .settings-ro-notice{background:linear-gradient(90deg,rgba(217,119,6,.16),rgba(217,119,6,.10));border-color:#78500f;color:#fcd34d}
+.settings-readonly input:disabled,.settings-readonly select:disabled,.settings-readonly textarea:disabled{opacity:.55;cursor:not-allowed}
+.settings-readonly button:disabled{opacity:.45}

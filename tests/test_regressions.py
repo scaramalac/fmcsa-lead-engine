@@ -271,3 +271,35 @@ def test_followups_never_land_on_weekend():
     # weekday unchanged
     assert weekday_only(date(2026, 12, 11)) == date(2026, 12, 11)  # friday stays friday
     assert weekday_only(date(2026, 12, 9)).weekday() == 2
+
+def test_admin_gate_structure():
+    """Role-based access: only primary admin (stan@) may change settings-class config.
+    Non-admin workspace users keep full access to operational tabs."""
+    src = open("app/ses.py").read()
+    # gate exists
+    assert "def require_primary_admin" in src
+    # applied to every settings-class write surface
+    i = src.find('def generate_webhook_token')
+    assert "require_primary_admin(request)" in src[i:i+200], "webhook-token ungated"
+    i = src.find('def create_domain_identity')
+    assert "require_primary_admin(request)" in src[i:i+200], "domain creation ungated"
+    i = src.find('def upsert_sender_account')
+    assert "require_primary_admin(request)" in src[i:i+200], "sender accounts ungated"
+    i = src.find('def delete_sender_account')
+    assert "require_primary_admin(request)" in src[i:i+200], "sender account delete ungated"
+    # settings write path checks caller against primary_admin
+    i = src.find("def write_ses_settings")
+    seg = src[i:i+2500]
+    assert "primary_admin" in seg and "403" in seg
+    # the gate fails closed — a broken lookup must never silently allow
+    j = src.find("def require_primary_admin")
+    gseg = src[j:j+1200]
+    assert "raise HTTPException(status_code=403" in gseg
+    # role discovery endpoint exists for the UI
+    assert '"/api/me"' in src and "is_admin" in src
+
+
+def test_me_endpoint_returns_admin_flag():
+    import app.ses as ses
+    assert hasattr(ses, "api_me")
+

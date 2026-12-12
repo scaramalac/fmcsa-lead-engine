@@ -911,6 +911,22 @@ def require_primary_admin(request: Request) -> str:
     return caller or ""
 
 
+@router.get("/api/me")
+def api_me(request: Request):
+    """Identity + role for the signed-in user. The UI uses is_admin to render
+    settings view-only for non-admins; enforcement is server-side regardless."""
+    from app.google_auth import current_email
+    email = current_email(request)
+    conn0 = connect()
+    try:
+        from app import authx
+        allowed = sorted(authx.allowed_emails(conn0))
+    finally:
+        conn0.close()
+    primary = (ses_settings().get("primary_admin") or "").strip().lower() or (allowed[0] if allowed else "")
+    return {"email": email, "is_admin": bool(email) and email == primary, "primary_admin": primary}
+
+
 @router.get("/api/ses/settings")
 def read_ses_settings():
     data = ses_settings()
@@ -983,7 +999,8 @@ def write_ses_settings(request: Request, payload: dict[str, Any]):
 
 
 @router.post("/api/ses/webhook-token")
-def generate_webhook_token():
+def generate_webhook_token(request: Request):
+    require_primary_admin(request)
     return save_settings({"webhook_token": secrets.token_urlsafe(24)})
 
 
@@ -6190,7 +6207,8 @@ def list_domain_identities():
 
 
 @router.post("/api/ses/domains")
-def create_domain_identity(payload: dict[str, Any]):
+def create_domain_identity(request: Request, payload: dict[str, Any]):
+    require_primary_admin(request)
     domain = (payload.get("domain") or "").strip().lower().rstrip(".")
     if not domain or "." not in domain or "@" in domain:
         raise HTTPException(status_code=400, detail="A bare domain like truckprovider.net is required")
