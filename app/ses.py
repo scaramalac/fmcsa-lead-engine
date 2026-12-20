@@ -90,6 +90,10 @@ SETTING_KEYS = {
     "status_hold_none",
     "status_hold_other",
     "aq_redistribute",
+    "sched_we_first_touch",
+    "sched_we_followup",
+    "sched_wd_first_touch",
+    "sched_wd_followup",
     "aq_share_active",
     "aq_share_pending",
     "aq_share_inactive",
@@ -1865,6 +1869,29 @@ def next_business_day(d: date) -> date:
     return out
 
 
+def sending_policy(conn, when=None) -> dict:
+    """Configurable weekend/weekday sending policy (spec phase 6) — hidden hardcoded rules
+    become visible settings. Keys: sched_we_first_touch / sched_we_followup for Sat+Sun,
+    sched_wd_first_touch / sched_wd_followup for Mon-Fri. Defaults preserve the operator's
+    Dec 11 directive: first-touches flow on weekends, follow-ups Mon-Fri only."""
+    if when is None:
+        try:
+            from zoneinfo import ZoneInfo
+            wd = datetime.now(ZoneInfo("America/Los_Angeles")).weekday()
+        except Exception:
+            wd = datetime.utcnow().weekday()
+    else:
+        wd = when.weekday()
+    weekend = wd >= 5
+    prefix = "sched_we_" if weekend else "sched_wd_"
+    ft_default = "1"
+    fup_default = "0" if weekend else "1"
+    return {
+        "weekend": weekend,
+        "first_touch": (get_setting(conn, prefix + "first_touch", ft_default) or ft_default) in ("1", "true", "yes", "on"),
+        "followup": (get_setting(conn, prefix + "followup", fup_default) or fup_default) in ("1", "true", "yes", "on"),
+    }
+
 def us_weekend_now() -> bool:
     """Weekend test in US Pacific time — recipients are US carriers, so PT better
     approximates their actual saturday/sunday than server UTC does."""
@@ -3239,11 +3266,11 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
     try:
         ensure_fmcsa_attached(conn)
         settings = ses_settings(conn)
-        weekend_now = us_weekend_now()
-        # on weekends only first-touch-stage leads are eligible (current_step=0); otherwise
-        # ancient-due followups would crowd the batch window and then be skipped downstream,
-        # starving the weekend first-touch flow the operator wants.
-        fup_sql = "AND ol.current_step = 0" if weekend_now else ""
+        pol = sending_policy(conn)
+        # configurable policy (spec phase 6): when follow-ups are disabled today, only
+        # first-touch-stage leads are eligible — otherwise ancient-due followups crowd the
+        # batch window and starve the first-touch flow.
+        fup_sql = "AND ol.current_step = 0" if not pol["followup"] else ""
         due = rows(
             conn,
             """
@@ -3286,10 +3313,11 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
                 continue
             if step["channel"] != "email":
                 continue
-            # weekend rule (operator directive): follow-ups are Mon-Fri only. new first touches
-            # (step 1) still flow on weekends — that's when owner-operators actually read email.
-            # without this guard, capacity-starved past-due followups would leak onto Sat/Sun.
-            if int(step["step_order"] or 0) >= 2 and us_weekend_now():
+            # configurable policy (spec phase 6): when follow-ups are disabled today they must
+            # not leak into the queue; first touches flow according to their own policy flag.
+            if int(step["step_order"] or 0) >= 2 and not pol["followup"]:
+                continue
+            if int(step["step_order"] or 0) <= 1 and not pol["first_touch"]:
                 continue
             variant_id = step["template_id"]
             b_id = step["template_b_id"] if "template_b_id" in step.keys() else None
@@ -6733,7 +6761,7 @@ def why_sending_low():
                 n_fup = 0
             reasons.append({"id": "weekend_policy", "severity": "info", "kind": "schedule",
                             "title": "Weekend policy: follow-ups paused until Monday, first-touches only",
-                            "action": "Intentional schedule (operator directive)", "since": None, "affected": n_fup,
+                            "action": "Configurable: sched_we_followup / sched_we_first_touch settings", "since": None, "affected": n_fup,
                             "detail": "%d follow-ups waiting until the next eligible weekday" % n_fup})
 
         # reputation holds + operator-disabled statuses
