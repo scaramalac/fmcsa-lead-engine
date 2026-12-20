@@ -1906,6 +1906,7 @@ let cachedMe = null;
 async function fetchMe() {
   if (cachedMe) return cachedMe;
   try { cachedMe = await fetchJson('/api/me'); } catch (e) { cachedMe = { email: '', is_admin: false }; }
+  window._isAdmin = !!(cachedMe && cachedMe.is_admin);
   return cachedMe;
 }
 async function applySettingsRole() {
@@ -2619,6 +2620,44 @@ window.loadPostmaster = loadPostmaster;
       const state = p.window_open ? 'sending now' : 'window closed (7am–7pm CT)';
       const mix = (p.followup_backlog || p.first_touches_ready) ? ` · ${(p.followup_backlog||0).toLocaleString()} follow-ups waiting · ${(p.first_touches_ready||0).toLocaleString()} first-touches ready` : '';
       bar.innerHTML = `<div class="sp-head"><strong>${p.sent_today} sent today of ${Math.max(p.sent_today, p.combined_cap || 0)} planned</strong><span class="muted">${p.pending_in_queue.toLocaleString()} in queue · ${state}${mix}</span></div><div class="sp-track"><div class="sp-fill" style="width:${pct}%"></div></div>`;
+      // ── Why is sending low? authoritative restriction list (spec phase 7) ──
+      try {
+        const wl = await fetchJson('/api/ses/why-low');
+        let wlBox = $('whyLowBox');
+        if (!wlBox) {
+          wlBox = document.createElement('div');
+          wlBox.id = 'whyLowBox';
+          bar.parentElement.insertBefore(wlBox, bar.nextSibling);
+        }
+        const real = (wl.reasons || []).filter(r => r.kind !== 'schedule');
+        const sched = (wl.reasons || []).filter(r => r.kind === 'schedule');
+        if (!(wl.reasons || []).length) {
+          wlBox.innerHTML = `<div class="wl-ok">✓ no sending restrictions active</div>`;
+          wlBox.className = 'why-low';
+        } else {
+          const row = (r) => {
+            const sevCls = r.severity === 'critical' ? 'wl-crit' : r.severity === 'warning' ? 'wl-warn' : 'wl-info';
+            const since = r.since ? ` · since ${esc(String(r.since).slice(0, 10))}` : '';
+            const det = r.detail ? `<div class="wl-detail">${esc(r.detail)}</div>` : '';
+            const clearBtn = (r.status_key && window._isAdmin) ? ` <button class="wl-clear" data-hold="${esc(r.status_key)}">clear hold</button>` : '';
+            return `<div class="wl-row ${sevCls}"><div class="wl-title">${esc(r.title)}${since}${clearBtn}</div>${det}<div class="wl-action">→ ${esc(r.action)}</div></div>`;
+          };
+          wlBox.className = 'why-low';
+          wlBox.innerHTML =
+            (real.length ? `<div class="wl-headline">⚠ why sending is limited:</div>` + real.map(row).join('') : `<div class="wl-ok">✓ no sending restrictions active</div>`) +
+            (sched.length ? `<div class="wl-sched">${sched.map(r => `<div class="wl-row wl-info"><div class="wl-title">${esc(r.title)}</div>${r.detail ? `<div class="wl-detail">${esc(r.detail)}</div>` : ''}</div>`).join('')}</div>` : '');
+          wlBox.querySelectorAll('.wl-clear').forEach(btn => {
+            btn.onclick = async () => {
+              if (!confirm(`Clear the reputation hold on '${btn.dataset.hold}'? Sending to that authority status resumes.`)) return;
+              btn.disabled = true;
+              try {
+                await fetchJson('/api/ses/settings', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({['status_hold_' + btn.dataset.hold]: ''})});
+                renderSendProgress();
+              } catch (err) { alert('clear failed: ' + (err && err.message ? err.message : err)); btn.disabled = false; }
+            };
+          });
+        }
+      } catch (e) { /* why-low is additive — never break the progress bar */ }
     } catch (e) { /* silent */ }
   }
   renderSendProgress();

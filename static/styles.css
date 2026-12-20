@@ -1036,3 +1036,19 @@ html.dark .health-red { background: #4c1d1d; color: #fca5a5; }
 html.dark .settings-ro-notice{background:linear-gradient(90deg,rgba(217,119,6,.16),rgba(217,119,6,.10));border-color:#78500f;color:#fcd34d}
 .settings-readonly input:disabled,.settings-readonly select:disabled,.settings-readonly textarea:disabled{opacity:.55;cursor:not-allowed}
 .settings-readonly button:disabled{opacity:.45}
+
+/* why-low restriction panel */
+.why-low{margin:8px 0 4px;font-size:13px}
+.wl-ok{color:var(--green,#178a50);font-weight:600;padding:4px 0}
+.wl-headline{font-weight:700;color:var(--red,#c0392b);margin:6px 0 4px}
+.wl-row{border-left:3px solid var(--line-soft,#ddd);padding:5px 10px;margin:4px 0;background:var(--panel,#fff);border-radius:0 6px 6px 0}
+.wl-row.wl-crit{border-left-color:var(--red,#c0392b)}
+.wl-row.wl-warn{border-left-color:var(--amber,#d9930d)}
+.wl-row.wl-info{border-left-color:var(--line-soft,#bbb);opacity:.85}
+.wl-title{font-weight:600;color:var(--navy,#1c2b3a)}
+.wl-detail{color:var(--muted);font-size:12px;margin-top:2px}
+.wl-action{color:var(--muted);font-size:12px;margin-top:1px}
+.wl-clear{margin-left:8px;font-size:11px;padding:2px 8px;border-radius:5px;border:1px solid var(--amber,#d9930d);background:transparent;color:var(--amber,#d9930d);cursor:pointer}
+.wl-clear:hover{background:var(--amber,#d9930d);color:#fff}
+.wl-clear:disabled{opacity:.5;cursor:default}
+.wl-sched{margin-top:6px;opacity:.8}

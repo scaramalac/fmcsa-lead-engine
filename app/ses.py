@@ -81,6 +81,15 @@ SETTING_KEYS = {
     "send_status_revoked",
     "send_status_none",
     "send_status_other",
+    "status_hold_active",
+    "status_hold_pending",
+    "status_hold_inactive",
+    "status_hold_withdrawn",
+    "status_hold_revoked",
+    "status_hold_suspended",
+    "status_hold_none",
+    "status_hold_other",
+    "aq_redistribute",
     "aq_share_active",
     "aq_share_pending",
     "aq_share_inactive",
@@ -6555,6 +6564,120 @@ def send_progress():
             pass
         return {"sent_today": sent, "pending_in_queue": pending_today, "combined_cap": cap, "window_open": bool(window_open),
                 "followup_backlog": fup_backlog, "first_touches_ready": ft_ready}
+    finally:
+        conn.close()
+
+@router.get("/api/ses/why-low")
+def why_sending_low():
+    """Spec phase 7: authoritative list of everything currently restricting send volume.
+    Each reason carries affected counts, when it began, and the corrective action.
+    Ordered by severity. Never shows the system as broken when it is intentionally
+    following a configured schedule — policy restrictions are labeled as such."""
+    conn = connect()
+    reasons: list[dict] = []
+    try:
+        settings = ses_settings(conn)
+        ts_now = now_iso()
+
+        if (settings.get("sending_paused") or "0") == "1":
+            reasons.append({"id": "global_pause", "severity": "critical", "kind": "operator",
+                            "title": "Global sending pause is ON",
+                            "action": "Settings → Sending → resume", "since": None, "affected": None})
+
+        if not send_window_open(settings):
+            reasons.append({"id": "window_closed", "severity": "info", "kind": "schedule",
+                            "title": "Sending window closed (configured %s-%s)" % (settings.get("send_window_start"), settings.get("send_window_end")),
+                            "action": "Intentional schedule — resumes at window start", "since": None, "affected": None})
+
+        if us_weekend_now():
+            try:
+                today_d = date.today().isoformat()
+                n_fup = conn.execute(
+                    "SELECT count(*) FROM outreach_leads ol WHERE ol.sequence_id IS NOT NULL AND ol.status IN ('queued','follow_up','positive') AND coalesce(ol.current_step,0) >= 1 AND coalesce(ol.next_follow_up, ?) <= ?",
+                    (today_d, today_d)).fetchone()[0]
+            except Exception:
+                n_fup = 0
+            reasons.append({"id": "weekend_policy", "severity": "info", "kind": "schedule",
+                            "title": "Weekend policy: follow-ups paused until Monday, first-touches only",
+                            "action": "Intentional schedule (operator directive)", "since": None, "affected": n_fup,
+                            "detail": "%d follow-ups waiting until the next eligible weekday" % n_fup})
+
+        # reputation holds + operator-disabled statuses
+        fine_keys = ["active", "pending", "inactive", "withdrawn", "revoked", "suspended", "none", "other"]
+        share_map = {"active": "active", "pending": "pending", "inactive": "inactive"}
+        holds, disabled = [], []
+        for key in fine_keys:
+            hold_raw = (get_setting(conn, "status_hold_" + key) or "").strip()
+            if hold_raw:
+                try:
+                    hold = json.loads(hold_raw)
+                except Exception:
+                    hold = {}
+                br = hold.get("bounce_rate")
+                holds.append({"id": "hold_" + key, "severity": "critical", "kind": "reputation",
+                              "title": "Authority '%s' reputation hold" % key,
+                              "action": "Review in Settings → clear hold when safe",
+                              "since": hold.get("since"), "status_key": key,
+                              "detail": ("paused on %.1f%% bounce rate" % (100 * br)) if br else "auto-pause migrated to hold",
+                              "affected": None})
+            elif get_setting(conn, "send_status_" + key, "1") not in ("1", "true", "yes", "on"):
+                disabled.append(key)
+        if disabled:
+            reasons.append({"id": "statuses_disabled", "severity": "warning", "kind": "operator",
+                            "title": "Authority statuses disabled by operator: " + ", ".join(disabled),
+                            "action": "Settings → authority targeting", "since": None, "affected": None})
+        reasons.extend(holds)
+
+        # sender capacity exhaustion
+        try:
+            cap = sum(effective_daily_cap(dict(r)) for r in conn.execute("SELECT * FROM sender_accounts WHERE enabled=1").fetchall())
+            sent = conn.execute("SELECT count(*) FROM sent_messages WHERE status='sent' AND created_at>=?", (ct_midnight_utc(),)).fetchone()[0]
+            if cap and sent >= cap:
+                reasons.append({"id": "capacity_exhausted", "severity": "info", "kind": "capacity",
+                                "title": "Sender daily capacity exhausted (%d/%d)" % (sent, cap),
+                                "action": "Intentional — resets at midnight; add mailboxes or raise warmup stage for more",
+                                "since": None, "affected": None})
+        except Exception:
+            pass
+
+        # enrollment health: did today's auto-queue run?
+        today = date.today().isoformat()
+        last_aq = get_setting(conn, "last_auto_queue_date") or ""
+        if (settings.get("auto_queue_enabled") or "0") == "1" and last_aq != today:
+            reasons.append({"id": "enrollment_not_run", "severity": "warning", "kind": "worker",
+                            "title": "Automatic enrollment has not completed today (last: %s)" % (last_aq or "never"),
+                            "action": "Runs 4:30am PT; if persistently missing check worker logs", "since": last_aq or None, "affected": None})
+
+        # queue starvation indicator
+        try:
+            pend = conn.execute("SELECT count(*) FROM send_queue WHERE status='pending'").fetchone()[0]
+            today_d = date.today().isoformat()
+            due_leads = conn.execute(
+                "SELECT count(*) FROM outreach_leads ol WHERE ol.sequence_id IS NOT NULL AND ol.status IN ('queued','follow_up','positive') AND coalesce(ol.next_follow_up, ?) <= ?",
+                (today_d, today_d)).fetchone()[0]
+            if pend < 10 and due_leads > 50 and send_window_open(settings):
+                reasons.append({"id": "queue_starvation", "severity": "critical", "kind": "worker",
+                                "title": "Queue nearly empty (%d) while %d leads are due" % (pend, due_leads),
+                                "action": "Enqueue cycle may be failing — check logs", "since": None, "affected": due_leads})
+        except Exception:
+            pass
+
+        # stuck processing records
+        try:
+            stuck = conn.execute(
+                "SELECT count(*) FROM send_queue WHERE status='processing' AND updated_at < ?",
+                (iso_z(datetime.utcnow() - timedelta(hours=2)),)).fetchone()[0]
+            if stuck:
+                reasons.append({"id": "stuck_processing", "severity": "warning", "kind": "worker",
+                                "title": "%d messages stuck in processing >2h" % stuck,
+                                "action": "Worker crash residue — safe recovery needed", "since": None, "affected": stuck})
+        except Exception:
+            pass
+
+        sev_rank = {"critical": 0, "warning": 1, "info": 2}
+        reasons.sort(key=lambda r: sev_rank.get(r["severity"], 3))
+        return {"reasons": reasons, "generated_at": ts_now,
+                "healthy": not any(r["severity"] == "critical" for r in reasons)}
     finally:
         conn.close()
 
