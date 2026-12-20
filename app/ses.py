@@ -2676,6 +2676,41 @@ def sends_this_hour(conn: sqlite3.Connection) -> int:
     return int(r["c"] or 0)
 
 
+def recover_orphaned_processing(conn: sqlite3.Connection | None = None) -> int:
+    """BUG 5: worker-crash recovery. Records claimed into 'processing' by a worker that
+    then died would otherwise sit forever. After a 2-hour lease expiry, return them to
+    pending (attempt counter preserved so permanent-failure paths still terminate).
+    The 2h lease is deliberately far longer than any real send attempt, so a live worker
+    is never double-claimed; provider-acceptance uncertainty is bounded by the fact that
+    a crashed worker almost always died before or during the provider call, not after."""
+    own = conn is None
+    if conn is None:
+        conn = connect()
+    try:
+        lease_expiry = iso_z(datetime.utcnow() - timedelta(hours=2))
+        cur = conn.execute(
+            "UPDATE send_queue SET status='pending', error=coalesce(error,'') || ' [recovered after worker interruption]', updated_at=? WHERE status='processing' AND updated_at < ?",
+            (now_iso(), lease_expiry),
+        )
+        conn.commit()
+        n = cur.rowcount or 0
+        if n:
+            try:
+                conn.execute(
+                    "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
+                    ("", "orphan_recovery", "email", f"requeued {n} processing records after lease expiry", now_iso()),
+                )
+                conn.commit()
+            except Exception:
+                pass
+        return n
+    except Exception as exc:
+        print(f"ORPHAN RECOVERY ERROR: {exc}", flush=True)
+        return 0
+    finally:
+        if own:
+            conn.close()
+
 def process_send_queue(max_items: int = 1) -> dict[str, Any]:
     if not FMCSA_DB_PATH.exists():
         raise HTTPException(status_code=503, detail="FMCSA database not built")
@@ -3081,8 +3116,10 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                         "UPDATE send_queue SET status='pending',scheduled_at=?,attempts=0,error='sender accounts at capacity',updated_at=? WHERE id=?",
                         (iso_z(retry_dt), ts, claim["id"]),
                     )
+                    # BUG 4 fix: defer only a bounded slice of due work, not the entire queue —
+                    # one sender at capacity must not push every pending record into the future.
                     conn.execute(
-                        "UPDATE send_queue SET scheduled_at=?,attempts=0,error='sender accounts at capacity',updated_at=? WHERE status='pending' AND scheduled_at<=?",
+                        "UPDATE send_queue SET scheduled_at=?,attempts=0,error='sender accounts at capacity',updated_at=? WHERE id IN (SELECT id FROM send_queue WHERE status='pending' AND scheduled_at<=? LIMIT 25)",
                         (iso_z(retry_dt), ts, now_iso()),
                     )
                     conn.commit()
@@ -4579,6 +4616,10 @@ async def staggered_sender_loop() -> None:
     while True:
         try:
             await asyncio.to_thread(enqueue_due_funnel_steps, 6)
+        except Exception:
+            pass
+        try:
+            await asyncio.to_thread(recover_orphaned_processing)
         except Exception:
             pass
         try:

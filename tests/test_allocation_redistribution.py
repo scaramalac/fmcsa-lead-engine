@@ -63,3 +63,47 @@ def test_redistribution_math_largest_remainder_example():
     assert total == 20
     assert b + d == budget  # nothing disappears
     assert b == 375 and d == 125  # exact spec numbers
+
+def test_bug4_no_global_queue_reschedule():
+    """Capacity deferral must be bounded, never the entire due queue."""
+    src = open("app/ses.py").read()
+    i = src.find("sender accounts at capacity")
+    assert i > 0
+    seg = src[max(0, i - 1500):i + 1500]
+    assert "LIMIT 25" in seg, "capacity deferral is unbounded"
+    assert "WHERE status='pending' AND scheduled_at<=?\", " not in seg.replace("LIMIT 25", "")
+
+
+def test_bug5_orphan_recovery_exists_and_wired():
+    src = open("app/ses.py").read()
+    assert "def recover_orphaned_processing" in src
+    assert "recover_orphaned_processing" in src.split("def recover_orphaned_processing")[1]
+    # lease-based: only records stale beyond 2h are recovered
+    i = src.find("def recover_orphaned_processing")
+    assert "timedelta(hours=2)" in src[i:i + 1500]
+    # wired into the worker loop
+    assert "asyncio.to_thread(recover_orphaned_processing)" in src
+
+
+def test_orphan_recovery_behavioral(tmp_path, monkeypatch):
+    """Behavioral: a processing record older than 2h returns to pending; a fresh one doesn't."""
+    import sqlite3, datetime as dt
+    import importlib
+    ses = importlib.import_module("app.ses")
+    db = tmp_path / "o.db"
+    conn = sqlite3.connect(str(db))
+    conn.row_factory = sqlite3.Row
+    conn.execute("""CREATE TABLE send_queue(id INTEGER PRIMARY KEY, dot_number TEXT, recipient TEXT,
+        subject TEXT, body TEXT, status TEXT, scheduled_at TEXT, attempts INTEGER, error TEXT,
+        created_at TEXT, updated_at TEXT)""")
+    conn.execute("CREATE TABLE outreach_events(dot_number TEXT, event_type TEXT, channel TEXT, notes TEXT, created_at TEXT)")
+    old = (dt.datetime.utcnow() - dt.timedelta(hours=3)).isoformat() + "Z"
+    fresh = dt.datetime.utcnow().isoformat() + "Z"
+    conn.execute("INSERT INTO send_queue VALUES(1,'D1','a@b.c','s','b','processing','',1,'','',?)", (old,))
+    conn.execute("INSERT INTO send_queue VALUES(2,'D2','a@b.c','s','b','processing','',1,'','',?)", (fresh,))
+    conn.commit()
+    n = ses.recover_orphaned_processing(conn)
+    rows = {r[0]: r[1] for r in conn.execute("SELECT id, status FROM send_queue").fetchall()}
+    conn.close()
+    assert n == 1, n
+    assert rows[1] == "pending" and rows[2] == "processing"
