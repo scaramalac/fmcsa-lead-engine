@@ -1980,6 +1980,11 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "ALTER TABLE outreach_leads ADD COLUMN duplicate_of TEXT",
         "ALTER TABLE sent_messages ADD COLUMN ooo_at TEXT",
         "CREATE TABLE IF NOT EXISTS email_carrier_counts (email TEXT PRIMARY KEY, carriers INTEGER NOT NULL DEFAULT 0, rebuilt_at TEXT)",
+        """CREATE TABLE IF NOT EXISTS enrollment_runs(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, trigger TEXT, state TEXT,
+            requested INTEGER, budget INTEGER, enrolled INTEGER, skipped INTEGER,
+            category_dist TEXT, exclusion_reasons TEXT, error TEXT,
+            started_at TEXT, finished_at TEXT, duration_sec REAL)""",
     ):
         try:
             conn.execute(stmt)
@@ -3542,9 +3547,21 @@ def provider_bucket_sql(email_expr: str = "lower(l.email_address)") -> str:
             " WHEN {e} LIKE '%@aol%' THEN 'aol' ELSE 'custom' END").format(e=email_expr)
 
 
-def auto_queue_leads() -> int:
+def auto_queue_leads(trigger: str = "scheduled") -> int:
     conn = connect()
     added = 0
+    _run_id = 0
+    _run_start = time.time()
+    try:
+        _ensure_schema(conn)
+        conn.execute(
+            "INSERT INTO enrollment_runs(trigger,state,started_at) VALUES(?,?,?)",
+            (trigger, "RUNNING", now_iso()),
+        )
+        conn.commit()
+        _run_id = int(conn.execute("SELECT last_insert_rowid()").fetchone()[0] or 0)
+    except Exception:
+        pass
     try:
         if not FMCSA_DB_PATH.exists():
             return 0
@@ -3726,7 +3743,27 @@ def auto_queue_leads() -> int:
         conn.commit()
     except Exception as exc:
         print(f"AUTOQUEUE ERROR: {exc}", flush=True)
+        try:
+            conn.execute(
+                "UPDATE enrollment_runs SET state='FAILED', error=?, finished_at=?, duration_sec=? WHERE id=?",
+                (str(exc)[:500], now_iso(), round(time.time() - _run_start, 2), _run_id),
+            )
+            conn.commit()
+        except Exception:
+            pass
     finally:
+        try:
+            if _run_id:
+                cur = conn.execute("SELECT state FROM enrollment_runs WHERE id=?", (_run_id,)).fetchone()
+                if cur and cur["state"] == "RUNNING":
+                    final = "SUCCESS" if added else "NO_ELIGIBLE_INVENTORY"
+                    conn.execute(
+                        "UPDATE enrollment_runs SET state=?, enrolled=?, finished_at=?, duration_sec=? WHERE id=?",
+                        (final, added, now_iso(), round(time.time() - _run_start, 2), _run_id),
+                    )
+                    conn.commit()
+        except Exception:
+            pass
         conn.close()
     return added
 
@@ -6608,6 +6645,17 @@ def send_progress():
     finally:
         conn.close()
 
+@router.get("/api/ses/enrollment-runs")
+def enrollment_runs_api(limit: int = 30):
+    """Enrollment run history — every automatic replenishment is auditable."""
+    conn = connect()
+    try:
+        rows_out = conn.execute(
+            "SELECT * FROM enrollment_runs ORDER BY id DESC LIMIT ?", (min(100, max(1, limit)),)).fetchall()
+        return {"rows": [dict(r) for r in rows_out]}
+    finally:
+        conn.close()
+
 @router.get("/api/ses/why-low")
 def why_sending_low():
     """Spec phase 7: authoritative list of everything currently restricting send volume.
@@ -6688,6 +6736,19 @@ def why_sending_low():
             reasons.append({"id": "enrollment_not_run", "severity": "warning", "kind": "worker",
                             "title": "Automatic enrollment has not completed today (last: %s)" % (last_aq or "never"),
                             "action": "Runs 4:30am PT; if persistently missing check worker logs", "since": last_aq or None, "affected": None})
+
+        # enrollment run failures (spec: enrollment must never silently fail)
+        try:
+            last_run = conn.execute(
+                "SELECT state, error, started_at, enrolled FROM enrollment_runs ORDER BY id DESC LIMIT 1").fetchone()
+            if last_run and last_run["state"] == "FAILED":
+                reasons.append({"id": "enrollment_failed", "severity": "critical", "kind": "worker",
+                                "title": "Last enrollment run FAILED",
+                                "action": "Check worker logs — enrollment retries next cycle",
+                                "since": last_run["started_at"], "affected": None,
+                                "detail": (last_run["error"] or "")[:200]})
+        except Exception:
+            pass
 
         # queue starvation indicator
         try:

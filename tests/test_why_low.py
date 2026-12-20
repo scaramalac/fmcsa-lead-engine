@@ -7,7 +7,7 @@ def test_why_low_endpoint_exists():
 def test_why_low_covers_required_reasons():
     src = open("app/ses.py").read()
     i = src.find("def why_sending_low")
-    body = src[i:i + 7000]
+    body = src[i:i + 11000]
     for reason in ["global_pause", "window_closed", "weekend_policy", "hold_", "statuses_disabled",
                    "capacity_exhausted", "enrollment_not_run", "queue_starvation", "stuck_processing"]:
         assert reason in body, reason
@@ -15,7 +15,7 @@ def test_why_low_covers_required_reasons():
 def test_why_low_never_shows_schedule_as_broken():
     src = open("app/ses.py").read()
     i = src.find("def why_sending_low")
-    body = src[i:i + 7000]
+    body = src[i:i + 11000]
     assert '"kind": "schedule"' in body
     assert "healthy" in body
 
@@ -30,3 +30,24 @@ def test_frontend_why_low_panel():
     assert "why-low" in src or "whyLowBox" in src
     assert "clear hold" in src
     assert "_isAdmin" in src
+
+def test_enrollment_runs_table_and_recording():
+    src = open("app/ses.py").read()
+    assert "enrollment_runs" in src
+    i = src.find("def auto_queue_leads")
+    body = src[i:i + 3000]
+    assert "INSERT INTO enrollment_runs" in body
+    assert "RUNNING" in body
+
+def test_enrollment_run_terminal_states():
+    src = open("app/ses.py").read()
+    for state in ["FAILED", "SUCCESS", "NO_ELIGIBLE_INVENTORY"]:
+        assert state in src, state
+
+def test_enrollment_runs_api_exists():
+    assert '"/api/ses/enrollment-runs"' in open("app/ses.py").read()
+
+def test_failed_enrollment_surfaces_in_why_low():
+    src = open("app/ses.py").read()
+    i = src.find("def why_sending_low")
+    assert "enrollment_failed" in src[i:i + 9000]
