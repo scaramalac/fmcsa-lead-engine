@@ -2906,7 +2906,7 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     auth_row = conn.execute("SELECT coalesce(authority_status,'') ast FROM fmcsa.leads WHERE dot_number=?", (claim["dot_number"],)).fetchone()
                     ast_norm = ((auth_row["ast"] if auth_row is not None else "") or "").strip().lower()
                     ast_key = {"": "none", "active": "active", "pending": "pending", "withdrawn": "withdrawn", "inactive": "inactive", "revoked": "revoked"}.get(ast_norm, "other")
-                    if get_setting(conn, "send_status_" + ast_key, "1") not in ("1", "true", "yes", "on"):
+                    if not status_targeting_enabled(conn, ast_key):
                         ts_ar = now_iso()
                         conn.execute("UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE id=?", ("authority status disabled: " + (ast_norm or "none"), ts_ar, claim["id"]))
                         # defer rather than retire: authorities can reactivate. without a bump the lead
@@ -3080,7 +3080,7 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     item.update({"status": "deferred", "reason": "sender accounts at capacity", "scheduled_at": iso_z(retry_dt)})
                     processed.append(item)
                     break
-                _log.error("send failed qid=%s rcpt=%s retry=%s: %s", claim.get("id"), claim.get("recipient"), retry, error[:300])
+                _log.error("send failed qid=%s rcpt=%s retry=%s: %s", claim["id"] if claim is not None else "?", claim["recipient"] if claim is not None else "?", retry, error[:300])
                 if retry:
                     retry_dt = datetime.utcnow().replace(microsecond=0) + timedelta(minutes=15)
                     conn.execute(
@@ -3169,7 +3169,26 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
             if added >= batch:
                 break
             step = next_step(conn, int(lead["sequence_id"]), int(lead["current_step"] or 0))
-            if not step or step["channel"] != "email":
+            if not step:
+                # sequence finished — park durably in nurture instead of leaving the lead at the
+                # head of the due queue forever (queue starvation: finished leads were re-fetched
+                # every run, crowding valid leads out of the batch window).
+                if int(lead["current_step"] or 0) >= 1:
+                    try:
+                        ts_park = now_iso()
+                        conn.execute(
+                            "UPDATE outreach_leads SET status='nurture', next_follow_up=?, updated_at=? WHERE dot_number=? AND status IN ('queued','follow_up')",
+                            (iso_z(datetime.utcnow() + timedelta(days=45)), ts_park, lead["dot_number"]),
+                        )
+                        conn.execute(
+                            "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
+                            (lead["dot_number"], "sequence_completed", "email", "no further steps — parked to nurture for re-engagement", ts_park),
+                        )
+                        conn.commit()
+                    except Exception:
+                        pass
+                continue
+            if step["channel"] != "email":
                 continue
             # weekend rule (operator directive): follow-ups are Mon-Fri only. new first touches
             # (step 1) still flow on weekends — that's when owner-operators actually read email.
@@ -3536,7 +3555,14 @@ def auto_queue_leads() -> int:
                 shares[k] = max(0, int(get_setting(conn, "aq_share_" + k) or 0))
             except Exception:
                 shares[k] = 0
-        total_share = sum(shares.values()) or 1
+        # redistribution (spec phase 3): allocation shares normalize across ENABLED
+        # categories only — a paused/restricted category's share no longer silently
+        # disappears, it flows to the categories that can actually use it.
+        _fine_to_share = {"active": "active", "pending": "pending", "inactive": "inactive",
+                          "withdrawn": "other", "revoked": "other", "suspended": "other",
+                          "none": "other", "other": "other"}
+        enabled_share_keys = {_fine_to_share[fk] for fk in _fine_to_share if status_targeting_enabled(conn, fk)}
+        total_share = sum(shares.get(k, 0) for k in enabled_share_keys) or 1
         seq_cache: dict[str, int] = {}
 
         def seq_for(key: str) -> int:
@@ -3553,18 +3579,24 @@ def auto_queue_leads() -> int:
         def enabled(key: str) -> bool:
             # shares collapse everything non-active/pending/inactive into 'other' for allocation,
             # but the on/off switch uses the finer-grained status key
-            return get_setting(conn, "send_status_" + key, "1") in ("1", "true", "yes", "on")
+            return status_targeting_enabled(conn, key)
 
         ts = now_iso()
         consumed = {"active": 0, "pending": 0, "inactive": 0, "other": 0}
         fine_keys = ["active", "pending", "inactive", "withdrawn", "revoked", "suspended", "none", "other"]
-        for fine in fine_keys:
+        # fill pass redistributes unspent budget across SELECTED categories only (share > 0) —
+    # a 0% share means the operator did not select that category at all. toggleable.
+        redistrib = get_setting(conn, "aq_redistribute", "1") in ("1", "true", "yes", "on")
+        fill_keys = [f for f in fine_keys if shares.get(f if f in ("active", "pending", "inactive") else "other", 0) > 0] if redistrib else []
+        for fine_raw in fine_keys + [f + "__fill" for f in fill_keys]:
+            fill = fine_raw.endswith("__fill")
+            fine = fine_raw[:-6] if fill else fine_raw
             if added >= remaining:
                 break
             if not enabled(fine):
                 continue
             share_key = fine if fine in ("active", "pending", "inactive") else "other"
-            budget = round(remaining * shares.get(share_key, 0) / total_share) - consumed[share_key]
+            budget = (remaining - added) if fill else (round(remaining * shares.get(share_key, 0) / total_share) - consumed[share_key])
             if budget <= 0:
                 continue
             if fine in ("active", "pending", "inactive", "withdrawn", "revoked", "suspended"):
@@ -3614,7 +3646,7 @@ def auto_queue_leads() -> int:
                 (excl_params + [shared_threshold, budget * 3]) if excl_params else (shared_threshold, budget * 3),
             )
             for lead in candidates:
-                if added >= remaining or consumed[share_key] >= round(remaining * shares.get(share_key, 0) / total_share):
+                if added >= remaining or (not fill and consumed[share_key] >= round(remaining * shares.get(share_key, 0) / total_share)):
                     break
                 dot = lead["dot_number"]
                 em = (lead["email_address"] or "").strip()
@@ -4973,6 +5005,17 @@ def enforce_domain_health(conn: sqlite3.Connection) -> list[str]:
     return paused
 
 
+
+
+def status_targeting_enabled(conn, key: str) -> bool:
+    """Effective authority-status eligibility = operator preference AND no reputation hold.
+    send_status_<key> is the operator's intent (automation never writes it);
+    status_hold_<key> is an automated reputation restriction (visible, clearable)."""
+    if get_setting(conn, "send_status_" + key, "1") not in ("1", "true", "yes", "on"):
+        return False
+    hold = (get_setting(conn, "status_hold_" + key) or "").strip()
+    return not hold
+
 def enforce_status_health(conn: sqlite3.Connection) -> list[str]:
     """Per-authority-status bounce auto-pause: flips send_status_<key> off when that status's
     3-day bounce rate exceeds the same 3% threshold used for domains. Alerts via ses_events."""
@@ -4999,9 +5042,13 @@ def enforce_status_health(conn: sqlite3.Connection) -> list[str]:
             brate = bnc / total
             crate = cmp_ / total
             if brate > 0.03 or crate > 0.001:
+                # reputation hold (auto) — separate from the operator's targeting preference.
+                # automation must never overwrite send_status_<key> (operator intent); it writes
+                # a hold that blocks eligibility independently and is visible/clearable in the UI.
+                hold_payload = json.dumps({"since": now_iso(), "bounce_rate": round(brate, 4), "complaint_rate": round(crate, 5), "sends": total, "bounces": bnc, "complaints": cmp_, "auto": True})
                 cur = conn.execute(
-                    "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value='0',updated_at=excluded.updated_at",
-                    ("send_status_" + key, "0", now_iso()),
+                    "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+                    ("status_hold_" + key, hold_payload, now_iso()),
                 )
                 conn.execute(
                     "INSERT INTO ses_events(event_type,payload,created_at) VALUES(?,?,?)",

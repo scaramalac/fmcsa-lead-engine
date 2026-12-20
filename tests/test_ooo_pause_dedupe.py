@@ -77,13 +77,21 @@ def test_ooo_paused_until_and_return_date(env):
         ("DOTO3", "ooo3@gmail.com", "s", "b", "sent", "2026-12-04 09:00:00", 1, 7),
     )
     conn.commit()
-    env["ses"].mark_reply_ooo(conn, "ooo3@gmail.com", "I am out of the office, returning December 15")
+    # dynamic fixture (controlled-clock stand-in): return date 7 days out so the test never rots
+    ret = datetime.utcnow() + timedelta(days=7)
+    phrase = "I am out of the office, returning %s %d" % (ret.strftime("%B"), ret.day)
+    env["ses"].mark_reply_ooo(conn, "ooo3@gmail.com", phrase)
     conn.commit()
     lead = conn.execute("SELECT paused_until, status FROM outreach_leads WHERE dot_number='DOTO3'").fetchone()
     conn.close()
     assert lead["paused_until"], "paused_until must be set"
-    # Dec 15 2026 is a Tuesday; +1 business day = Dec 16
-    assert lead["paused_until"][:10] == "2026-12-16", f"resume should be 1 business day after Dec 15, got {lead['paused_until'][:10]}"
+    exp = ret
+    while True:
+        exp = exp + timedelta(days=1)
+        if exp.weekday() < 5:
+            break
+    # +1 business day after the return date
+    assert lead["paused_until"][:10] == exp.strftime("%Y-%m-%d"), f"resume should be 1 business day after return, got {lead['paused_until'][:10]} vs {exp.strftime('%Y-%m-%d')}"
     assert lead["status"] != "replied", "OOO must not flip lead to replied"
 
 
@@ -187,7 +195,7 @@ def test_dual_funnel_block(env, monkeypatch):
     )
     conn.execute(
         "INSERT INTO send_queue(dot_number,recipient,subject,body,status,scheduled_at,created_at,updated_at,step_order,sequence_id) VALUES(?,?,?,?,?,?,?,?,?,?)",
-        ("DOTF1", "two-funnel@gmail.com", "s", "b", "pending", "2026-12-20 09:00:00", ts, ts, 2, 7),
+        ("DOTF1", "two-funnel@gmail.com", "s", "b", "pending", "2030-12-20 09:00:00", ts, ts, 2, 7),
     )
     # DOTF2 due NOW in sequence 9 for the same human
     conn.execute(
