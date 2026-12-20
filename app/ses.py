@@ -2716,6 +2716,34 @@ def recover_orphaned_processing(conn: sqlite3.Connection | None = None) -> int:
         if own:
             conn.close()
 
+PERMANENT_SMTP_RE = __import__("re").compile(
+    r"mailbox (not found|unavailable|doesn.?t exist|disabled)|user unknown|no such user|invalid recipient|"
+    r"recipient rejected|address rejected|does not exist|unknown address|unrouteable|relay access denied|"
+    r"domain (doesn.?t exist|not found)|no mx|host unknown|550 5\.1\.1|551|553", __import__("re").I)
+AUTH_ERROR_RE = __import__("re").compile(r"authentication (failed|error)|invalid credentials|access denied|535|account disabled", __import__("re").I)
+
+
+def classify_send_error(error: str) -> tuple[str, bool, int]:
+    """BUG 9: classify provider/SMTP failures -> (class, retryable, backoff_minutes).
+    permanent recipient failures are never retried; throttling backs off longest;
+    auth/config errors are not retryable per-message (need operator intervention)."""
+    e = (error or "").lower()
+    if not e:
+        return "unknown", True, 15
+    if PERMANENT_SMTP_RE.search(e):
+        return "permanent_recipient", False, 0
+    if AUTH_ERROR_RE.search(e):
+        return "auth_config", False, 0
+    if THROTTLE_ERROR_RE.search(e) or "rate" in e and "limit" in e:
+        return "provider_throttle", True, 60
+    if "remaining daily capacity" in e:
+        return "capacity", True, 45
+    if any(t in e for t in ("timeout", "timed out", "connection", "refused", "reset", "unreachable", "try again", "temporar", "421", "450", "452")):
+        return "temporary", True, 15
+    if "database" in e or "sqlite" in e or "locked" in e:
+        return "database", True, 5
+    return "unknown", True, 15
+
 def process_send_queue(max_items: int = 1) -> dict[str, Any]:
     if not FMCSA_DB_PATH.exists():
         raise HTTPException(status_code=503, detail="FMCSA database not built")
@@ -3113,7 +3141,11 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                 except Exception:
                     pass
                 attempts = int(claim["attempts"] or 1)
-                retry = attempts < 3
+                err_class, retryable_class, backoff_min = classify_send_error(error)
+                # throttled sends get more attempts (they're not recipient failures);
+                # permanent/auth failures never retry regardless of count
+                max_attempts = 5 if err_class in ("provider_throttle", "capacity") else 3
+                retry = retryable_class and attempts < max_attempts
                 ts = now_iso()
                 if "remaining daily capacity" in error:
                     retry_dt = datetime.utcnow().replace(microsecond=0) + timedelta(minutes=random.randint(40, 60))
@@ -3133,12 +3165,14 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     break
                 _log.error("send failed qid=%s rcpt=%s retry=%s: %s", claim["id"] if claim is not None else "?", claim["recipient"] if claim is not None else "?", retry, error[:300])
                 if retry:
-                    retry_dt = datetime.utcnow().replace(microsecond=0) + timedelta(minutes=15)
+                    # bounded exponential backoff: base by error class, doubling per attempt, capped 4h
+                    backoff = min(240, backoff_min * (2 ** max(0, attempts - 1)))
+                    retry_dt = datetime.utcnow().replace(microsecond=0) + timedelta(minutes=backoff + random.randint(0, 10))
                     conn.execute(
                         "UPDATE send_queue SET status='pending',scheduled_at=?,error=?,updated_at=? WHERE id=?",
-                        (iso_z(retry_dt), error[:1000], ts, claim["id"]),
+                        (iso_z(retry_dt), ("[%s] " % err_class) + error[:950], ts, claim["id"]),
                     )
-                    item.update({"status": "retry_scheduled", "error": error, "scheduled_at": iso_z(retry_dt)})
+                    item.update({"status": "retry_scheduled", "error": error, "error_class": err_class, "scheduled_at": iso_z(retry_dt)})
                 else:
                     conn.execute(
                         "UPDATE send_queue SET status='failed',error=?,updated_at=? WHERE id=?",
@@ -3148,7 +3182,18 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                         "INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,provider_message_id,status,error,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                         (claim["dot_number"], claim["template_id"], claim["sequence_id"], claim["step_order"], claim["recipient"], claim["subject"], claim["body"], "", "failed", error, ts),
                     )
-                    item.update({"status": "failed", "error": error})
+                    if err_class == "permanent_recipient":
+                        try:
+                            suppress_email(conn, claim["recipient"], "permanent SMTP failure: invalid recipient")
+                        except Exception:
+                            pass
+                    if err_class == "auth_config":
+                        try:
+                            from app import alerts as _al
+                            _al.fire_alert(conn, ses_settings(conn), "auth_failure", "sender", "Sender authentication failure — check credentials: " + error[:150])
+                        except Exception:
+                            pass
+                    item.update({"status": "failed", "error": error, "error_class": err_class})
                 record_event(conn, claim["dot_number"], "direct_email_retry" if retry else "direct_email_failed", "email", claim["template_id"], claim["sequence_id"], error)
                 conn.commit()
             processed.append(item)
