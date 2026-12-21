@@ -3853,6 +3853,16 @@ def assign_campaign(conn: sqlite3.Connection, dot: str, status_key: str) -> int:
                 continue
             if status_key in exc:
                 continue
+            min_fit = (c["min_fit"] or "").strip()
+            if min_fit:
+                try:
+                    lead_row = conn.execute("SELECT * FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
+                    if lead_row is not None:
+                        score = int(qualification_score(conn, dict(lead_row)).get("score") or 0)
+                        if score < int(min_fit):
+                            continue
+                except Exception:
+                    pass
             limit = int(c["enrollment_limit"] or 0)
             if limit > 0:
                 n = int(conn.execute("SELECT count(*) FROM outreach_leads WHERE campaign_id=?", (c["id"],)).fetchone()[0] or 0)
@@ -3887,6 +3897,7 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
         settings = ses_settings(conn)
         if (settings.get("auto_queue_enabled") or "0") != "1":
             return 0
+        evaluate_campaign_stop_conditions(conn)
         # dynamic capacity-aware throttle: each first-touch eventually costs up to
         # 7 sequence sends, so sustainable daily intake = total warmup capacity / 7.
         # rises automatically as the warmup ramp grows. (stan decision dec 8)
@@ -7315,9 +7326,66 @@ def targeting_overview():
 def ensure_campaigns_schema(conn):
     try:
         conn.execute("CREATE TABLE IF NOT EXISTS campaigns(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, objective TEXT, statuses_include TEXT, statuses_exclude TEXT, min_fit TEXT, sequence_id INTEGER, enrollment_limit INTEGER, send_schedule TEXT, owner TEXT, active INTEGER DEFAULT 1, version INTEGER DEFAULT 1, created_at TEXT, updated_at TEXT)")
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(campaigns)").fetchall()]
+        if "stop_conditions" not in cols:
+            conn.execute("ALTER TABLE campaigns ADD COLUMN stop_conditions TEXT")
+        # spec phase 12: historical versions — every state change snapshots the prior row.
+        conn.execute("CREATE TABLE IF NOT EXISTS campaign_versions(id INTEGER PRIMARY KEY AUTOINCREMENT, campaign_id INTEGER, version INTEGER, snapshot TEXT, changed_by TEXT, change_reason TEXT, created_at TEXT)")
         conn.commit()
     except Exception:
         pass
+
+
+def snapshot_campaign(conn, campaign_id: int, changed_by: str = "", reason: str = ""):
+    """Spec phase 12: immutable version snapshot of the campaign row as it stands now."""
+    try:
+        row = conn.execute("SELECT * FROM campaigns WHERE id=?", (campaign_id,)).fetchone()
+        if not row:
+            return
+        conn.execute(
+            "INSERT INTO campaign_versions(campaign_id,version,snapshot,changed_by,change_reason,created_at) VALUES(?,?,?,?,?,?)",
+            (campaign_id, row["version"], json.dumps(dict(row)), changed_by, reason, now_iso()))
+        conn.commit()
+    except Exception:
+        pass
+
+
+def evaluate_campaign_stop_conditions(conn, now_ts: str | None = None) -> list[int]:
+    """Spec phase 12: automatic stop conditions, evaluated before enrollment assignment.
+    Supported JSON keys in stop_conditions:
+      end_date        — ISO date; campaign auto-deactivates once today is past it
+      enrollment_cap  — auto-deactivates when members reach the cap
+      hold_status     — authority status key; deactivates while a reputation hold is active for it
+    Returns the list of campaign ids deactivated this evaluation. Never reactivates —
+    reactivation is always an explicit operator decision."""
+    deactivated: list[int] = []
+    try:
+        ensure_campaigns_schema(conn)
+        today = (now_ts or now_iso())[:10]
+        rows = conn.execute("SELECT * FROM campaigns WHERE active=1 AND stop_conditions IS NOT NULL AND stop_conditions != ''").fetchall()
+        for c in rows:
+            try:
+                cond = json.loads(c["stop_conditions"])
+            except Exception:
+                continue
+            reason = ""
+            if cond.get("end_date") and today > str(cond["end_date"])[:10]:
+                reason = f"end_date {cond['end_date']} passed"
+            elif cond.get("enrollment_cap"):
+                members = conn.execute("SELECT count(*) FROM outreach_leads WHERE campaign_id=?", (c["id"],)).fetchone()[0]
+                if members >= int(cond["enrollment_cap"]):
+                    reason = f"enrollment_cap {cond['enrollment_cap']} reached ({members})"
+            elif cond.get("hold_status"):
+                if get_setting(conn, f"status_hold_{cond['hold_status']}", "") or get_setting(conn, f"send_status_{cond['hold_status']}", "") == "paused":
+                    reason = f"reputation hold active for {cond['hold_status']}"
+            if reason:
+                snapshot_campaign(conn, c["id"], changed_by="system", reason=f"stop condition: {reason}")
+                conn.execute("UPDATE campaigns SET active=0, version=coalesce(version,1)+1, updated_at=? WHERE id=?", (now_iso(), c["id"]))
+                conn.commit()
+                deactivated.append(c["id"])
+    except Exception:
+        pass
+    return deactivated
 
 
 @router.get("/api/ses/campaigns")
@@ -7367,11 +7435,12 @@ def create_campaign(payload: dict[str, Any], request: Request):
             raise HTTPException(status_code=422, detail="name required")
         ts = now_iso()
         cur = conn_ctx.execute(
-            "INSERT INTO campaigns(name,objective,statuses_include,statuses_exclude,min_fit,sequence_id,enrollment_limit,send_schedule,owner,active,version,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,1,1,?,?)",
+            "INSERT INTO campaigns(name,objective,statuses_include,statuses_exclude,min_fit,sequence_id,enrollment_limit,send_schedule,owner,active,version,created_at,updated_at,stop_conditions) VALUES(?,?,?,?,?,?,?,?,?,1,1,?,?,?)",
             (name, payload.get("objective") or "", ",".join(payload.get("statuses_include") or []) if isinstance(payload.get("statuses_include"), list) else (payload.get("statuses_include") or ""),
              ",".join(payload.get("statuses_exclude") or []) if isinstance(payload.get("statuses_exclude"), list) else (payload.get("statuses_exclude") or ""),
              payload.get("min_fit") or "", payload.get("sequence_id"), payload.get("enrollment_limit"),
-             payload.get("send_schedule") or "", payload.get("owner") or "", ts, ts),
+             payload.get("send_schedule") or "", payload.get("owner") or "", ts, ts,
+             json.dumps(payload.get("stop_conditions")) if payload.get("stop_conditions") else ""),
         )
         conn_ctx.commit()
         return {"ok": True, "id": cur.lastrowid}
@@ -7385,10 +7454,24 @@ def toggle_campaign(campaign_id: int, request: Request):
     conn = connect()
     try:
         ensure_campaigns_schema(conn)
+        snapshot_campaign(conn, campaign_id, changed_by="operator", reason="manual toggle")
         conn.execute("UPDATE campaigns SET active = 1 - coalesce(active,1), version = coalesce(version,1)+1, updated_at=? WHERE id=?", (now_iso(), campaign_id))
         conn.commit()
         row = conn.execute("SELECT active FROM campaigns WHERE id=?", (campaign_id,)).fetchone()
         return {"ok": True, "active": bool(row["active"]) if row else None}
+    finally:
+        conn.close()
+
+
+@router.get("/api/ses/campaigns/{campaign_id}/versions")
+def campaign_versions_api(campaign_id: int):
+    """Spec phase 12: immutable version history of a campaign."""
+    conn = connect()
+    try:
+        ensure_campaigns_schema(conn)
+        rows = conn.execute(
+            "SELECT * FROM campaign_versions WHERE campaign_id=? ORDER BY id DESC LIMIT 100", (campaign_id,)).fetchall()
+        return {"rows": [dict(r) for r in rows]}
     finally:
         conn.close()
 
