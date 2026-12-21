@@ -2724,6 +2724,23 @@ def sends_this_hour(conn: sqlite3.Connection) -> int:
     return int(r["c"] or 0)
 
 
+def record_worker_error(conn, task: str, exc: BaseException, run_id: str = "") -> None:
+    """BUG 3: background-task failures must be durable, classified and queryable — never
+    silently swallowed. Personal data is not logged; only task, error type and message head."""
+    try:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS worker_errors(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, task TEXT, error_class TEXT,
+                message TEXT, run_id TEXT, created_at TEXT)"""
+        )
+        conn.execute(
+            "INSERT INTO worker_errors(task,error_class,message,run_id,created_at) VALUES(?,?,?,?,?)",
+            (task, type(exc).__name__, str(exc)[:400], run_id, now_iso()),
+        )
+        conn.commit()
+    except Exception:
+        pass
+
 def recover_orphaned_processing(conn: sqlite3.Connection | None = None) -> int:
     """BUG 5: worker-crash recovery. Records claimed into 'processing' by a worker that
     then died would otherwise sit forever. After a 2-hour lease expiry, return them to
@@ -4739,41 +4756,53 @@ def check_send_stall(conn, settings: dict[str, str]) -> None:
 
 async def staggered_sender_loop() -> None:
     global _last_imap_poll
+
+    def _log_worker_error(task: str, exc: BaseException) -> None:
+        try:
+            conn = connect()
+            try:
+                record_worker_error(conn, task, exc)
+            finally:
+                conn.close()
+        except Exception:
+            pass
+        print(f"WORKER ERROR [{task}]: {type(exc).__name__}: {str(exc)[:200]}", flush=True)
+
     while True:
         try:
             await asyncio.to_thread(enqueue_due_funnel_steps, 6)
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_worker_error("enqueue_due_funnel_steps", exc)
         try:
             await asyncio.to_thread(recover_orphaned_processing)
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_worker_error("recover_orphaned_processing", exc)
         try:
             await asyncio.to_thread(process_send_queue, 3)
-        except Exception:
-            pass
+        except Exception as exc:
+            _log_worker_error("process_send_queue", exc)
         if time.time() - _last_imap_poll > 60:
             _last_imap_poll = time.time()
             try:
                 await asyncio.to_thread(imap_poll_once)
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_worker_error("imap_poll_once", exc)
             try:
                 await asyncio.to_thread(poll_sqs_background)
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_worker_error("poll_sqs_background", exc)
             try:
                 await asyncio.to_thread(poll_s3_inbound_background)
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_worker_error("poll_s3_inbound_background", exc)
             try:
                 await asyncio.to_thread(maybe_send_digest)
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_worker_error("maybe_send_digest", exc)
             try:
                 await asyncio.to_thread(maybe_nightly_sanity)
-            except Exception:
-                pass
+            except Exception as exc:
+                _log_worker_error("maybe_nightly_sanity", exc)
             try:
                 def _probes():
                     c = connect()
@@ -6907,6 +6936,22 @@ def why_sending_low():
             reasons.append({"id": "enrollment_not_run", "severity": "warning", "kind": "worker",
                             "title": "Automatic enrollment has not completed today (last: %s)" % (last_aq or "never"),
                             "action": "Runs 4:30am PT; if persistently missing check worker logs", "since": last_aq or None, "affected": None})
+
+        # background worker errors (BUG 3 visibility)
+        try:
+            recent_errs = conn.execute(
+                "SELECT task, count(*) n, max(created_at) latest FROM worker_errors WHERE created_at >= ? GROUP BY task ORDER BY n DESC LIMIT 5",
+                (iso_z(datetime.utcnow() - timedelta(hours=3)),)).fetchall()
+            total_errs = sum(int(r["n"] or 0) for r in recent_errs)
+            if total_errs:
+                detail = "; ".join("%s x%d" % (r["task"], int(r["n"])) for r in recent_errs)
+                reasons.append({"id": "worker_errors", "severity": "warning" if total_errs < 10 else "critical", "kind": "worker",
+                                "title": "%d background worker errors in 3h" % total_errs,
+                                "action": "Check worker logs — errors are now durably recorded",
+                                "since": recent_errs[0]["latest"] if recent_errs else None,
+                                "affected": total_errs, "detail": detail[:250]})
+        except Exception:
+            pass
 
         # enrollment run failures (spec: enrollment must never silently fail)
         try:
