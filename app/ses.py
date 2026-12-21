@@ -4880,6 +4880,16 @@ async def staggered_sender_loop() -> None:
             except Exception:
                 pass
             try:
+                def _obs():
+                    c = connect()
+                    try:
+                        observability_sweep(c)
+                    finally:
+                        c.close()
+                await asyncio.to_thread(_obs)
+            except Exception as exc:
+                _log_worker_error("observability_sweep", exc)
+            try:
                 await asyncio.to_thread(maybe_check_blacklists)
             except Exception:
                 pass
@@ -5382,6 +5392,74 @@ def process_ses_payload(conn: sqlite3.Connection, payload: dict[str, Any]) -> di
         "suppressed": suppressed,
         "paused_domains": paused_domains,
     }
+
+
+
+def observability_sweep(conn: sqlite3.Connection) -> dict:
+    """Spec phase 15: proactive operational alerts — fires BEFORE damage is done.
+    1. queue-stuck: pending items 2h+ past due while the window is open and sends flowing slowly
+    2. early bounce warning at 2% trailing-1d (the hold fires at 3% trailing-3d — this is the
+       heads-up that lets the operator act before automation does).
+    Dedupes via outreach_events so each condition alerts at most once per 6h."""
+    out = {"alerts": 0}
+    try:
+        from app import alerts as _al
+    except Exception:
+        return out
+    settings = ses_settings(conn)
+
+    def _recently_alerted(kind: str, hours: int = 6) -> bool:
+        try:
+            row = conn.execute(
+                "SELECT 1 FROM outreach_events WHERE event_type='obs_alert' AND notes LIKE ? AND created_at >= ? LIMIT 1",
+                (kind + "%", iso_z(datetime.utcnow() - timedelta(hours=hours))),
+            ).fetchone()
+            return bool(row)
+        except Exception:
+            return False
+
+    def _mark(kind: str, detail: str):
+        try:
+            conn.execute("INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES('','obs_alert','system',?,?)", (kind + ": " + detail[:180], now_iso()))
+            conn.commit()
+        except Exception:
+            pass
+
+    # 1. queue stuck detector
+    try:
+        if send_window_open(settings):
+            stuck = conn.execute(
+                "SELECT count(*) FROM send_queue WHERE status='pending' AND scheduled_at <= ?",
+                (iso_z(datetime.utcnow() - timedelta(hours=2)),),
+            ).fetchone()[0] or 0
+            recent_sent = conn.execute(
+                "SELECT count(*) FROM sent_messages WHERE status='sent' AND created_at >= ?",
+                (iso_z(datetime.utcnow() - timedelta(hours=2)),),
+            ).fetchone()[0] or 0
+            if stuck >= 20 and recent_sent == 0 and not _recently_alerted("queue_stuck"):
+                _al.fire_alert(conn, settings, "queue_stuck", "send_queue",
+                               f"{stuck} queue items 2h+ past due, zero sends in 2h while window open — investigate worker/capacity")
+                _mark("queue_stuck", f"{stuck} stuck, 0 sent in 2h")
+                out["alerts"] += 1
+    except Exception:
+        pass
+
+    # 2. early bounce warning — trailing 1 day at 2%+ (before the 3%/3d hold can fire)
+    try:
+        day_ago = iso_z(datetime.utcnow() - timedelta(days=1))
+        row = conn.execute(
+            "SELECT count(*) t, sum(CASE WHEN bounced_at IS NOT NULL THEN 1 ELSE 0 END) b FROM sent_messages WHERE status='sent' AND created_at >= ?",
+            (day_ago,),
+        ).fetchone()
+        total, bnc = int(row["t"] or 0), int(row["b"] or 0)
+        if total >= 50 and bnc / total >= 0.02 and bnc / total < 0.05 and not _recently_alerted("bounce_early_warning", hours=12):
+            _al.fire_alert(conn, settings, "bounce_early_warning", "deliverability",
+                           f"Trailing-1d bounce rate {round(100*bnc/total,1)}% ({bnc}/{total}) — approaching the 3% auto-hold threshold. Check recipient quality before automation pauses statuses.")
+            _mark("bounce_early_warning", f"{round(100*bnc/total,1)}% ({bnc}/{total})")
+            out["alerts"] += 1
+    except Exception:
+        pass
+    return out
 
 
 def aws_client(service: str, settings: dict[str, str]):
