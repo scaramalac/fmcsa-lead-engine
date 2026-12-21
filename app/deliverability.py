@@ -46,8 +46,21 @@ def dns_txt(name: str) -> list[str]:
     except Exception:
         return []
 
+def ses_dkim_tokens(domain: str) -> list[str]:
+    """Fetch the domain's ACTUAL DKIM selectors from the SES identity API (spec phase 8:
+    never rely on generic selector assumptions). Empty list when API unavailable."""
+    try:
+        import boto3
+        client = boto3.client("sesv2", region_name="us-east-2")
+        resp = client.get_email_identity(EmailIdentity=domain)
+        tokens = ((resp.get("DkimAttributes") or {}).get("Tokens")) or []
+        return [t for t in tokens if t]
+    except Exception:
+        return []
+
+
 def check_domain_auth(domain: str) -> dict:
-    """SPF, DKIM (SES selectors), DMARC status for a domain."""
+    """SPF, DKIM (real SES selectors when the API is reachable), DMARC status for a domain."""
     res = {"domain": domain, "spf": None, "dkim": None, "dmarc": None, "checked_at": now_iso()}
     for txt in dns_txt(domain):
         if txt.startswith("v=spf1"):
@@ -60,12 +73,35 @@ def check_domain_auth(domain: str) -> dict:
     if res["dmarc"] is None:
         res["dmarc"] = "missing"
     dkim_ok = False
-    for sel in ("ses", "google", "s1", "selector1"):
-        if dns_txt(f"{sel}._domainkey.{domain}"):
-            dkim_ok = True
-            break
-    res["dkim"] = "pass" if dkim_ok else "missing or unknown selector"
+    real_tokens = ses_dkim_tokens(domain)
+    if real_tokens:
+        # authoritative: check the exact selectors SES expects for this domain
+        missing = []
+        for tok in real_tokens:
+            # SES DKIM is published as CNAME <token>._domainkey.<domain> -> <token>.dkim.amazonses.com
+            if not (dns_txt(f"{tok}._domainkey.{domain}") or dns_cname(f"{tok}._domainkey.{domain}")):
+                missing.append(tok)
+        dkim_ok = not missing
+        res["dkim"] = "pass" if dkim_ok else "missing selectors: " + ",".join(missing[:2])
+        res["dkim_source"] = "ses-api"
+    else:
+        # fallback only when the API is unreachable — flagged as unverified guess
+        for sel in ("ses", "google", "s1", "selector1"):
+            if dns_txt(f"{sel}._domainkey.{domain}"):
+                dkim_ok = True
+                break
+        res["dkim"] = "pass" if dkim_ok else "unverified (SES API unavailable)"
+        res["dkim_source"] = "guess"
     return res
+
+
+def dns_cname(name: str) -> list[str]:
+    try:
+        import dns.resolver
+        answers = dns.resolver.resolve(name, "CNAME")
+        return [str(r.target) for r in answers]
+    except Exception:
+        return []
 
 def ensure_tables(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS domain_auth_checks(
