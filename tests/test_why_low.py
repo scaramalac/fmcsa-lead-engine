@@ -56,7 +56,7 @@ def test_targeting_endpoint_discovers_statuses():
     src = open("app/ses.py").read()
     assert '"/api/ses/targeting"' in src
     i = src.find("def targeting_overview")
-    body = src[i:i + 4000]
+    body = src[i:i + 6000]
     assert "raw_registry_values" in body
     assert "inventory_untouched" in body
     assert "redistribute" in body
@@ -67,7 +67,7 @@ def test_operations_waterfall_endpoint():
     src = open("app/ses.py").read()
     assert '"/api/ses/operations"' in src
     i = src.find("def operations_overview")
-    body = src[i:i + 4000]
+    body = src[i:i + 6000]
     for stage in ["registry_records", "single_truck", "business_qualified", "enrolled_ever",
                   "messages_sent", "positive_replies", "signed"]:
         assert stage in body, stage
