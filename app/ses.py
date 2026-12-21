@@ -103,6 +103,8 @@ SETTING_KEYS = {
     "sched_wd_first_touch",
     "sched_wd_followup",
     "sched_holidays",
+    "qual_min_score",
+    "qw_relevant_op", "qw_flatbed", "qw_owner_op", "qw_authority", "qw_equipment", "qw_geo", "qw_contact",
     "sched_mon_first_touch", "sched_mon_followup",
     "sched_tue_first_touch", "sched_tue_followup",
     "sched_wed_first_touch", "sched_wed_followup",
@@ -3710,6 +3712,116 @@ def provider_bucket_sql(email_expr: str = "lower(l.email_address)") -> str:
 
 
 
+
+# ── configurable qualification engine (spec phase 11) ─────────────────────────
+# weighted scoring over registry signals; weights are operator-tunable settings so the
+# definition of "qualified" is visible and adjustable, not buried in ingest heuristics.
+QUAL_WEIGHT_DEFAULTS = {
+    "qw_relevant_op": 25,      # for-hire property trucking operation
+    "qw_flatbed": 20,          # flatbed/step-deck compatibility signals
+    "qw_owner_op": 15,         # owner-operator scale (1 truck, few drivers)
+    "qw_authority": 15,        # authority situation — active/new authorities need freight
+    "qw_equipment": 10,        # equipment coherence
+    "qw_geo": 5,               # geographic suitability
+    "qw_contact": 10,          # contact data quality
+}
+
+def qualification_score(conn, lead) -> dict:
+    """Score a registry lead 0-100 across the spec's dimensions. Weights come from
+    settings (qw_* keys) so operators can retune without a deploy. Never excludes
+    solely from a business name — name signals only add, cargo/operation data decides."""
+    if isinstance(lead, sqlite3.Row):
+        lead = dict(lead)
+    w = {}
+    for key, default in QUAL_WEIGHT_DEFAULTS.items():
+        try:
+            w[key] = float(get_setting(conn, key) or default)
+        except Exception:
+            w[key] = default
+    dims = {}
+    # relevant trucking operation: for-hire property carrier beats passenger/household/private
+    try:
+        cdef = (lead.get("classdef") or "").lower()
+        cop = (lead.get("carrier_operation") or "").lower()
+        excl = (lead.get("exclusion_tags") or "").lower()
+        if excl and excl not in ("", "none"):
+            dims["relevant_op"] = 0.0
+        elif "for hire" in cop or "for-hire" in cop or "interstate" in cop:
+            dims["relevant_op"] = 1.0
+        elif "property" in cdef or cdef == "":
+            dims["relevant_op"] = 0.6
+        else:
+            dims["relevant_op"] = 0.3
+    except Exception:
+        dims["relevant_op"] = 0.3
+    # flatbed compatibility: cargo freight tags from ingest classification
+    try:
+        tags = (lead.get("freight_tags") or "")
+        if "cargo_flatbed_strong" in tags or "name_flatbed" in tags:
+            dims["flatbed"] = 1.0
+        elif "cargo_flatbed_general" in tags:
+            dims["flatbed"] = 0.7
+        elif "cargo_reefer" in tags or "name_reefer" in tags:
+            dims["flatbed"] = 0.3  # reefer operators can pull flatbed but rarely want to
+        elif "cargo_power_only_or_dry_van" in tags or "cargo_dry_van" in tags:
+            dims["flatbed"] = 0.2
+        else:
+            dims["flatbed"] = 0.4  # unclassified — general freight is often flatbed-compatible
+    except Exception:
+        dims["flatbed"] = 0.4
+    # owner-operator likelihood: 1 truck (pre-filtered) with 1-2 drivers is the archetype
+    try:
+        drivers = int(lead.get("total_drivers") or 0)
+        if drivers in (1, 2):
+            dims["owner_op"] = 1.0
+        elif drivers <= 4:
+            dims["owner_op"] = 0.6
+        elif drivers == 0:
+            dims["owner_op"] = 0.7  # unreported — common for new single-truck authorities
+        else:
+            dims["owner_op"] = 0.2
+    except Exception:
+        dims["owner_op"] = 0.5
+    # authority situation: active/pending new authorities are the most freight-hungry
+    try:
+        status = (lead.get("authority_status") or "").strip().lower()
+        age = int(lead.get("authority_age_days") or 9999)
+        if status == "active" and age <= 540:
+            dims["authority"] = 1.0
+        elif status == "pending":
+            dims["authority"] = 0.9
+        elif status == "active":
+            dims["authority"] = 0.6
+        elif status in ("", "none"):
+            dims["authority"] = 0.4
+        else:
+            dims["authority"] = 0.3
+    except Exception:
+        dims["authority"] = 0.4
+    # equipment coherence: truck_units consistent with a real operating power unit
+    try:
+        pu = int(lead.get("power_units") or 0)
+        tu = int(lead.get("truck_units") or 0)
+        dims["equipment"] = 1.0 if pu >= 1 and (tu == 0 or tu >= pu) else 0.5
+    except Exception:
+        dims["equipment"] = 0.5
+    # geographic: US continental states
+    try:
+        st = (lead.get("phy_state") or "").strip().upper()
+        dims["geo"] = 1.0 if st and st not in ("AK", "HI", "PR", "GU", "VI") and len(st) == 2 else 0.4
+    except Exception:
+        dims["geo"] = 0.4
+    # contact data quality
+    try:
+        cs = int(lead.get("contact_score") or 0)
+        has_ph = int(lead.get("has_phone") or 0) or int(lead.get("has_cell") or 0)
+        dims["contact"] = min(1.0, (cs / 100.0 if cs else 0.5) + (0.2 if has_ph else 0.0))
+    except Exception:
+        dims["contact"] = 0.5
+    total = round(sum(dims[k] * w["qw_" + k] for k in dims), 1)
+    return {"score": total, "dimensions": {k: round(v, 2) for k, v in dims.items()}}
+
+
 def assign_campaign(conn: sqlite3.Connection, dot: str, status_key: str) -> int:
     """Spec phase 12: enroll the lead into the first active campaign whose audience
     includes its authority status and whose enrollment limit is not exhausted.
@@ -3914,6 +4026,18 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
                 prior = conn.execute("SELECT id FROM sent_messages WHERE lower(recipient)=lower(?) AND status='sent' LIMIT 1", (em,)).fetchone()
                 if prior:
                     continue
+                # configurable qualification floor (spec phase 11): operator sets qual_min_score
+                # to drop marginal-fit businesses before they cost warmup sends. default 0 = off.
+                try:
+                    min_score = float(get_setting(conn, "qual_min_score") or 0)
+                except Exception:
+                    min_score = 0
+                if min_score > 0:
+                    try:
+                        if qualification_score(conn, lead)["score"] < min_score:
+                            continue
+                    except Exception:
+                        pass
                 skey = _status_key(lead["authority_status"] if "authority_status" in lead.keys() else "")
                 # registry can carry duplicate rows for one dot across refreshes — INSERT OR IGNORE
                 # plus a change-count check keeps one bad apple from aborting the whole batch
