@@ -3852,3 +3852,43 @@ async function loadTimingPanel() {
 }
 window.loadTimingPanel = loadTimingPanel;
 window.loadPerfPanel = loadPerfPanel;
+
+// spec phase 17: persistent operational status banner — sending state, remaining
+// capacity, eligible pending, next replenishment, active restrictions. visible on
+// every tab, refreshed every 60s. data sources: why-low + send-progress (both live).
+async function renderOpsBanner(){
+  const el = document.getElementById('opsBanner');
+  if(!el) return;
+  try{
+    const [whyLow, prog] = await Promise.all([
+      fetchJson('/api/ses/why-low'),
+      fetchJson('/api/ses/send-progress')
+    ]);
+    const reasons = (whyLow && whyLow.reasons) || [];
+    const crit = reasons.filter(r=>r.severity==='critical');
+    const warn = reasons.filter(r=>r.severity==='warning');
+    const sent = (prog && prog.sent_today) || 0;
+    const cap = (prog && prog.combined_cap) || 0;
+    const remaining = Math.max(0, cap - sent);
+    const pending = (prog && prog.pending_in_queue) ?? '';
+    const projected = (prog && prog.projected_today) || 0;
+    const windowOpen = prog && prog.window_open;
+    const cls = crit.length ? 'crit' : (warn.length ? 'warn' : 'ok');
+    const stateLabel = crit.length ? 'restricted' : (warn.length ? 'degraded' : 'operational');
+    let html = '<span class="ob-dot"></span><span class="ob-item"><strong>Sending: '+stateLabel+'</strong></span>';
+    html += '<span class="ob-sep">·</span><span class="ob-item">'+sent+'/'+cap+' sent ('+remaining+' left'+(projected?', proj '+projected:'')+')</span>';
+    if(windowOpen===false) html += '<span class="ob-item">· window closed</span>';
+    if(pending !== '' && pending != null) html += '<span class="ob-sep">·</span><span class="ob-item">'+pending+' pending</span>';
+    html += '<span class="ob-sep">·</span><span class="ob-item">next intake 4:30am CT</span>';
+    if(crit.length || warn.length){
+      const r = (crit[0] || warn[0]);
+      html += '<span class="ob-sep">·</span><span class="ob-item" title="'+String(r.detail||r.action||'').replace(/"/g,'&quot;')+'">⚠ '+String(r.title||r.id||'restriction')+'</span>';
+      if(reasons.length>1) html += '<span class="ob-item">(+'+(reasons.length-1)+' more)</span>';
+    }
+    el.innerHTML = html;
+    el.className = 'ops-banner ' + cls;
+    el.style.display = 'flex';
+  }catch(e){ /* banner is informational — never break the app over it */ }
+}
+renderOpsBanner();
+setInterval(renderOpsBanner, 60000);

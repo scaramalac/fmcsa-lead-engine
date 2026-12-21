@@ -1069,3 +1069,17 @@ html.dark .settings-ro-notice{background:linear-gradient(90deg,rgba(217,119,6,.1
 .wf-row{display:flex;justify-content:space-between;font-size:12px;padding:3px 6px;border-radius:5px;background:var(--bg,#f7f8fa)}
 .wf-label{color:var(--muted)}
 .wf-val{font-weight:700;color:var(--navy,#1c2b3a)}
+
+/* spec phase 17: persistent operational status banner */
+.ops-banner{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:7px 14px;margin:0 0 10px;border-radius:10px;font-size:12.5px;line-height:1.4;border:1px solid;position:sticky;top:0;z-index:30;backdrop-filter:blur(6px)}
+.ops-banner.ok{background:rgba(16,185,129,.08);border-color:rgba(16,185,129,.35);color:#065f46}
+.ops-banner.warn{background:rgba(245,158,11,.1);border-color:rgba(245,158,11,.4);color:#92400e}
+.ops-banner.crit{background:rgba(239,68,68,.1);border-color:rgba(239,68,68,.45);color:#991b1b}
+.ops-banner .ob-dot{width:8px;height:8px;border-radius:50%;flex:none}
+.ops-banner.ok .ob-dot{background:#10b981}
+.ops-banner.warn .ob-dot{background:#f59e0b}
+.ops-banner.crit .ob-dot{background:#ef4444}
+.ops-banner .ob-sep{opacity:.4}
+.ops-banner .ob-item{white-space:nowrap}
+@media (max-width:700px){.ops-banner{font-size:11.5px;padding:6px 10px;gap:6px}}
+@media (prefers-color-scheme:dark){.ops-banner.ok{color:#6ee7b7}.ops-banner.warn{color:#fcd34d}.ops-banner.crit{color:#fca5a5}}
