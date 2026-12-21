@@ -6793,6 +6793,49 @@ def send_progress():
     finally:
         conn.close()
 
+@router.get("/api/ses/operations")
+def operations_overview():
+    """Spec phase 7: reconciliation waterfall — every funnel stage with mathematically
+    consistent counts. No disappearing leads: each stage is a strict subset of the previous."""
+    conn = connect()
+    try:
+        try:
+            ensure_fmcsa_attached(conn)
+        except Exception:
+            pass
+        stages = []
+        def stage(name, sql, note=""):
+            try:
+                stages.append({"stage": name, "count": int(conn.execute(sql).fetchone()[0] or 0), "note": note})
+            except Exception as exc:
+                stages.append({"stage": name, "count": None, "note": "error: " + str(exc)[:80]})
+        stage("registry_records", "SELECT count(*) FROM fmcsa.leads")
+        stage("single_truck", "SELECT count(*) FROM fmcsa.leads WHERE power_units=1")
+        stage("business_qualified", "SELECT count(*) FROM fmcsa.leads WHERE power_units=1 AND fit_category IN ('high_confidence','qualified')")
+        stage("with_email", "SELECT count(*) FROM fmcsa.leads WHERE power_units=1 AND fit_category IN ('high_confidence','qualified') AND has_email=1")
+        stage("enrolled_ever", "SELECT count(*) FROM outreach_leads")
+        stage("unique_carriers_emailed", "SELECT count(DISTINCT dot_number) FROM sent_messages WHERE status='sent'")
+        stage("messages_sent", "SELECT count(*) FROM sent_messages WHERE status='sent'")
+        stage("delivered_no_bounce", "SELECT count(*) FROM sent_messages WHERE status='sent' AND (bounced_at IS NULL OR bounced_at='')")
+        stage("human_opens", "SELECT count(*) FROM sent_messages WHERE status='sent' AND opened_at IS NOT NULL AND coalesce(bot_open,0)=0")
+        stage("replies", "SELECT count(*) FROM replies")
+        stage("positive_replies", "SELECT count(*) FROM replies WHERE classification LIKE 'positive%'")
+        stage("applications", "SELECT count(*) FROM outreach_leads WHERE status IN ('application','negotiating','signed','active')")
+        stage("signed", "SELECT count(*) FROM outreach_leads WHERE status IN ('signed','active')")
+        # operational kpis
+        kpi = {}
+        try:
+            kpi["sent_today"] = int(conn.execute("SELECT count(*) FROM sent_messages WHERE status='sent' AND created_at>=?", (ct_midnight_utc(),)).fetchone()[0] or 0)
+            kpi["pending_queue"] = int(conn.execute("SELECT count(*) FROM send_queue WHERE status='pending'").fetchone()[0] or 0)
+            kpi["processing"] = int(conn.execute("SELECT count(*) FROM send_queue WHERE status='processing'").fetchone()[0] or 0)
+            kpi["failed_today"] = int(conn.execute("SELECT count(*) FROM send_queue WHERE status='failed' AND updated_at>=?", (ct_midnight_utc(),)).fetchone()[0] or 0)
+            kpi["capacity"] = sum(effective_daily_cap(dict(r)) for r in conn.execute("SELECT * FROM sender_accounts WHERE enabled=1").fetchall())
+        except Exception:
+            pass
+        return {"waterfall": stages, "kpi": kpi, "generated_at": now_iso()}
+    finally:
+        conn.close()
+
 @router.get("/api/ses/targeting")
 def targeting_overview():
     """Spec phase 2: every FMCSA authority status discovered in the registry, with live

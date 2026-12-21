@@ -2662,6 +2662,29 @@ window.loadPostmaster = loadPostmaster;
   }
   renderSendProgress();
   setInterval(renderSendProgress, 60000);
+  // reconciliation waterfall (spec phase 7) — funnel stages with consistent counts
+  async function renderOpsWaterfall() {
+    try {
+      const ops = await fetchJson('/api/ses/operations');
+      let wf = $('opsWaterfall');
+      if (!wf) {
+        const anchor = $('whyLowBox') || $('sendProgressBar');
+        if (!anchor) return;
+        wf = document.createElement('div');
+        wf.id = 'opsWaterfall';
+        anchor.parentElement.insertBefore(wf, anchor.nextSibling);
+      }
+      const names = {registry_records:'FMCSA registry', single_truck:'single-truck carriers', business_qualified:'business-qualified', with_email:'with email', enrolled_ever:'enrolled', unique_carriers_emailed:'emailed', messages_sent:'messages sent', delivered_no_bounce:'no-bounce', human_opens:'human opens', replies:'replies', positive_replies:'positive', applications:'in pipeline', signed:'signed'};
+      const rows = (ops.waterfall || []).map(s => {
+        const label = names[s.stage] || s.stage;
+        const val = s.count == null ? '—' : Number(s.count).toLocaleString();
+        return `<div class="wf-row"><span class="wf-label">${esc(label)}</span><span class="wf-val">${val}</span></div>`;
+      }).join('');
+      wf.innerHTML = `<div class="wf-title">reconciliation waterfall</div><div class="wf-grid">${rows}</div>`;
+    } catch (e) { /* additive */ }
+  }
+  renderOpsWaterfall();
+  setInterval(renderOpsWaterfall, 300000);
   // auto-refresh briefing numbers every 2 min when on dashboard
   setInterval(() => {
     const dash = $('dashboardView');

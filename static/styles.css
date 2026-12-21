@@ -1061,3 +1061,11 @@ html.dark .settings-ro-notice{background:linear-gradient(90deg,rgba(217,119,6,.1
 .tg-name{font-weight:600;color:var(--navy,#1c2b3a)}
 .tg-hold{background:var(--red,#c0392b);color:#fff;font-size:9px;padding:1px 5px;border-radius:4px;margin-left:5px}
 .tg-inv{color:var(--muted);font-size:11px}
+
+/* operations waterfall */
+#opsWaterfall{margin:10px 0;padding:10px 12px;background:var(--panel,#fff);border:1px solid var(--line-soft,#ddd);border-radius:10px}
+.wf-title{font-weight:700;font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin-bottom:6px}
+.wf-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:4px}
+.wf-row{display:flex;justify-content:space-between;font-size:12px;padding:3px 6px;border-radius:5px;background:var(--bg,#f7f8fa)}
+.wf-label{color:var(--muted)}
+.wf-val{font-weight:700;color:var(--navy,#1c2b3a)}

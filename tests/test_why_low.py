@@ -62,3 +62,14 @@ def test_targeting_endpoint_discovers_statuses():
     assert "redistribute" in body
     for state in ["restricted", "selected", "not_selected"]:
         assert state in body, state
+
+def test_operations_waterfall_endpoint():
+    src = open("app/ses.py").read()
+    assert '"/api/ses/operations"' in src
+    i = src.find("def operations_overview")
+    body = src[i:i + 4000]
+    for stage in ["registry_records", "single_truck", "business_qualified", "enrolled_ever",
+                  "messages_sent", "positive_replies", "signed"]:
+        assert stage in body, stage
+    # canonical positive counting in the waterfall
+    assert "classification LIKE 'positive%'" in body
