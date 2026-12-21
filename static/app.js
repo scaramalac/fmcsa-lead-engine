@@ -2698,6 +2698,9 @@ window.loadPostmaster = loadPostmaster;
             + '<span>' + (c.sent || 0) + ' sent</span>'
             + '<span>' + (c.replies || 0) + ' replies</span>'
             + '<span class="muted">' + conv + '%</span>'
+            + '<span class="muted" title="version">v' + (c.version || 1) + '</span>'
+            + (c.stop_conditions ? '<span class="muted" title="auto-stop: ' + esc(c.stop_conditions).replace(/"/g, '&quot;') + '" style="cursor:help">⏹</span>' : '')
+            + '<button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._campaignVersions(' + c.id + ')">history</button>'
             + (window._isAdmin ? '<button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._toggleCampaign(' + c.id + ')">' + (c.active ? 'pause' : 'resume') + '</button>' : '')
             + '</div>';
         });
@@ -2709,6 +2712,15 @@ window.loadPostmaster = loadPostmaster;
   window._toggleCampaign = async function(id) {
     try { await fetchJson('/api/ses/campaigns/' + id + '/toggle', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' }); renderCampaigns(); }
     catch (e) { showToast(e.message); }
+  };
+  window._campaignVersions = async function(id) {
+    try {
+      const data = await fetchJson('/api/ses/campaigns/' + id + '/versions');
+      const rows = (data.rows || []);
+      if (!rows.length) { showToast('No version history yet'); return; }
+      const lines = rows.slice(0, 8).map(r => 'v' + r.version + ' · ' + (r.created_at || '').slice(0, 16).replace('T', ' ') + ' · ' + (r.changed_by || '') + (r.change_reason ? ' — ' + r.change_reason : ''));
+      alert('Version history:\n\n' + lines.join('\n'));
+    } catch (e) { showToast(e.message); }
   };
   window._newCampaign = async function() {
     const name = prompt('Campaign name:');
