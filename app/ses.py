@@ -6992,6 +6992,21 @@ def why_sending_low():
                             "title": "Automatic enrollment has not completed today (last: %s)" % (last_aq or "never"),
                             "action": "Runs 4:30am PT; if persistently missing check worker logs", "since": last_aq or None, "affected": None})
 
+        # postmaster sync health (spec phase 9: do not report unavailable data as zero —
+        # report it as unavailable with the corrective action)
+        try:
+            has_pm_token = bool(conn.execute("SELECT 1 FROM settings WHERE key='postmaster_refresh_token' AND value != ''").fetchone())
+            if has_pm_token:
+                pm_rows = conn.execute("SELECT count(*) c, max(date) latest FROM postmaster_stats").fetchone()
+                if not int(pm_rows["c"] or 0):
+                    reasons.append({"id": "postmaster_no_data", "severity": "warning", "kind": "config",
+                                    "title": "Postmaster linked but zero data synced",
+                                    "action": "Testing-mode OAuth tokens expire in 7 days — re-consent in Settings, or publish the OAuth app for a permanent fix",
+                                    "since": None, "affected": None,
+                                    "detail": "Google Postmaster is the authoritative spam-rate/reputation source — currently blind"})
+        except Exception:
+            pass
+
         # background worker errors (BUG 3 visibility)
         try:
             recent_errs = conn.execute(
