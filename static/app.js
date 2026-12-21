@@ -2663,6 +2663,39 @@ window.loadPostmaster = loadPostmaster;
   renderSendProgress();
   setInterval(renderSendProgress, 60000);
   // reconciliation waterfall (spec phase 7) — funnel stages with consistent counts
+
+  async function renderEnrollmentRuns() {
+    try {
+      const anchor = $('opsWaterfall');
+      if (!anchor) return;
+      let panel = $('enrollRuns');
+      if (!panel) {
+        panel = document.createElement('div');
+        panel.id = 'enrollRuns';
+        panel.style.marginTop = '14px';
+        anchor.parentNode.insertBefore(panel, anchor.nextSibling);
+      }
+      let rows = await api('/api/ses/enrollment-runs');
+      rows = (rows && rows.rows) || [];
+      if (!rows.length) { panel.innerHTML = ''; return; }
+      let html = '<div style="font-weight:600;font-size:13px;margin-bottom:6px">Enrollment runs <span style="font-weight:400;color:var(--text-secondary,#888);font-size:11px">— every intake replenishment, auditable</span></div><div style="font-size:12px">';
+      rows.slice(0, 7).forEach(function(r) {
+        const st = r.state || r.status || '';
+        const color = st === 'SUCCESS' ? 'var(--success,#2e7d32)' : st === 'FAILED' ? 'var(--danger,#c62828)' : 'var(--warning,#e65100)';
+        const when = (r.started_at || r.created_at || '').replace('T', ' ').slice(5, 16);
+        const n = r.enrolled != null ? r.enrolled : (r.enrolled_count != null ? r.enrolled_count : '?');
+        html += '<div style="display:flex;gap:10px;padding:4px 0;border-bottom:1px solid var(--border,#333)">'
+          + '<span style="color:var(--text-secondary,#888);min-width:86px">' + when + '</span>'
+          + '<span style="color:' + color + ';font-weight:600;min-width:100px">' + st + '</span>'
+          + '<span style="min-width:70px">' + n + ' leads</span>'+ (r.skipped ? '<span style="color:var(--text-secondary,#888)">' + r.skipped + ' skipped</span>' : '')
+          + '<span style="color:var(--text-secondary,#888)">' + (r.trigger || 'scheduled') + '</span>'
+          + (r.error ? '<span style="color:var(--danger,#c62828)">' + String(r.error).slice(0, 60) + '</span>' : '')
+          + '</div>';
+      });
+      panel.innerHTML = html + '</div>';
+    } catch (e) { /* non-critical */ }
+  }
+
   async function renderOpsWaterfall() {
     try {
       const ops = await fetchJson('/api/ses/operations');
@@ -2685,6 +2718,8 @@ window.loadPostmaster = loadPostmaster;
   }
   renderOpsWaterfall();
   setInterval(renderOpsWaterfall, 300000);
+  renderEnrollmentRuns();
+  setInterval(renderEnrollmentRuns, 300000);
   // auto-refresh briefing numbers every 2 min when on dashboard
   setInterval(() => {
     const dash = $('dashboardView');
