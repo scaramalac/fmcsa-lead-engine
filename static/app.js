@@ -2783,6 +2783,15 @@ window.loadPostmaster = loadPostmaster;
           + (med != null ? ' · <span style="color:var(--text-secondary,#888)">median response ' + med + 'h</span>' : '')
           + '</div>';
       }
+      if (k.cost_per_positive != null || k.cost_per_send != null) {
+        slaHtml += '<div style="font-size:12px;margin-top:4px">'
+          + '<span style="font-weight:600">unit economics:</span> '
+          + '<span style="color:var(--text-secondary,#888)">$' + (k.cost_total_usd != null ? k.cost_total_usd : '—') + ' total · '
+          + (k.cost_per_send != null ? '$' + k.cost_per_send + '/send · ' : '')
+          + (k.cost_per_positive != null ? '<span style="color:var(--text)">$' + k.cost_per_positive + '/positive</span> · ' : '')
+          + (k.cost_per_signed != null ? '$' + k.cost_per_signed + '/signed' : '<span style="opacity:.7">no signed yet</span>')
+          + '</span></div>';
+      }
       wf.innerHTML = `<div class="wf-title">reconciliation waterfall</div><div class="wf-grid">${rows}</div>` + slaHtml;
     } catch (e) { /* additive */ }
   }

@@ -4493,8 +4493,10 @@ def send_morning_digest(conn: sqlite3.Connection, settings: dict[str, str]) -> b
            LEFT JOIN fmcsa.leads l ON l.dot_number=t.dot_number
            WHERE t.done=0 AND coalesce(t.due_date,'')<=substr(clockts(),1,10) ORDER BY t.due_date LIMIT 8""",
     )
+    # honest unworked count: responded_at is the durable record of operator action;
+    # pipeline status is a lagging proxy that overcounts when leads are worked by phone.
     positive_waiting = conn.execute(
-        "SELECT count(*) c FROM replies r JOIN outreach_leads ol ON ol.dot_number=r.dot_number WHERE r.classification LIKE 'positive%' AND ol.status NOT IN ('negotiating','signed','active','do_not_contact')"
+        "SELECT count(*) c FROM replies WHERE classification LIKE 'positive%' AND responded_at IS NULL"
     ).fetchone()["c"]
 
     domains = conn.execute(
@@ -7037,6 +7039,29 @@ def operations_overview():
                 if deltas:
                     deltas.sort()
                     kpi["positive_median_response_hours"] = round(deltas[len(deltas) // 2], 1)
+        except Exception:
+            pass
+        # unit economics (spec phase 14): cost per funnel outcome. cost basis is operator-editable
+        # (infra_monthly_cost, default ~$75: lightsail + ses + probes); amortized over days since
+        # first send. zero-outcome stages report None — never fabricated precision.
+        try:
+            monthly = float(get_setting(conn, "infra_monthly_cost") or 75)
+            first = conn.execute("SELECT min(created_at) f FROM sent_messages WHERE status='sent'").fetchone()["f"]
+            if first:
+                from datetime import datetime as _dt
+                first_dt = _dt.fromisoformat(first.replace("Z", "").split("+")[0])
+                days_live = max(1, (datetime.utcnow() - first_dt).days)
+                total_cost = monthly * days_live / 30.0
+                kpi["cost_total_usd"] = round(total_cost)
+                kpi["cost_basis_note"] = f"${monthly}/mo over {days_live}d — edit infra_monthly_cost in settings"
+                sent_n = int(conn.execute("SELECT count(*) FROM sent_messages WHERE status='sent'").fetchone()[0] or 0)
+                pos_n = int(conn.execute("SELECT count(*) FROM replies WHERE classification LIKE 'positive%'").fetchone()[0] or 0)
+                app_n = int(conn.execute("SELECT count(*) FROM outreach_leads WHERE status IN ('application','negotiating','signed','active')").fetchone()[0] or 0)
+                sgn_n = int(conn.execute("SELECT count(*) FROM outreach_leads WHERE status IN ('signed','active')").fetchone()[0] or 0)
+                kpi["cost_per_send"] = round(total_cost / sent_n, 3) if sent_n else None
+                kpi["cost_per_positive"] = round(total_cost / pos_n, 2) if pos_n else None
+                kpi["cost_per_application"] = round(total_cost / app_n, 2) if app_n else None
+                kpi["cost_per_signed"] = round(total_cost / sgn_n, 2) if sgn_n else None
         except Exception:
             pass
         return {"waterfall": stages, "kpi": kpi, "generated_at": now_iso()}
