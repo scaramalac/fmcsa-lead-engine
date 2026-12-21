@@ -3709,6 +3709,33 @@ def provider_bucket_sql(email_expr: str = "lower(l.email_address)") -> str:
             " WHEN {e} LIKE '%@aol%' THEN 'aol' ELSE 'custom' END").format(e=email_expr)
 
 
+
+def assign_campaign(conn: sqlite3.Connection, dot: str, status_key: str) -> int:
+    """Spec phase 12: enroll the lead into the first active campaign whose audience
+    includes its authority status and whose enrollment limit is not exhausted.
+    Returns campaign id or 0."""
+    try:
+        ensure_campaigns_schema(conn)
+        camps = conn.execute("SELECT * FROM campaigns WHERE active=1 ORDER BY id").fetchall()
+        for c in camps:
+            inc = [s.strip().lower() for s in (c["statuses_include"] or "").split(",") if s.strip()]
+            exc = [s.strip().lower() for s in (c["statuses_exclude"] or "").split(",") if s.strip()]
+            if inc and status_key not in inc:
+                continue
+            if status_key in exc:
+                continue
+            limit = int(c["enrollment_limit"] or 0)
+            if limit > 0:
+                n = int(conn.execute("SELECT count(*) FROM outreach_leads WHERE campaign_id=?", (c["id"],)).fetchone()[0] or 0)
+                if n >= limit:
+                    continue
+            conn.execute("UPDATE outreach_leads SET campaign_id=? WHERE dot_number=?", (c["id"], dot))
+            return int(c["id"])
+    except Exception:
+        pass
+    return 0
+
+
 def auto_queue_leads(trigger: str = "scheduled") -> int:
     conn = connect()
     added = 0
@@ -3896,6 +3923,7 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
                 )
                 if conn.execute("SELECT changes()").fetchone()[0] == 0:
                     continue
+                assign_campaign(conn, dot, skey)
                 conn.execute(
                     "INSERT INTO outreach_events(dot_number,event_type,channel,sequence_id,notes,created_at) VALUES(?,?,?,?,?,?)",
                     (dot, "auto_queued", "email", seq_for(skey), f"auto-pipeline replenishment ({skey})", ts),
