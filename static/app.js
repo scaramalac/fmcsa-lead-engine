@@ -2001,6 +2001,7 @@ function switchView(viewId, skipHash) {
         `<span class="qs-pill qs-dead" title="Finished all 45 days of funnel steps without replying — no further automatic contact"><strong>${s.by_status.nurture || 0}</strong> cycle complete</span>`;
     }).catch(() => {});
   } else if (viewId === 'templatesView') {
+    renderCampaigns().catch(() => {});
     ensureCrmMeta().then(() => {
       renderTemplateList(els.templateId.value || null);
       renderSequenceList(els.sequenceId.value || null);
@@ -2664,6 +2665,61 @@ window.loadPostmaster = loadPostmaster;
   setInterval(renderSendProgress, 60000);
   // reconciliation waterfall (spec phase 7) — funnel stages with consistent counts
 
+
+  async function renderCampaigns() {
+    try {
+      const view = $('templatesView');
+      if (!view) return;
+      let panel = $('campaignsPanel');
+      if (!panel) {
+        panel = document.createElement('div');
+        panel.id = 'campaignsPanel';
+        panel.className = 'crm-card';
+        panel.style.marginBottom = '14px';
+        const grid = view.querySelector('.template-grid');
+        view.insertBefore(panel, grid || view.firstChild);
+      }
+      const data = await fetchJson('/api/ses/campaigns');
+      const rows = (data.rows || []);
+      let html = '<div class="card-heading"><h3>Campaigns</h3>'
+        + (window._isAdmin ? '<button class="button secondary" onclick="window._newCampaign()">New campaign</button>' : '')
+        + '</div>';
+      if (!rows.length) {
+        html += '<div class="muted" style="font-size:12px">No campaigns yet — the default all-status intake runs as the implicit universal campaign.</div>';
+      } else {
+        rows.forEach(c => {
+          const conv = c.sent ? Math.round(1000 * (c.replies || 0) / c.sent) / 10 : 0;
+          html += '<div style="display:flex;gap:12px;align-items:center;padding:7px 0;border-bottom:1px solid var(--border,#333);font-size:13px">'
+            + '<span style="font-weight:600;min-width:140px">' + esc(c.name) + '</span>'
+            + '<span class="muted" style="flex:1">' + esc((c.objective || '').slice(0, 60)) + '</span>'
+            + '<span class="muted">' + esc(c.statuses_include || 'all') + '</span>'
+            + '<span>' + (c.members || 0) + ' leads</span>'
+            + '<span>' + (c.sent || 0) + ' sent</span>'
+            + '<span>' + (c.replies || 0) + ' replies</span>'
+            + '<span class="muted">' + conv + '%</span>'
+            + (window._isAdmin ? '<button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._toggleCampaign(' + c.id + ')">' + (c.active ? 'pause' : 'resume') + '</button>' : '')
+            + '</div>';
+        });
+      }
+      panel.innerHTML = html;
+    } catch (e) { /* additive */ }
+  }
+  window._toggleCampaign = async function(id) {
+    try { await fetchJson('/api/ses/campaigns/' + id + '/toggle', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' }); renderCampaigns(); }
+    catch (e) { showToast(e.message); }
+  };
+  window._newCampaign = async function() {
+    const name = prompt('Campaign name:');
+    if (!name) return;
+    const objective = prompt('Objective (e.g. recruit active-authority owner-operators):') || '';
+    const statuses = prompt('Authority statuses to include, comma-separated (active,pending,inactive,withdrawn,revoked,suspended,none,other) — blank for all:') || '';
+    try {
+      await fetchJson('/api/ses/campaigns', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ name, objective, statuses_include: statuses ? statuses.split(',').map(s => s.trim()).filter(Boolean) : [] }) });
+      showToast('Campaign created');
+      renderCampaigns();
+    } catch (e) { showToast(e.message); }
+  };
+
   async function renderEnrollmentRuns() {
     try {
       const anchor = $('opsWaterfall');
@@ -2675,7 +2731,7 @@ window.loadPostmaster = loadPostmaster;
         panel.style.marginTop = '14px';
         anchor.parentNode.insertBefore(panel, anchor.nextSibling);
       }
-      let rows = await api('/api/ses/enrollment-runs');
+      let rows = await fetchJson('/api/ses/enrollment-runs');
       rows = (rows && rows.rows) || [];
       if (!rows.length) { panel.innerHTML = ''; return; }
       let html = '<div style="font-weight:600;font-size:13px;margin-bottom:6px">Enrollment runs <span style="font-weight:400;color:var(--text-secondary,#888);font-size:11px">— every intake replenishment, auditable</span></div><div style="font-size:12px">';

@@ -2060,6 +2060,8 @@ def ooo_resume_dt(conn: sqlite3.Connection, text: str) -> datetime:
 def _ensure_schema(conn: sqlite3.Connection) -> None:
     for stmt in (
         "ALTER TABLE outreach_leads ADD COLUMN paused_until TEXT",
+        "CREATE TABLE IF NOT EXISTS campaigns(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, objective TEXT, statuses_include TEXT, statuses_exclude TEXT, min_fit TEXT, sequence_id INTEGER, enrollment_limit INTEGER, send_schedule TEXT, owner TEXT, active INTEGER DEFAULT 1, version INTEGER DEFAULT 1, created_at TEXT, updated_at TEXT)",
+        "ALTER TABLE outreach_leads ADD COLUMN campaign_id INTEGER",
         "ALTER TABLE replies ADD COLUMN responded_at TEXT",
                 "ALTER TABLE replies ADD COLUMN worked_at TEXT",
         "ALTER TABLE outreach_leads ADD COLUMN duplicate_of TEXT",
@@ -7094,6 +7096,88 @@ def targeting_overview():
         }
     finally:
         conn.close()
+
+
+def ensure_campaigns_schema(conn):
+    try:
+        conn.execute("CREATE TABLE IF NOT EXISTS campaigns(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, objective TEXT, statuses_include TEXT, statuses_exclude TEXT, min_fit TEXT, sequence_id INTEGER, enrollment_limit INTEGER, send_schedule TEXT, owner TEXT, active INTEGER DEFAULT 1, version INTEGER DEFAULT 1, created_at TEXT, updated_at TEXT)")
+        conn.commit()
+    except Exception:
+        pass
+
+
+@router.get("/api/ses/campaigns")
+def list_campaigns():
+    """Spec phase 12: campaign entities with live per-campaign funnel stats."""
+    conn = connect()
+    try:
+        ensure_campaigns_schema(conn)
+        rows_out = conn.execute("SELECT * FROM campaigns ORDER BY id DESC").fetchall()
+        out = []
+        for c in rows_out:
+            d = dict(c)
+            try:
+                stats = conn.execute(
+                    """SELECT count(*) members,
+                              sum(CASE WHEN ol.status IN ('signed','active') THEN 1 ELSE 0 END) signed
+                       FROM outreach_leads ol WHERE ol.campaign_id=?""",
+                    (c["id"],),
+                ).fetchone()
+                d["members"] = int(stats["members"] or 0)
+                d["signed"] = int(stats["signed"] or 0)
+                d["sent"] = int(conn.execute(
+                    "SELECT count(*) FROM sent_messages sm JOIN outreach_leads ol ON ol.dot_number=sm.dot_number WHERE ol.campaign_id=? AND sm.status='sent'",
+                    (c["id"],),
+                ).fetchone()[0] or 0)
+                d["replies"] = int(conn.execute(
+                    "SELECT count(*) FROM replies r JOIN outreach_leads ol ON ol.dot_number=r.dot_number WHERE ol.campaign_id=?",
+                    (c["id"],),
+                ).fetchone()[0] or 0)
+            except Exception:
+                pass
+            out.append(d)
+        return {"rows": out}
+    finally:
+        conn.close()
+
+
+@router.post("/api/ses/campaigns")
+def create_campaign(payload: dict[str, Any], request: Request):
+    """Create a campaign (admin only — it governs who gets emailed)."""
+    require_primary_admin(request)
+    conn_ctx = connect()
+    try:
+        ensure_campaigns_schema(conn_ctx)
+        name = (payload.get("name") or "").strip()
+        if not name:
+            raise HTTPException(status_code=422, detail="name required")
+        ts = now_iso()
+        cur = conn_ctx.execute(
+            "INSERT INTO campaigns(name,objective,statuses_include,statuses_exclude,min_fit,sequence_id,enrollment_limit,send_schedule,owner,active,version,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,1,1,?,?)",
+            (name, payload.get("objective") or "", ",".join(payload.get("statuses_include") or []) if isinstance(payload.get("statuses_include"), list) else (payload.get("statuses_include") or ""),
+             ",".join(payload.get("statuses_exclude") or []) if isinstance(payload.get("statuses_exclude"), list) else (payload.get("statuses_exclude") or ""),
+             payload.get("min_fit") or "", payload.get("sequence_id"), payload.get("enrollment_limit"),
+             payload.get("send_schedule") or "", payload.get("owner") or "", ts, ts),
+        )
+        conn_ctx.commit()
+        return {"ok": True, "id": cur.lastrowid}
+    finally:
+        conn_ctx.close()
+
+
+@router.post("/api/ses/campaigns/{campaign_id}/toggle")
+def toggle_campaign(campaign_id: int, request: Request):
+    require_primary_admin(request)
+    conn = connect()
+    try:
+        ensure_campaigns_schema(conn)
+        conn.execute("UPDATE campaigns SET active = 1 - coalesce(active,1), version = coalesce(version,1)+1, updated_at=? WHERE id=?", (now_iso(), campaign_id))
+        conn.commit()
+        row = conn.execute("SELECT active FROM campaigns WHERE id=?", (campaign_id,)).fetchone()
+        return {"ok": True, "active": bool(row["active"]) if row else None}
+    finally:
+        conn.close()
+
 
 @router.get("/api/ses/enrollment-runs")
 def enrollment_runs_api(limit: int = 30):
