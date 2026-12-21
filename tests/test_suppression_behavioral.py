@@ -9,23 +9,25 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-DONOR = "/tmp/outreach-test.db"
 
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
     """Isolated outreach.db (schema from donor copy) + minimal fake fmcsa db."""
     odb = tmp_path / "outreach.db"
-    donor = sqlite3.connect(DONOR)
-    schema = donor.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL").fetchall()
-    donor.close()
-    conn = sqlite3.connect(str(odb))
-    for (ddl,) in schema:
-        try:
-            conn.execute(ddl)
-        except Exception:
-            pass
-    conn.commit()
-    conn.close()
+    # deterministic self-contained schema (spec phase 18): bootstrap from the application's
+    # own migrations, never an external donor file. patch the path first, then init.
+    import app.outreach as _outreach_boot
+    monkeypatch.setattr(_outreach_boot, "OUTREACH_DB_PATH", odb)
+    _outreach_boot.init_outreach_db()
+    # apply the incremental column migrations too — init script carries the base schema
+    import app.ses as _ses_boot
+    monkeypatch.setattr(_ses_boot, "OUTREACH_DB_PATH", odb, raising=False)
+    try:
+        c = _ses_boot.connect()
+        _ses_boot._ensure_schema(c)
+        c.close()
+    except Exception:
+        pass
 
     fdb = tmp_path / "fmcsa.db"
     fc = sqlite3.connect(str(fdb))
