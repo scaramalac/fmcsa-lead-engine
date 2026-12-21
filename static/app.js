@@ -3315,8 +3315,10 @@ async function loadAutomationSettings() {
         const rows = tg.statuses.map(s => {
           const holdBadge = s.hold ? '<span class="tg-hold">HOLD</span>' : '';
           const inv = (s.inventory_untouched || 0).toLocaleString();
+          const horizon = s.horizon_days != null ? s.horizon_days + 'd' : '—';
+          const hzColor = s.horizon_days != null && s.horizon_days < 30 ? ' style="color:var(--danger,#c62828);font-weight:600"' : s.horizon_days != null && s.horizon_days < 90 ? ' style="color:var(--warning,#e65100)"' : '';
           const stCls = s.state === 'restricted' ? 'tg-restricted' : s.state === 'selected' ? 'tg-selected' : 'tg-off';
-          return `<div class="tg-row ${stCls}"><span class="tg-name">${esc(s.key)}${holdBadge}</span><span class="tg-inv" title="untouched qualified inventory">${inv}</span></div>`;
+          return `<div class="tg-row ${stCls}"><span class="tg-name">${esc(s.key)}${holdBadge}</span><span class="tg-inv" title="untouched qualified inventory">${inv}</span><span class="tg-inv"${hzColor} title="days of inventory remaining at current intake rate">${horizon}</span></div>`;
         }).join('');
         const redistrib = tg.redistribute ? 'on' : 'off';
         panel.innerHTML = `<div class="tg-grid">${rows}</div><div class="muted" style="font-size:11px;margin-top:4px">live untouched inventory per authority status · redistribution ${redistrib} · HOLD = automated reputation restriction (clear on dashboard)</div>`;
