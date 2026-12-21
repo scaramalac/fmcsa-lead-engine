@@ -2620,7 +2620,8 @@ window.loadPostmaster = loadPostmaster;
       const pct = p.combined_cap ? Math.min(100, Math.round((p.sent_today / p.combined_cap) * 100)) : 0;
       const state = p.window_open ? 'sending now' : 'window closed (7am–7pm CT)';
       const mix = (p.followup_backlog || p.first_touches_ready) ? ` · ${(p.followup_backlog||0).toLocaleString()} follow-ups waiting · ${(p.first_touches_ready||0).toLocaleString()} first-touches ready` : '';
-      bar.innerHTML = `<div class="sp-head"><strong>${p.sent_today} sent today of ${Math.max(p.sent_today, p.combined_cap || 0)} planned</strong><span class="muted">${p.pending_in_queue.toLocaleString()} in queue · ${state}${mix}</span></div><div class="sp-track"><div class="sp-fill" style="width:${pct}%"></div></div>`;
+      const pace = p.projected_today ? ` · pace → ~${p.projected_today.toLocaleString()} by close` + (p.combined_cap && p.projected_today < p.combined_cap * 0.85 ? ' <span style="color:var(--warning,#e65100)">(under-utilizing capacity)</span>' : '') : '';
+      bar.innerHTML = `<div class="sp-head"><strong>${p.sent_today} sent today of ${Math.max(p.sent_today, p.combined_cap || 0)} planned</strong><span class="muted">${p.pending_in_queue.toLocaleString()} in queue · ${state}${mix}${pace}</span></div><div class="sp-track"><div class="sp-fill" style="width:${pct}%"></div></div>`;
       // ── Why is sending low? authoritative restriction list (spec phase 7) ──
       try {
         const wl = await fetchJson('/api/ses/why-low');

@@ -7089,8 +7089,28 @@ def send_progress():
                 (today_d, today_d)).fetchone()[0]
         except Exception:
             pass
+        # pace projection: at the current send rate, where does today end vs capacity?
+        # exposes utilization silently wasted by pacing — capacity is the warmup-approved
+        # ceiling, and leaving it unspent is pure lost recruiting pipeline.
+        projected = None
+        try:
+            from zoneinfo import ZoneInfo
+            now_ct = datetime.now(ZoneInfo("America/Chicago"))
+            def _hour(val, default):
+                try:
+                    return int(str(val or "").split(":")[0])
+                except Exception:
+                    return default
+            sh = _hour(get_setting(conn, "send_window_start"), 5)
+            eh = _hour(get_setting(conn, "send_window_end"), 19)
+            window_len = max(1, eh - sh)
+            elapsed = (now_ct.hour + now_ct.minute / 60.0) - sh
+            if window_open and elapsed > 0.5 and sent > 20:
+                projected = round(sent * window_len / min(elapsed, window_len))
+        except Exception:
+            pass
         return {"sent_today": sent, "pending_in_queue": pending_today, "combined_cap": cap, "window_open": bool(window_open),
-                "followup_backlog": fup_backlog, "first_touches_ready": ft_ready}
+                "followup_backlog": fup_backlog, "first_touches_ready": ft_ready, "projected_today": projected}
     finally:
         conn.close()
 
