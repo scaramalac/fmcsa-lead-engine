@@ -52,8 +52,11 @@ def test_weekend_boundary_uses_pacific_not_utc():
 # scenario 44: failed registry ingestion — intake must fail visibly, never silently zero.
 def test_failed_ingestion_visible_not_silent(tmp_path, monkeypatch):
     import app.ses as ses
-    # FMCSA_DB_PATH pointing at nothing must produce a controlled no-op + run record,
-    # never a crash or silent success
+    import app.outreach as outreach
+    # isolate both db paths (spec phase 18 self-containment): outreach db in tmp,
+    # FMCSA_DB_PATH pointing at nothing must produce a controlled no-op, never a crash
+    monkeypatch.setattr(outreach, "OUTREACH_DB_PATH", tmp_path / "outreach.db")
+    monkeypatch.setattr(ses, "OUTREACH_DB_PATH", tmp_path / "outreach.db", raising=False)
     monkeypatch.setattr(ses, "FMCSA_DB_PATH", tmp_path / "nonexistent.db", raising=False)
     # auto_queue_leads with missing registry must not raise
     try:
