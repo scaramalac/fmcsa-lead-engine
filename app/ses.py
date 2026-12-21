@@ -2060,6 +2060,8 @@ def ooo_resume_dt(conn: sqlite3.Connection, text: str) -> datetime:
 def _ensure_schema(conn: sqlite3.Connection) -> None:
     for stmt in (
         "ALTER TABLE outreach_leads ADD COLUMN paused_until TEXT",
+        "ALTER TABLE replies ADD COLUMN responded_at TEXT",
+                "ALTER TABLE replies ADD COLUMN worked_at TEXT",
         "ALTER TABLE outreach_leads ADD COLUMN duplicate_of TEXT",
         "ALTER TABLE sent_messages ADD COLUMN ooo_at TEXT",
         "CREATE TABLE IF NOT EXISTS email_carrier_counts (email TEXT PRIMARY KEY, carriers INTEGER NOT NULL DEFAULT 0, rebuilt_at TEXT)",
@@ -6778,6 +6780,11 @@ def reply_to_carrier(payload: dict[str, Any], request: Request):
             (dot, None, None, 99, recipient, base_subject, body, message_id, "", "sent", "", ts, (account_dict or {}).get("id"), rfc_id),
         )
         conn.execute("UPDATE outreach_leads SET last_contacted_at=?,updated_at=? WHERE dot_number=?", (ts, ts, dot))
+        # SLA tracking (spec phase 13): durable record of operator response time per reply
+        try:
+            conn.execute("UPDATE replies SET responded_at=coalesce(responded_at,?), worked_at=? WHERE id=?", (ts, ts, reply_id))
+        except Exception:
+            pass
         record_event(conn, dot, "manual_reply_sent", "email", None, None, f"Replied to {recipient} from portal")
         conn.commit()
         return {"ok": True, "message_id": message_id, "from": acct_email, "threaded": bool(headers.get("In-Reply-To"))}
@@ -6870,6 +6877,38 @@ def operations_overview():
             kpi["processing"] = int(conn.execute("SELECT count(*) FROM send_queue WHERE status='processing'").fetchone()[0] or 0)
             kpi["failed_today"] = int(conn.execute("SELECT count(*) FROM send_queue WHERE status='failed' AND updated_at>=?", (ct_midnight_utc(),)).fetchone()[0] or 0)
             kpi["capacity"] = sum(effective_daily_cap(dict(r)) for r in conn.execute("SELECT * FROM sender_accounts WHERE enabled=1").fetchall())
+        except Exception:
+            pass
+        # SLA / speed-to-lead (spec phase 13): positive replies are revenue — time-to-response
+        # is the operational metric that decides whether they convert.
+        try:
+            pos_unworked = conn.execute(
+                "SELECT count(*) c, min(created_at) oldest FROM replies WHERE classification LIKE 'positive%' AND responded_at IS NULL"
+            ).fetchone()
+            kpi["positive_unworked"] = int(pos_unworked["c"] or 0)
+            if pos_unworked["oldest"]:
+                try:
+                    from datetime import datetime as _dt
+                    oldest_dt = _dt.fromisoformat(pos_unworked["oldest"].replace("Z", "+00:00").replace("+00:00", ""))
+                    kpi["positive_oldest_wait_hours"] = round((datetime.utcnow() - oldest_dt).total_seconds() / 3600, 1)
+                except Exception:
+                    pass
+            rows_sla = conn.execute(
+                "SELECT created_at, responded_at FROM replies WHERE classification LIKE 'positive%' AND responded_at IS NOT NULL"
+            ).fetchall()
+            if rows_sla:
+                deltas = []
+                for r in rows_sla:
+                    try:
+                        from datetime import datetime as _dt
+                        c = _dt.fromisoformat((r["created_at"] or "").replace("Z", "").split("+")[0])
+                        w = _dt.fromisoformat((r["responded_at"] or "").replace("Z", "").split("+")[0])
+                        deltas.append((w - c).total_seconds() / 3600)
+                    except Exception:
+                        pass
+                if deltas:
+                    deltas.sort()
+                    kpi["positive_median_response_hours"] = round(deltas[len(deltas) // 2], 1)
         except Exception:
             pass
         return {"waterfall": stages, "kpi": kpi, "generated_at": now_iso()}

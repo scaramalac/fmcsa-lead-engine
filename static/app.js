@@ -2713,7 +2713,21 @@ window.loadPostmaster = loadPostmaster;
         const val = s.count == null ? '—' : Number(s.count).toLocaleString();
         return `<div class="wf-row"><span class="wf-label">${esc(label)}</span><span class="wf-val">${val}</span></div>`;
       }).join('');
-      wf.innerHTML = `<div class="wf-title">reconciliation waterfall</div><div class="wf-grid">${rows}</div>`;
+      let slaHtml = '';
+      const k = ops.kpi || {};
+      if (k.positive_unworked != null || k.positive_median_response_hours != null) {
+        const uw = k.positive_unworked || 0;
+        const wait = k.positive_oldest_wait_hours;
+        const med = k.positive_median_response_hours;
+        const uwColor = uw > 0 ? 'var(--danger,#c62828)' : 'var(--success,#2e7d32)';
+        slaHtml = '<div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border,#333);font-size:12px">'
+          + '<span style="font-weight:600">speed to lead:</span> '
+          + '<span style="color:' + uwColor + ';font-weight:600">' + uw + ' positive' + (uw === 1 ? '' : 's') + ' unworked</span>'
+          + (uw > 0 && wait != null ? ' <span style="color:var(--text-secondary,#888)">oldest waiting ' + wait + 'h</span>' : '')
+          + (med != null ? ' · <span style="color:var(--text-secondary,#888)">median response ' + med + 'h</span>' : '')
+          + '</div>';
+      }
+      wf.innerHTML = `<div class="wf-title">reconciliation waterfall</div><div class="wf-grid">${rows}</div>` + slaHtml;
     } catch (e) { /* additive */ }
   }
   renderOpsWaterfall();
