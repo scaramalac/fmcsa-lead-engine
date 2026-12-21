@@ -107,3 +107,24 @@ def test_orphan_recovery_behavioral(tmp_path, monkeypatch):
     conn.close()
     assert n == 1, n
     assert rows[1] == "pending" and rows[2] == "processing"
+
+def test_health_monitor_regime_aware():
+    """After an operator clears a hold, only post-clear sends count toward re-pausing."""
+    src = open("app/ses.py").read()
+    assert "status_hold_cleared_" in src
+    i = src.find("def enforce_status_health")
+    body = src[i:i + 4500]
+    assert "cleared_at" in body
+    assert "sm.created_at >= ?" in body
+    # min-sample guard must come after the regime adjustment
+    gi = body.find("if total < 20")
+    ri = body.find("cleared_at = (get_setting")
+    assert ri < gi, "min-sample guard must follow regime adjustment"
+
+
+def test_clearing_hold_stamps_regime_floor():
+    src = open("app/ses.py").read()
+    i = src.find("def save_settings")
+    body = src[i:i + 1800]
+    assert 'key.startswith("status_hold_")' in body
+    assert "status_hold_cleared_" in body

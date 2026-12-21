@@ -90,6 +90,14 @@ SETTING_KEYS = {
     "status_hold_none",
     "status_hold_other",
     "aq_redistribute",
+    "status_hold_cleared_active",
+    "status_hold_cleared_pending",
+    "status_hold_cleared_inactive",
+    "status_hold_cleared_withdrawn",
+    "status_hold_cleared_revoked",
+    "status_hold_cleared_suspended",
+    "status_hold_cleared_none",
+    "status_hold_cleared_other",
     "sched_we_first_touch",
     "sched_we_followup",
     "sched_wd_first_touch",
@@ -246,6 +254,14 @@ def save_settings(payload: dict[str, Any]) -> dict[str, str]:
                     "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
                     (key, str(payload.get(key) or "").strip(), ts),
                 )
+                # operator clearing a reputation hold -> stamp the regime floor so the health
+                # monitor measures only the post-clear sending regime, not the legacy tail
+                if key.startswith("status_hold_") and not str(payload.get(key) or "").strip():
+                    status_key = key[len("status_hold_"):]
+                    conn.execute(
+                        "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+                        ("status_hold_cleared_" + status_key, ts, ts),
+                    )
         conn.commit()
         return ses_settings(conn)
     finally:
@@ -5194,13 +5210,31 @@ def enforce_status_health(conn: sqlite3.Connection) -> list[str]:
         ).fetchall()
         for row in stats:
             total = int(row["total"] or 0)
-            if total < 20:
-                continue
             bnc = int(row["bnc"] or 0)
             cmp_ = int(row["cmp"] or 0)
             key = _status_key(row["st"])
-            brate = bnc / total
-            crate = cmp_ / total
+            # regime floor: only count sends newer than the operator's last hold-clear for this status
+            cleared_at = (get_setting(conn, "status_hold_cleared_" + key) or "").strip()
+            if cleared_at:
+                try:
+                    fresh = conn.execute(
+                        """SELECT count(*) total,
+                                  sum(case when sm.bounced_at is not null then 1 else 0 end) bnc,
+                                  sum(case when sm.complained_at is not null then 1 else 0 end) cmp
+                           FROM sent_messages sm JOIN fmcsa.leads l ON l.dot_number = sm.dot_number
+                           WHERE sm.status='sent' AND sm.created_at >= clockts('-3 days') AND sm.created_at >= ?
+                           AND lower(coalesce(l.authority_status,'')) = ?""",
+                        (cleared_at, row["st"]),
+                    ).fetchone()
+                    total = int(fresh["total"] or 0)
+                    bnc = int(fresh["bnc"] or 0)
+                    cmp_ = int(fresh["cmp"] or 0)
+                except Exception:
+                    pass
+            brate = bnc / total if total else 0.0
+            crate = cmp_ / total if total else 0.0
+            if total < 20:
+                continue
             if brate > 0.03 or crate > 0.001:
                 # reputation hold (auto) — separate from the operator's targeting preference.
                 # automation must never overwrite send_status_<key> (operator intent); it writes
