@@ -2670,7 +2670,7 @@ window.loadPostmaster = loadPostmaster;
   async function renderCampaigns() {
     try {
       const view = $('templatesView');
-      if (!view) return;
+      if (!view) { setTimeout(renderCampaigns, 1500); return; }
       let panel = $('campaignsPanel');
       if (!panel) {
         panel = document.createElement('div');
@@ -2795,6 +2795,7 @@ window.loadPostmaster = loadPostmaster;
           + '</span></div>';
       }
       wf.innerHTML = `<div class="wf-title">reconciliation waterfall</div><div class="wf-grid">${rows}</div>` + slaHtml;
+      renderEnrollmentRuns();
     } catch (e) { /* additive */ }
   }
   renderOpsWaterfall();
