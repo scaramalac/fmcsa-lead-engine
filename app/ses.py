@@ -2724,6 +2724,18 @@ def sends_this_hour(conn: sqlite3.Connection) -> int:
     return int(r["c"] or 0)
 
 
+def canonical_class_sql(col: str = "classification") -> str:
+    """Reply classifications carry provenance suffixes (-llm/-auto). For COUNTING they are one
+    canonical class — 'positive-llm' and 'positive-auto' are both positive. Spec phase 13:
+    one authoritative classification model across dashboard, analytics and pipeline."""
+    return ("CASE "
+            "WHEN " + col + " LIKE 'positive%' THEN 'positive' "
+            "WHEN " + col + " LIKE 'not_interested%' THEN 'not_interested' "
+            "WHEN " + col + " LIKE 'negative%' THEN 'not_interested' "
+            "WHEN " + col + " LIKE 'ooo%' THEN 'ooo' "
+            "WHEN " + col + " LIKE 'unsubscribe%' THEN 'unsubscribe' "
+            "ELSE coalesce(nullif(" + col + ", ''), 'unknown') END")
+
 def record_worker_error(conn, task: str, exc: BaseException, run_id: str = "") -> None:
     """BUG 3: background-task failures must be durable, classified and queryable — never
     silently swallowed. Personal data is not logged; only task, error type and message head."""
@@ -3944,7 +3956,7 @@ def positive_escalation(conn=None) -> int:
             """SELECT r.dot_number, r.from_email, r.created_at reply_at
                FROM replies r
                JOIN outreach_leads ol ON ol.dot_number = r.dot_number
-               WHERE r.classification='positive'
+               WHERE r.classificationLIKE 'positive%'
                  AND r.created_at <= clockts('-20 hours')
                  AND r.created_at >= clockts('-14 days')
                  AND ol.status NOT IN ('negotiating','signed','active','do_not_contact')
@@ -4381,7 +4393,7 @@ def send_morning_digest(conn: sqlite3.Connection, settings: dict[str, str]) -> b
     inbound = conn.execute("SELECT count(*) c FROM inbound_leads WHERE substr(created_at,1,10)=?", (yesterday,)).fetchone()["c"]
     inbound_new = conn.execute("SELECT count(*) c FROM inbound_leads WHERE status='new'").fetchone()["c"]
     replies_y = conn.execute("SELECT count(*) c FROM replies WHERE substr(created_at,1,10)=?", (yesterday,)).fetchone()["c"]
-    positive_y = conn.execute("SELECT count(*) c FROM replies WHERE classification='positive' AND substr(created_at,1,10)=?", (yesterday,)).fetchone()["c"]
+    positive_y = conn.execute("SELECT count(*) c FROM replies WHERE classification LIKE 'positive%' AND substr(created_at,1,10)=?", (yesterday,)).fetchone()["c"]
     try:
         accts = rows(conn, "SELECT * FROM sender_accounts WHERE enabled=1")
         eff_cap = sum(effective_daily_cap(dict(a)) for a in accts)
@@ -4410,7 +4422,7 @@ def send_morning_digest(conn: sqlite3.Connection, settings: dict[str, str]) -> b
            WHERE t.done=0 AND coalesce(t.due_date,'')<=substr(clockts(),1,10) ORDER BY t.due_date LIMIT 8""",
     )
     positive_waiting = conn.execute(
-        "SELECT count(*) c FROM replies r JOIN outreach_leads ol ON ol.dot_number=r.dot_number WHERE r.classification='positive' AND ol.status NOT IN ('negotiating','signed','active','do_not_contact')"
+        "SELECT count(*) c FROM replies r JOIN outreach_leads ol ON ol.dot_number=r.dot_number WHERE r.classification LIKE 'positive%' AND ol.status NOT IN ('negotiating','signed','active','do_not_contact')"
     ).fetchone()["c"]
 
     domains = conn.execute(
