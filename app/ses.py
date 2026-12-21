@@ -104,6 +104,7 @@ SETTING_KEYS = {
     "sched_wd_followup",
     "sched_holidays",
     "qual_min_score",
+    "max_weekly_per_lead",
     "qw_relevant_op", "qw_flatbed", "qw_owner_op", "qw_authority", "qw_equipment", "qw_geo", "qw_contact",
     "sched_mon_first_touch", "sched_mon_followup",
     "sched_tue_first_touch", "sched_tue_followup",
@@ -3443,6 +3444,22 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
             ).fetchone()
             if dupe:
                 continue
+            # frequency limit (spec scenario 47): max emails per lead per rolling 7 days.
+            # default uncapped (funnel cadence already spaces steps) — operator sets max_weekly_per_lead.
+            try:
+                max_weekly = int(get_setting(conn, "max_weekly_per_lead") or 0)
+            except Exception:
+                max_weekly = 0
+            if max_weekly > 0:
+                try:
+                    week_n = conn.execute(
+                        "SELECT count(*) FROM sent_messages WHERE dot_number=? AND status='sent' AND created_at >= ?",
+                        (lead["dot_number"], iso_z(datetime.utcnow() - timedelta(days=7))),
+                    ).fetchone()[0] or 0
+                    if int(week_n) >= max_weekly:
+                        continue
+                except Exception:
+                    pass
             prev_subj = prior_step1_subject(conn, lead["dot_number"], lead["sequence_id"])
             extra = {"sender_name": settings.get("sender_name"), "sender_postal_address": settings.get("postal_address")}
             try:
