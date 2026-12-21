@@ -6718,6 +6718,70 @@ def send_progress():
     finally:
         conn.close()
 
+@router.get("/api/ses/targeting")
+def targeting_overview():
+    """Spec phase 2: every FMCSA authority status discovered in the registry, with live
+    eligible-inventory counts, operator preference, reputation-hold state, allocation share.
+    Raw values preserved; normalization only groups for allocation."""
+    conn = connect()
+    try:
+        try:
+            ensure_fmcsa_attached(conn)
+        except Exception:
+            pass
+        raw_statuses: list[dict] = []
+        try:
+            rows_out = conn.execute(
+                """SELECT coalesce(l.authority_status,'') st, count(*) n
+                   FROM fmcsa.leads l
+                   WHERE l.has_email=1 AND l.power_units=1 AND l.fit_category IN ('high_confidence','qualified')
+                   GROUP BY coalesce(l.authority_status,'') ORDER BY n DESC LIMIT 40"""
+            ).fetchall()
+            for r in rows_out:
+                raw_statuses.append({"raw": r["st"] or "(blank)", "inventory": int(r["n"] or 0)})
+        except Exception:
+            pass
+        # untouched (never-contacted) inventory per normalized key — the real remaining pool
+        keys = ["active", "pending", "inactive", "withdrawn", "revoked", "suspended", "none", "other"]
+        out_keys = []
+        for key in keys:
+            if key in ("active", "pending", "inactive", "withdrawn", "revoked", "suspended"):
+                cond = "lower(coalesce(l.authority_status,'')) = '%s'" % key
+            elif key == "none":
+                cond = "coalesce(l.authority_status,'') = ''"
+            else:
+                cond = "lower(coalesce(l.authority_status,'')) NOT IN ('active','pending','inactive','withdrawn','revoked','suspended','')"
+            inv = 0
+            try:
+                inv = int(conn.execute(
+                    """SELECT count(*) FROM fmcsa.leads l
+                       WHERE l.has_email=1 AND l.power_units=1 AND l.fit_category IN ('high_confidence','qualified')
+                       AND %s
+                       AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
+                       AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)""" % cond
+                ).fetchone()[0] or 0)
+            except Exception:
+                pass
+            share_key = key if key in ("active", "pending", "inactive") else "other"
+            hold_raw = (get_setting(conn, "status_hold_" + key) or "").strip()
+            out_keys.append({
+                "key": key,
+                "share_key": share_key,
+                "selected": get_setting(conn, "send_status_" + key, "1") in ("1", "true", "yes", "on"),
+                "hold": bool(hold_raw),
+                "inventory_untouched": inv,
+                "state": ("restricted" if hold_raw else ("selected" if get_setting(conn, "send_status_" + key, "1") in ("1", "true", "yes", "on") else "not_selected")),
+            })
+        shares = {k: int(get_setting(conn, "aq_share_" + k) or 0) for k in ("active", "pending", "inactive", "other")}
+        return {
+            "statuses": out_keys,
+            "raw_registry_values": raw_statuses,
+            "shares": shares,
+            "redistribute": get_setting(conn, "aq_redistribute", "1") in ("1", "true", "yes", "on"),
+        }
+    finally:
+        conn.close()
+
 @router.get("/api/ses/enrollment-runs")
 def enrollment_runs_api(limit: int = 30):
     """Enrollment run history — every automatic replenishment is auditable."""

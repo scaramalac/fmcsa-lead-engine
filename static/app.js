@@ -3228,6 +3228,29 @@ async function loadAutomationSettings() {
     if ($('setWaStrict')) $('setWaStrict').value = m.wa_strict_subjects || '1';
     const ssm = {ssActive:'send_status_active', ssPending:'send_status_pending', ssWithdrawn:'send_status_withdrawn', ssInactive:'send_status_inactive', ssRevoked:'send_status_revoked', ssNone:'send_status_none', ssOther:'send_status_other'};
     Object.entries(ssm).forEach(([id, key]) => { const el = $(id); if (el) el.checked = (m[key] || '1') === '1'; });
+    // dynamic authority targeting panel (spec phase 2): live inventory counts + hold states
+    try {
+      const tg = await fetchJson('/api/ses/targeting');
+      const host = $('ssActive') ? $('ssActive').closest('div') : null;
+      if (host && tg && tg.statuses) {
+        let panel = $('targetingPanel');
+        if (!panel) {
+          panel = document.createElement('div');
+          panel.id = 'targetingPanel';
+          host.parentElement.insertBefore(panel, host.nextSibling);
+        }
+        const keyToBox = {active:'ssActive', pending:'ssPending', inactive:'ssInactive', withdrawn:'ssWithdrawn', revoked:'ssRevoked', none:'ssNone', other:'ssOther'};
+        const rows = tg.statuses.map(s => {
+          const holdBadge = s.hold ? '<span class="tg-hold">HOLD</span>' : '';
+          const inv = (s.inventory_untouched || 0).toLocaleString();
+          const stCls = s.state === 'restricted' ? 'tg-restricted' : s.state === 'selected' ? 'tg-selected' : 'tg-off';
+          return `<div class="tg-row ${stCls}"><span class="tg-name">${esc(s.key)}${holdBadge}</span><span class="tg-inv" title="untouched qualified inventory">${inv}</span></div>`;
+        }).join('');
+        const redistrib = tg.redistribute ? 'on' : 'off';
+        panel.innerHTML = `<div class="tg-grid">${rows}</div><div class="muted" style="font-size:11px;margin-top:4px">live untouched inventory per authority status · redistribution ${redistrib} · HOLD = automated reputation restriction (clear on dashboard)</div>`;
+        panel.style.margin = '8px 0';
+      }
+    } catch (e) { /* additive */ }
     if ($('aqShareActive')) $('aqShareActive').value = m.aq_share_active || 70;
     if ($('aqSharePending')) $('aqSharePending').value = m.aq_share_pending || 15;
     if ($('aqShareInactive')) $('aqShareInactive').value = m.aq_share_inactive || 10;

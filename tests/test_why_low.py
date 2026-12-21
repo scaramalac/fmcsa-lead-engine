@@ -51,3 +51,14 @@ def test_failed_enrollment_surfaces_in_why_low():
     src = open("app/ses.py").read()
     i = src.find("def why_sending_low")
     assert "enrollment_failed" in src[i:i + 9000]
+
+def test_targeting_endpoint_discovers_statuses():
+    src = open("app/ses.py").read()
+    assert '"/api/ses/targeting"' in src
+    i = src.find("def targeting_overview")
+    body = src[i:i + 4000]
+    assert "raw_registry_values" in body
+    assert "inventory_untouched" in body
+    assert "redistribute" in body
+    for state in ["restricted", "selected", "not_selected"]:
+        assert state in body, state

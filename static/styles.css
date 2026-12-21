@@ -1052,3 +1052,12 @@ html.dark .settings-ro-notice{background:linear-gradient(90deg,rgba(217,119,6,.1
 .wl-clear:hover{background:var(--amber,#d9930d);color:#fff}
 .wl-clear:disabled{opacity:.5;cursor:default}
 .wl-sched{margin-top:6px;opacity:.8}
+
+/* targeting panel */
+.tg-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:5px;margin-top:6px}
+.tg-row{display:flex;justify-content:space-between;align-items:center;padding:4px 8px;border-radius:6px;background:var(--panel,#fff);border:1px solid var(--line-soft,#ddd);font-size:12px}
+.tg-row.tg-restricted{border-color:var(--red,#c0392b)}
+.tg-row.tg-off{opacity:.5}
+.tg-name{font-weight:600;color:var(--navy,#1c2b3a)}
+.tg-hold{background:var(--red,#c0392b);color:#fff;font-size:9px;padding:1px 5px;border-radius:4px;margin-left:5px}
+.tg-inv{color:var(--muted);font-size:11px}
