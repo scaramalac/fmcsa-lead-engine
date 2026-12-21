@@ -102,6 +102,14 @@ SETTING_KEYS = {
     "sched_we_followup",
     "sched_wd_first_touch",
     "sched_wd_followup",
+    "sched_holidays",
+    "sched_mon_first_touch", "sched_mon_followup",
+    "sched_tue_first_touch", "sched_tue_followup",
+    "sched_wed_first_touch", "sched_wed_followup",
+    "sched_thu_first_touch", "sched_thu_followup",
+    "sched_fri_first_touch", "sched_fri_followup",
+    "sched_sat_first_touch", "sched_sat_followup",
+    "sched_sun_first_touch", "sched_sun_followup",
     "aq_share_active",
     "aq_share_pending",
     "aq_share_inactive",
@@ -1902,10 +1910,42 @@ def sending_policy(conn, when=None) -> dict:
     prefix = "sched_we_" if weekend else "sched_wd_"
     ft_default = "1"
     fup_default = "0" if weekend else "1"
+    ft = (get_setting(conn, prefix + "first_touch", ft_default) or ft_default) in ("1", "true", "yes", "on")
+    fup = (get_setting(conn, prefix + "followup", fup_default) or fup_default) in ("1", "true", "yes", "on")
+    # per-day-of-week overrides (spec phase 6): sched_mon_first_touch / sched_fri_followup etc
+    # take precedence over the weekday/weekend group setting when explicitly configured
+    day_name = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"][wd]
+    day_ft = get_setting(conn, "sched_" + day_name + "_first_touch", "")
+    day_fup = get_setting(conn, "sched_" + day_name + "_followup", "")
+    if day_ft != "":
+        ft = day_ft in ("1", "true", "yes", "on")
+    if day_fup != "":
+        fup = day_fup in ("1", "true", "yes", "on")
+    # holiday calendar: YYYY-MM-DD comma list in sched_holidays — treated as weekend policy
+    # unless a per-day override exists. trucking reality: nobody answers email christmas morning.
+    try:
+        hol_raw = get_setting(conn, "sched_holidays", "") or ""
+        holidays = {h.strip() for h in hol_raw.split(",") if h.strip()}
+        if when is not None:
+            today_str = when.strftime("%Y-%m-%d")
+        else:
+            try:
+                from zoneinfo import ZoneInfo
+                today_str = datetime.now(ZoneInfo("America/Los_Angeles")).strftime("%Y-%m-%d")
+            except Exception:
+                today_str = datetime.utcnow().strftime("%Y-%m-%d")
+        is_holiday = today_str in holidays
+    except Exception:
+        is_holiday = False
+    if is_holiday and day_ft == "" and day_fup == "":
+        ft = (get_setting(conn, "sched_we_first_touch", ft_default) or ft_default) in ("1", "true", "yes", "on")
+        fup = (get_setting(conn, "sched_we_followup", "0") or "0") in ("1", "true", "yes", "on")
     return {
         "weekend": weekend,
-        "first_touch": (get_setting(conn, prefix + "first_touch", ft_default) or ft_default) in ("1", "true", "yes", "on"),
-        "followup": (get_setting(conn, prefix + "followup", fup_default) or fup_default) in ("1", "true", "yes", "on"),
+        "day": day_name,
+        "holiday": is_holiday,
+        "first_touch": ft,
+        "followup": fup,
     }
 
 def us_weekend_now() -> bool:
