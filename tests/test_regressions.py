@@ -226,7 +226,8 @@ def test_unsub_footer_link_not_nested_in_href():
     ses.send_email(FakeSES(), settings, "r@example.com", "hi",
                    "hello\n\nunsubscribe here: {{unsubscribe_url}}",
                    unsubscribe_url=unsub, account=acct,
-                   click_base="https://portal.truck-provider.com/api/click/TT")
+                   click_base="https://portal.truck-provider.com/api/click/TT",
+                   enforce_suppression=False)
     m2 = email.message_from_string(calls["raw"].decode())
     html2 = None
     for part in m2.walk():
