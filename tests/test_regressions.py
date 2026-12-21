@@ -200,23 +200,18 @@ def test_unsub_footer_link_not_nested_in_href():
             calls["raw"] = kw["Content"]["Raw"]["Data"]
             return {"MessageId": "t1"}
 
-    # self-contained (spec phase 18): suppression is orthogonal to this html-structure test —
-    # stub it so the test does not depend on a local dev database existing.
-    import pytest as _pt
-    _orig_ris = ses.recipient_is_suppressed
-    ses.recipient_is_suppressed = lambda *a, **k: None
+    # self-contained (spec phase 18): suppression enforcement is orthogonal to this
+    # html-structure test and requires a live db — disable it explicitly.
     unsub = "https://portal.truck-provider.com/api/unsub/TOKabc"
     settings = {"provider": "ses", "postal_address": "X, 1 Main St, IL",
                 "sender_email": "s@truckprovider.com", "sender_name": "S"}
     acct = {"sender_email": "s@truckprovider.com", "sender_name": "S", "provider": "ses",
             "reply_to": "", "app_password": "", "smtp_username": "", "smtp_host": "", "smtp_port": 0}
-    try:
-        ses.send_email(FakeSES(), settings, "r@example.com", "hi", "hello there",
-                       tracking_pixel_url="https://portal.truck-provider.com/api/track/open/x.gif",
-                       unsubscribe_url=unsub, account=acct,
-                       click_base="https://portal.truck-provider.com/api/click/TT")
-    finally:
-        ses.recipient_is_suppressed = _orig_ris
+    ses.send_email(FakeSES(), settings, "r@example.com", "hi", "hello there",
+                   tracking_pixel_url="https://portal.truck-provider.com/api/track/open/x.gif",
+                   unsubscribe_url=unsub, account=acct,
+                   click_base="https://portal.truck-provider.com/api/click/TT",
+                   enforce_suppression=False)
     import email
     m = email.message_from_string(calls["raw"].decode())
     html_part = None
