@@ -3879,7 +3879,7 @@ async function renderOpsBanner(){
     html += '<span class="ob-sep">·</span><span class="ob-item">'+sent+'/'+cap+' sent ('+remaining+' left'+(projected?', proj '+projected:'')+')</span>';
     if(windowOpen===false) html += '<span class="ob-item">· window closed</span>';
     if(pending !== '' && pending != null) html += '<span class="ob-sep">·</span><span class="ob-item">'+pending+' pending</span>';
-    html += '<span class="ob-sep">·</span><span class="ob-item">next intake 4:30am CT</span>';
+    html += '<span class="ob-sep">·</span><span class="ob-item">next intake 4:30am PT</span>';
     if(crit.length || warn.length){
       const r = (crit[0] || warn[0]);
       html += '<span class="ob-sep">·</span><span class="ob-item" title="'+String(r.detail||r.action||'').replace(/"/g,'&quot;')+'">⚠ '+String(r.title||r.id||'restriction')+'</span>';
