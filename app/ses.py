@@ -4540,6 +4540,26 @@ def send_morning_digest(conn: sqlite3.Connection, settings: dict[str, str]) -> b
             lines.append(f"Best template by replies: '{w['name']}' — {round(100.0*int(w['rep'])/int(w['sent']),1)}% reply rate over {w['sent']} sends")
     except Exception:
         pass
+    # operations health (spec phase 7/15 in the digest): yesterday's enrollment run state
+    # + anything currently restricting volume — the operator reads this before opening the portal.
+    try:
+        run = conn.execute("SELECT state, enrolled, error, started_at FROM enrollment_runs ORDER BY id DESC LIMIT 1").fetchone()
+        if run:
+            lines += ["", f"Last enrollment run: {run['state']} — {run['enrolled'] or 0} leads" + (f" — ERROR: {(run['error'] or '')[:80]}" if run['state'] == 'FAILED' else "")]
+    except Exception:
+        pass
+    try:
+        holds = rows(conn, "SELECT key, value FROM settings WHERE key LIKE 'status_hold_%' AND key NOT LIKE 'status_hold_cleared%' AND coalesce(value,'')!=''")
+        if holds:
+            lines.append("ACTIVE reputation holds: " + ", ".join(h["key"].replace("status_hold_", "") for h in holds) + " — intake restricted until cleared")
+    except Exception:
+        pass
+    try:
+        werr = int(conn.execute("SELECT count(*) FROM worker_errors WHERE created_at >= clockts('-1 day')").fetchone()[0] or 0)
+        if werr:
+            lines.append(f"Worker errors last 24h: {werr} — check the portal why-low panel")
+    except Exception:
+        pass
     lines += [
         "",
         f"All-time sent: {totals} · queue pending: {queue}",
