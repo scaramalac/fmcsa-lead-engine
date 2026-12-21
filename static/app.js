@@ -2001,7 +2001,7 @@ function switchView(viewId, skipHash) {
         `<span class="qs-pill qs-dead" title="Finished all 45 days of funnel steps without replying — no further automatic contact"><strong>${s.by_status.nurture || 0}</strong> cycle complete</span>`;
     }).catch(() => {});
   } else if (viewId === 'templatesView') {
-    renderCampaigns().catch(() => {});
+    (window.renderCampaigns || function(){return Promise.resolve();})().catch(() => {});
     ensureCrmMeta().then(() => {
       renderTemplateList(els.templateId.value || null);
       renderSequenceList(els.sequenceId.value || null);
@@ -2705,6 +2705,7 @@ window.loadPostmaster = loadPostmaster;
       panel.innerHTML = html;
     } catch (e) { /* additive */ }
   }
+  window.renderCampaigns = renderCampaigns;
   window._toggleCampaign = async function(id) {
     try { await fetchJson('/api/ses/campaigns/' + id + '/toggle', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' }); renderCampaigns(); }
     catch (e) { showToast(e.message); }
