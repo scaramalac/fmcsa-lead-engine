@@ -4107,6 +4107,14 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
         except Exception:
             pass
         conn.close()
+    try:
+        _ic = connect()
+        try:
+            invalidate_inventory_cache(_ic)
+        finally:
+            _ic.close()
+    except Exception:
+        pass
     return added
 
 
@@ -7273,17 +7281,7 @@ def targeting_overview():
                 cond = "coalesce(l.authority_status,'') = ''"
             else:
                 cond = "lower(coalesce(l.authority_status,'')) NOT IN ('active','pending','inactive','withdrawn','revoked','suspended','')"
-            inv = 0
-            try:
-                inv = int(conn.execute(
-                    """SELECT count(*) FROM fmcsa.leads l
-                       WHERE l.has_email=1 AND l.power_units=1 AND l.fit_category IN ('high_confidence','qualified')
-                       AND %s
-                       AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
-                       AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)""" % cond
-                ).fetchone()[0] or 0)
-            except Exception:
-                pass
+            inv = _cached_untouched_inventory(conn, key, cond)
             share_key = key if key in ("active", "pending", "inactive") else "other"
             hold_raw = (get_setting(conn, "status_hold_" + key) or "").strip()
             out_keys.append({
@@ -7603,6 +7601,51 @@ def allocation_simulator():
         return result
     finally:
         conn.close()
+
+
+def _cached_untouched_inventory(conn, key: str, cond: str) -> int:
+    """Spec phase 16: untouched-inventory counts cost ~1.5s each over the 2.26M-row
+    registry and only meaningfully change at enrollment/ingest time. Cache per-status
+    counts in settings with a 6h TTL; the enrollment path bumps the stamp to refresh."""
+    try:
+        import time as _t
+        cache_raw = get_setting(conn, "inv_cache_json") or ""
+        cache_ts = float(get_setting(conn, "inv_cache_ts") or 0)
+        if cache_raw and (_t.time() - cache_ts) < 6 * 3600:
+            try:
+                cached = json.loads(cache_raw)
+                if key in cached:
+                    return int(cached[key])
+            except Exception:
+                pass
+        inv = int(conn.execute(
+            """SELECT count(*) FROM fmcsa.leads l
+               WHERE l.has_email=1 AND l.power_units=1 AND l.fit_category IN ('high_confidence','qualified')
+               AND %s
+               AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
+               AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)""" % cond
+        ).fetchone()[0] or 0)
+        try:
+            cached = json.loads(cache_raw) if cache_raw else {}
+        except Exception:
+            cached = {}
+        cached[key] = inv
+        # when every key is fresh, reset the timestamp; partial updates keep aging
+        conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('inv_cache_json',?)", (json.dumps(cached),))
+        if len(cached) >= 8 or not cache_raw:
+            conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('inv_cache_ts',?)", (str(_t.time()),))
+        conn.commit()
+        return inv
+    except Exception:
+        return 0
+
+
+def invalidate_inventory_cache(conn) -> None:
+    try:
+        conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('inv_cache_ts','0')")
+        conn.commit()
+    except Exception:
+        pass
 
 
 @router.get("/api/ses/enrollment-runs")
