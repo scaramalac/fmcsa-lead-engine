@@ -7604,7 +7604,8 @@ def compute_allocation(shares: dict, enabled_keys: set, target: int, inventory: 
 
 
 @router.get("/api/ses/allocation-simulator")
-def allocation_simulator():
+def allocation_simulator(share_active: int | None = None, share_pending: int | None = None,
+                         share_inactive: int | None = None, share_other: int | None = None):
     """Spec phase 3: dry-run enrollment simulation — requested vs effective allocation,
     inventory caps, redistribution — without creating queue records or sending anything."""
     conn = connect()
@@ -7627,11 +7628,16 @@ def allocation_simulator():
         dow = date.today().weekday()
         target = max(30, int(weekly_budget * (we_weight if dow >= 5 else wd_weight) / 7.0))
         shares = {}
+        overrides = {"active": share_active, "pending": share_pending, "inactive": share_inactive, "other": share_other}
+        whatif = False
         for k in ["active", "pending", "inactive", "other"]:
             try:
                 shares[k] = max(0, int(get_setting(conn, "aq_share_" + k) or 0))
             except Exception:
                 shares[k] = 0
+            if overrides.get(k) is not None:
+                shares[k] = max(0, int(overrides[k]))
+                whatif = True
         _fine_to_share = {"active": "active", "pending": "pending", "inactive": "inactive",
                           "withdrawn": "other", "revoked": "other", "suspended": "other",
                           "none": "other", "other": "other"}
@@ -7674,6 +7680,7 @@ def allocation_simulator():
         result = compute_allocation(shares, enabled_keys, target, inventory)
         result["capacity"] = total_cap
         result["as_of"] = now_iso()
+        result["whatif"] = whatif
         return result
     finally:
         conn.close()

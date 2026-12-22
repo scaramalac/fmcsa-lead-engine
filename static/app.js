@@ -2752,6 +2752,28 @@ window.loadPostmaster = loadPostmaster;
     try { await fetchJson('/api/ses/campaigns/' + id + '/toggle', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' }); renderCampaigns(); }
     catch (e) { showToast(e.message); }
   };
+  window._simWhatif = async function() {
+    try {
+      const parts = ['active','pending','inactive','other'].map(k => {
+        const v = (document.getElementById('sim_' + k) || {}).value;
+        return v !== '' && v != null ? 'share_' + k + '=' + encodeURIComponent(v) : null;
+      }).filter(Boolean);
+      const sim = await fetchJson('/api/ses/allocation-simulator' + (parts.length ? '?' + parts.join('&') : ''));
+      // re-render the panel with the what-if result — same renderer path as the original
+      const panel = $('allocSim');
+      if (!panel || !sim.keys) return;
+      const rows = sim.keys.map(k => {
+        const note = k.note ? ` <span class="muted" style="font-size:10px">${k.note}</span>` : '';
+        return `<div class="tg-row"><span class="tg-name">${esc(k.key)}${note}</span><span class="tg-inv">${k.requested_pct}%</span><span class="tg-inv" style="color:var(--warning,#e65100)">${k.effective_pct}%</span><span class="tg-inv"><strong>${k.projected}</strong></span></div>`;
+      }).join('');
+      const warns = (sim.warnings || []).map(w => `<div style="color:var(--danger,#c62828);font-size:11px">⚠ ${esc(w)}</div>`).join('');
+      panel.innerHTML = `<div style="font-weight:600;font-size:12px;margin:8px 0 3px">What-if allocation — target ~${sim.target} <span style="color:var(--warning,#e65100);font-weight:400;font-size:10px">(simulation only — your saved shares are unchanged)</span></div>`
+        + `<div class="tg-row muted" style="font-size:10px"><span class="tg-name">status</span><span class="tg-inv">requested</span><span class="tg-inv">effective</span><span class="tg-inv">projected</span></div>`
+        + rows + warns
+        + `<div class="muted" style="font-size:10px;margin-top:3px">total projected ${sim.total_projected} · redistributed ${sim.redistributed} · unspent ${sim.unspent}</div>`
+        + `<div style="font-size:11px;margin-top:5px"><a href="#" onclick="loadAutomationSettings(); return false;">reset to saved shares</a></div>`;
+    } catch (e) { showToast(e.message); }
+  };
   window._campaignVersions = async function(id) {
     try {
       const data = await fetchJson('/api/ses/campaigns/' + id + '/versions');
@@ -3479,7 +3501,12 @@ async function loadAutomationSettings() {
         simDiv.innerHTML = `<div style="font-weight:600;font-size:12px;margin:8px 0 3px">Dry-run allocation — tomorrow's target ~${sim.target} first-touches <span class="muted" style="font-weight:400;font-size:10px">(simulation — nothing queued)</span></div>`
           + `<div class="tg-row muted" style="font-size:10px"><span class="tg-name">status</span><span class="tg-inv">requested</span><span class="tg-inv">effective</span><span class="tg-inv">projected</span></div>`
           + rows + warns
-          + `<div class="muted" style="font-size:10px;margin-top:3px">total projected ${sim.total_projected} · redistributed ${sim.redistributed} · unspent ${sim.unspent}</div>`;
+          + `<div class="muted" style="font-size:10px;margin-top:3px">total projected ${sim.total_projected} · redistributed ${sim.redistributed} · unspent ${sim.unspent}${sim.whatif ? ' · <strong style="color:var(--warning,#e65100)">what-if — not saved</strong>' : ''}</div>`
+          + `<div style="font-size:11px;margin-top:5px;display:flex;gap:5px;align-items:center;flex-wrap:wrap">what-if: `
+          + ['active','pending','inactive','other'].map(k => `<input id="sim_${k}" class="input" style="width:44px;padding:1px 4px;font-size:11px" placeholder="${k.slice(0,3)}" title="${k} share %">`).join('')
+          + `<button class="button secondary" style="padding:1px 8px;font-size:11px" onclick="window._simWhatif()">simulate</button></div>`;
+        // prefill with current shares
+        (sim.keys||[]).forEach(k => { const inp = document.getElementById('sim_' + k.key); if (inp && !inp.value) inp.value = k.requested_pct; });
       }
     } catch (e) { /* additive */ }
     if ($('aqShareActive')) $('aqShareActive').value = m.aq_share_active || 70;
