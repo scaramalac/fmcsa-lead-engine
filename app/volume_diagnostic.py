@@ -74,7 +74,10 @@ def volume_diagnostic(conn, days: int = 7) -> dict:
         out["sending_paused"] = (settings.get("sending_paused") or "0") == "1"
         out["stages"]["sending_paused"] = out["sending_paused"]
         if out["sending_paused"]:
-            out["unused_capacity_reasons"].append({"kind": "global_pause", "detail": "sending_paused=1 — global operator stop is active NOW"})
+            out["unused_capacity_reasons"].append({"kind": "global_pause", "scope": "current",
+                                                   "detail": "sending_paused=1 — global operator stop is active NOW"})
+        # structure: every reason carries scope=current (a live configuration fact) or
+        # scope=historical (evidenced in the window's data) — never blended.
         # effective capacity = the same budget arithmetic execution applies, reported
         # separately from raw sender limits
         out["stages"]["effective_daily_capacity"] = daily_send_budget(conn, settings)
@@ -99,6 +102,20 @@ def volume_diagnostic(conn, days: int = 7) -> dict:
     out["stages"]["reputation_authority_holds"] = holds
 
     # enrollment + scheduling funnel
+    # duplicate exclusions — contacts excluded because the address is shared across carriers
+    # or the recipient already appears in outreach state. visible attrition, not silent loss.
+    try:
+        out["stages"]["duplicate_shared_address_exclusions"] = _count(
+            conn, "SELECT count(*) FROM email_carrier_counts WHERE carriers >= 3", _errors=out.setdefault("errors", []))
+    except Exception:
+        out["stages"]["duplicate_shared_address_exclusions"] = None
+    try:
+        out["stages"]["already_contacted_exclusions"] = _count(
+            conn, "SELECT count(DISTINCT lower(recipient)) FROM sent_messages WHERE status='sent'",
+            _errors=out.setdefault("errors", []))
+    except Exception:
+        out["stages"]["already_contacted_exclusions"] = None
+
     out["stages"]["enrolled_leads_total"] = _count(conn, "SELECT count(*) FROM outreach_leads WHERE status NOT IN ('do_not_contact','not_interested')")
     out["stages"]["enrolled_in_window"] = _count(conn, "SELECT count(*) FROM outreach_leads WHERE created_at >= ?", (since,))
     out["stages"]["awaiting_scheduling"] = _count(conn, "SELECT count(*) FROM outreach_leads WHERE status IN ('queued','follow_up') AND coalesce(next_follow_up,'') != ''")
