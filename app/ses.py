@@ -3112,9 +3112,12 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     auth_row = conn.execute("SELECT coalesce(authority_status,'') ast FROM fmcsa.leads WHERE dot_number=?", (claim["dot_number"],)).fetchone()
                     ast_norm = ((auth_row["ast"] if auth_row is not None else "") or "").strip().lower()
                     ast_key = {"": "none", "active": "active", "pending": "pending", "withdrawn": "withdrawn", "inactive": "inactive", "revoked": "revoked"}.get(ast_norm, "other")
-                    if not status_targeting_enabled(conn, ast_key):
+                    # operator decision 2026-12-22: send_status_* switches govern INTAKE ONLY —
+                    # mid-sequence conversations always finish. the send-time gate keys solely off
+                    # automated reputation holds, which exist precisely to stop bleeding.
+                    if (get_setting(conn, "status_hold_" + ast_key) or "").strip():
                         ts_ar = now_iso()
-                        conn.execute("UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE id=?", ("authority status disabled: " + (ast_norm or "none"), ts_ar, claim["id"]))
+                        conn.execute("UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE id=?", ("authority status reputation hold: " + (ast_norm or "none"), ts_ar, claim["id"]))
                         # defer rather than retire: authorities can reactivate. without a bump the lead
                         # is due again next batch and churns claim/cancel indefinitely.
                         conn.execute("UPDATE outreach_leads SET next_follow_up=substr(clockts('+14 days'),1,10),updated_at=? WHERE dot_number=? AND status IN ('queued','follow_up')", (ts_ar, claim["dot_number"]))
