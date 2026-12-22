@@ -69,3 +69,37 @@ def test_withdrawal_precedence_never_regranted_by_import(audit):
     existing = a.s.permission_record(conn, "gone@example.com", "email")
     assert existing["status"] == "withdrawn"
     assert not a.s.recipient_eligible(conn, "gone@example.com", "email")[0]
+
+
+def test_sms_boundary_conditions_utc(audit):
+    """Release audit 3: boundary conditions tested in UTC including SMS — affirmative required,
+    future-effective authorizes nothing, expired hard-stops, withdrawal absolute."""
+    a = audit
+    conn = a.db
+    ts = a.s.now_iso()
+    contact = "smslead@example.com"
+
+    def write(status, effective="", expiry=""):
+        conn.execute(
+            """INSERT OR REPLACE INTO recipient_permissions
+            (contact, channel, purpose, status, source, proof_ref, effective_ts, expiry_ts, created_at, updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (contact, "sms", "recruiting", status, "synthetic-test", "proof",
+             effective or ts, expiry or None, ts, ts),
+        )
+        conn.commit()
+
+    # no record — fail closed
+    assert not a.s.recipient_eligible(conn, contact, "sms")[0]
+    # affirmative and currently effective — eligible
+    write("affirmative")
+    assert a.s.recipient_eligible(conn, contact, "sms")[0]
+    # future-effective — nothing today
+    write("affirmative", effective="2099-01-01T00:00:00Z")
+    assert not a.s.recipient_eligible(conn, contact, "sms")[0]
+    # expired — hard stop
+    write("affirmative", expiry="2000-01-01T00:00:00Z")
+    assert not a.s.recipient_eligible(conn, contact, "sms")[0]
+    # withdrawn — absolute
+    write("withdrawn")
+    assert not a.s.recipient_eligible(conn, contact, "sms")[0]
