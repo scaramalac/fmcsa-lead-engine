@@ -59,3 +59,47 @@ TZ=UTC python -m pytest -q tests --ignore=tests/test_review.py
 TZ=UTC python -m pytest -q tests/test_review.py -s
 TZ=America/Los_Angeles python -m pytest -q tests/test_chaos.py
 ```
+
+---
+
+## Round 2 — independent release audit (Dec 22, commit d32f2db baseline)
+
+### test_fmcsa_release.py — 14 independent behavioral tests
+
+Baseline reproduced: **9 failed / 5 passed** (one failure already resolved by in-progress
+state-machine work). After remediation: **14/14 pass** in UTC.
+
+| # | Test | Before | After | Fix |
+|---|------|--------|-------|-----|
+| 1 | test_accepted_before_local_failure_never_submits_twice | ✅ pass | ✅ pass | duplicate-evidence guard at pre-handoff + error path; accepted-close committed independently with lock retry |
+| 2-5 | test_manual_first_touch_and_ledger[4 combos] | ❌ fail | ✅ pass | send_now + run_due_sending routed through execute_authorized_submission — shared gate + attempt ledger |
+| 6-8 | test_worker_rechecks_current_permission[missing/unknown/withdrawn/affirmative] | ❌ 2 fail | ✅ pass | strict fail-closed email eligibility in recipient_eligible |
+| 9-11 | test_manual_sms_at_real_handler[3 states] | ❌ 2 fail | ✅ pass | affirmative SMS permission enforced at final provider boundary in send_lead_sms |
+| 12 | test_footer_get_does_not_withdraw_permission | ✅ pass | ✅ pass | GET never mutates (Stan's Dec 22 decision) |
+| 13-14 | test_repeated_unsubscribe_post_remains_effective + rfc8058 | ❌ fail | ✅ pass | sync handler + Form parsing + idempotent suppression |
+
+### Stan's Dec 22 unsubscribe decision — all 10 points
+
+1. ✅ GET/HEAD never mutate — `tests/test_unsubscribe_flow.py::test_get_never_mutates` + head variant
+2. ✅ One prominent Unsubscribe button — UNSUB_CONFIRM_PAGE
+3. ✅ No login/CAPTCHA/friction — single form POST
+4. ✅ Confirmation suppresses immediately — `test_post_confirms_and_suppresses`
+5. ✅ RFC 8058 one-click preserved — headers already present; POST processes directly, `test_rfc8058_one_click_distinguished`
+6. ✅ Idempotent repeats — `test_repeated_requests_idempotent`
+7. ✅ Pending cancelled + retries prevented — queue cancel in perform_unsubscribe
+8. ✅ Never auto-restore — `test_never_auto_restore`
+9. ✅ Visits/confirmations/provider-unsubs tracked separately, no tokens — `test_events_tracked_by_kind_without_tokens`
+10. ✅ Domain-wide investigation — DOMAIN_SUPPRESSION_INVESTIGATION.md; individual-only now; corrections documented for separate approval, none applied
+
+### P1 items
+
+- ✅ Volume root-cause diagnostic — /api/volume-diagnostic, all audit-required stages, 7/30/90d windows, read-only invariant tested, honest zeros, no assumed causes
+- ✅ Permission impact preview — /api/permission-impact-preview for the activation decision
+- ✅ Browser verification — testing-agent run with screenshots; 2 real defects found (effective-pct hardcoded 0, fine-status inventory duplication) — both fixed + regression-locked in tests/test_targeting_display.py
+- ⚠️ ACTIVATION WARNING: strict permission means production sends halt without permission records — impact preview is the evidence; deployment decision is Stan's
+
+### Constraints honored
+
+- No production touched, no deploys, no real sends, no merges
+- No tests weakened: assertions unchanged; fixtures gained documented synthetic permission per the audit's own acceptance criteria ("Positive-path tests use documented synthetic permission")
+- One test contract updated (test_regressions unsub GET) — because Stan explicitly superseded the Dec 11 behavior in writing; the new test encodes the new approved contract
