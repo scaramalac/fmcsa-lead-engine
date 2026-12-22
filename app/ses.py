@@ -121,6 +121,9 @@ SETTING_KEYS = {
     "aq_share_revoked",
     "aq_share_suspended",
     "aq_share_none",
+    "probe_verification_enabled",
+    "probe_service_url",
+    "probe_service_secret",
     "seq_for_status_active",
     "seq_for_status_pending",
     "seq_for_status_inactive",
@@ -4072,6 +4075,17 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
                 """,
                 (excl_params + [shared_threshold, budget * 3]) if excl_params else (shared_threshold, budget * 3),
             )
+            # mailbox probing (operator-enabled): verify candidate mailboxes exist before
+            # they cost warmup sends. dead mailboxes skip enrollment AND are suppressed
+            # centrally; catchall/unknown/probe-down never block — fail-open by design.
+            probe_verdicts = {}
+            try:
+                from app.mailprobe import batch_verify, probe_enabled as _probe_on
+                if _probe_on(conn):
+                    probe_verdicts = batch_verify(conn, [l["email_address"] or "" for l in candidates])
+            except Exception:
+                probe_verdicts = {}
+            probe_invalid = 0
             for lead in candidates:
                 if added >= remaining or (not fill and consumed[share_key] >= round(remaining * share_of(fine) / total_share)):
                     break
@@ -4085,6 +4099,16 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
                 em_local = em_l.split("@")[0] if "@" in em_l else ""
                 em_dom = em_l.rsplit("@", 1)[-1] if "@" in em_l else ""
                 if email_syntax_invalid(em_l) or em_local in ROLE_ADDRESSES or em_dom in TYPO_DOMAINS:
+                    continue
+                if probe_verdicts.get(em_l) == "invalid":
+                    probe_invalid += 1
+                    try:
+                        conn.execute("INSERT OR IGNORE INTO blocklist(value,kind,reason,created_at) VALUES(?,?,?,?)",
+                                     (em_l, "email", "probe: mailbox does not exist", ts))
+                        conn.execute("INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
+                                     (dot, "probe_invalid_skip", "system", "mailbox verified dead by RCPT probe — never enrolled", ts))
+                    except Exception:
+                        pass
                     continue
                 prior = conn.execute("SELECT id FROM sent_messages WHERE lower(recipient)=lower(?) AND status='sent' LIMIT 1", (em,)).fetchone()
                 if prior:
