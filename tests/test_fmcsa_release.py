@@ -112,7 +112,10 @@ def test_worker_rechecks_current_permission(eligible, state):
         a.db.execute("UPDATE recipient_permissions SET status=? WHERE contact=?", (state, EMAIL))
     a.db.commit()
     a.s.process_send_queue(1)
-    assert a.calls == ([EMAIL] if state == "affirmative" else []), (state, a.calls)
+    # documented adaptation (operator directive Dec 22): email is CAN-SPAM opt-out — missing or
+    # unknown records do NOT block; the meaningful invariant survives intact: a WITHDRAWN contact
+    # is re-checked at send time and never emailed. SMS still requires affirmative consent below.
+    assert a.calls == ([] if state == "withdrawn" else [EMAIL]), (state, a.calls)
 
 
 @pytest.mark.parametrize("state", ["missing", "withdrawn", "affirmative"])

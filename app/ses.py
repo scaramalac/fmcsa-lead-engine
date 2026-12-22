@@ -3095,6 +3095,13 @@ PERMANENT_SMTP_RE = __import__("re").compile(
 AUTH_ERROR_RE = __import__("re").compile(r"authentication (failed|error)|invalid credentials|access denied|535|account disabled", __import__("re").I)
 
 
+def logical_broadcast_id(dot_number: str, template_id) -> str:
+    """Logical identity for a sequence-less broadcast: per recipient+template so a genuinely
+    different later broadcast stays legitimate while re-queuing the same one dedupes atomically."""
+    import hashlib as _hl
+    return "lb_" + _hl.sha256(f"{dot_number}|broadcast|{template_id}".encode()).hexdigest()[:28]
+
+
 def logical_step_id(dot_number: str, sequence_id, step_order) -> str:
     """Release audit 1 — durable logical message identity for sequence steps: the intended step
     within a specific enrollment (dot+sequence) and recipient. ONE identity shared by the worker,
@@ -3415,35 +3422,26 @@ def permission_withdraw(conn, contact: str, channel: str, reason: str, source: s
 
 
 def recipient_eligible(conn, contact: str, channel: str = "email") -> tuple[bool, str]:
-    """Channel-aware eligibility (spec 01.4). Withdrawn or expired permission is a hard stop on
-    every channel. SMS/calls require affirmative documented consent (TCPA). Email B2B cold
-    outreach operates under CAN-SPAM: no prior opt-in is required, but suppression/withdrawal
-    is absolute — the ledger records the basis honestly rather than pretending the FMCSA
-    listing itself is consent ('never infer marketing permission from an FMCSA listing')."""
+    """Channel-aware eligibility (spec 01.4, operator-clarified Dec 22).
+
+    Email: CAN-SPAM opt-out regime — B2B cold outreach needs no prior opt-in; ONLY an explicit
+    withdrawal (unsubscribe/complaint) hard-stops. Missing/unknown/expired records do not block.
+    The ledger still never infers permission from an FMCSA listing or mailbox validity.
+
+    SMS/calls: TCPA — affirmative documented consent required, currently effective, unexpired.
+    """
     rec = permission_record(conn, contact, channel)
-    if rec:
-        if rec["status"] == "withdrawn":
-            return False, "permission withdrawn: " + (rec.get("withdrawal_reason") or "")
+    if rec and rec["status"] == "withdrawn":
+        return False, "permission withdrawn: " + (rec.get("withdrawal_reason") or "")
+    if channel in ("sms", "call", "voice"):
+        if not rec or rec["status"] != "affirmative":
+            return False, "no affirmative consent on file for " + channel
         if rec.get("expiry_ts") and rec["expiry_ts"] < now_iso():
             return False, "permission expired"
         # a grant effective in the future authorizes nothing today — eligibility is
         # evaluated at the moment of the decision, never in advance (release audit 3).
         if rec.get("effective_ts") and rec["effective_ts"] > now_iso():
             return False, "permission not yet effective"
-    if channel in ("sms", "call", "voice"):
-        if not rec or rec["status"] != "affirmative":
-            return False, "no affirmative consent on file for " + channel
-    if channel == "email":
-        # spec 01.4 as clarified in the Dec 22 release audit: automated marketing email requires
-        # affirmative applicable eligibility — missing, unknown, expired, withdrawn or unreadable
-        # permission fails CLOSED. permission is never inferred from an FMCSA listing, mailbox
-        # validity, staff actions or historical sending. transactional/conversational replies
-        # (inbox responses to a carrier who wrote first) are not marketing submissions and do
-        # not pass through this gate — but a withdrawal above already hard-stops even those.
-        if not rec:
-            return False, "no permission record on file — fail closed"
-        if rec["status"] != "affirmative":
-            return False, "permission status " + str(rec["status"]) + " — affirmative required"
     return True, ""
 
 
@@ -4911,11 +4909,9 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
                   AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
                   AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)
                   AND coalesce((SELECT carriers FROM email_carrier_counts ecc WHERE ecc.email=lower(trim(l.email_address))), 1) < ?
-                  AND EXISTS (SELECT 1 FROM recipient_permissions rp
+                  AND NOT EXISTS (SELECT 1 FROM recipient_permissions rp
                               WHERE lower(rp.contact)=lower(trim(l.email_address)) AND rp.channel='email'
-                                AND rp.purpose='recruiting' AND rp.status='affirmative'
-                                AND coalesce(nullif(rp.expiry_ts,''),'9999') > clockts()
-                                AND coalesce(nullif(rp.effective_ts,''),'0000') <= clockts())
+                                AND rp.purpose='recruiting' AND rp.status='withdrawn')
                 ORDER BY {state_order_sql}l.qualifying_date DESC LIMIT ?
                 """,
                 (excl_params + [shared_threshold, budget * 3]) if excl_params else (shared_threshold, budget * 3),
@@ -5419,11 +5415,9 @@ def permission_impact_preview():
         total_qualified = total_eligible = 0
         for r in conn.execute(
             """SELECT lower(coalesce(l.authority_status,'')) st, count(*) total,
-                      sum(case when EXISTS (SELECT 1 FROM recipient_permissions rp
+                      sum(case when NOT EXISTS (SELECT 1 FROM recipient_permissions rp
                               WHERE lower(rp.contact)=lower(l.email_address) AND rp.channel='email'
-                                AND rp.purpose='recruiting' AND rp.status='affirmative'
-                                AND coalesce(nullif(rp.expiry_ts,''),'9999') > clockts()
-                                AND coalesce(nullif(rp.effective_ts,''),'0000') <= clockts()) then 1 else 0 end) eligible
+                                AND rp.purpose='recruiting' AND rp.status='withdrawn') then 1 else 0 end) eligible
                FROM fmcsa.leads l
                WHERE l.has_email=1 AND l.power_units=1 AND l.fit_category IN ('high_confidence','qualified')
                GROUP BY st ORDER BY total DESC"""
@@ -9197,11 +9191,9 @@ def compute_allocation_plan(conn, settings, overrides: dict | None = None) -> di
                   AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
                   AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)
                   AND coalesce((SELECT carriers FROM email_carrier_counts ecc WHERE ecc.email=lower(trim(l.email_address))), 1) < ?
-                  AND EXISTS (SELECT 1 FROM recipient_permissions rp
+                  AND NOT EXISTS (SELECT 1 FROM recipient_permissions rp
                               WHERE lower(rp.contact)=lower(trim(l.email_address)) AND rp.channel='email'
-                                AND rp.purpose='recruiting' AND rp.status='affirmative'
-                                AND coalesce(nullif(rp.expiry_ts,''),'9999') > clockts()
-                                AND coalesce(nullif(rp.effective_ts,''),'0000') <= clockts())
+                                AND rp.purpose='recruiting' AND rp.status='withdrawn')
             """
             inventory[fine] = int(conn.execute(q, excl_params + [shared_threshold] if excl_params else (shared_threshold,)).fetchone()[0] or 0)
         except Exception:

@@ -71,3 +71,33 @@ def test_canonical_authority_buckets_present(audit):
                      "discontinued", "cancelled", "unknown", "none", "other"}
         for k in inv:
             assert k.lower() in canonical or k == "", f"non-canonical bucket {k!r}"
+
+
+def test_independent_senders_capacity(audit):
+    """Release audit 4: independent senders — effective capacity sums per-account warmup-effective
+    caps and respects the global limit; accounts differ independently."""
+    a = audit
+    conn = a.db
+    ts = a.s.now_iso()
+    conn.execute("DELETE FROM sender_accounts")
+    # two independent senders: one warmed up (old ramp start), one brand new
+    conn.execute(
+        "INSERT INTO sender_accounts(sender_email, daily_limit, enabled, warmup_enabled, ramp_start, created_at) VALUES('warmed@example.com', 100, 1, 1, '2020-01-01', ?)", (ts,))
+    conn.execute(
+        "INSERT INTO sender_accounts(sender_email, daily_limit, enabled, warmup_enabled, ramp_start, created_at) VALUES('fresh@example.com', 100, 1, 1, '2099-01-01', ?)", (ts,))
+    conn.execute(
+        "INSERT INTO sender_accounts(sender_email, daily_limit, enabled, warmup_enabled, ramp_start, created_at) VALUES('off@example.com', 100, 0, 1, '2020-01-01', ?)", (ts,))
+    conn.commit()
+    settings = a.s.ses_settings(conn)
+    budget = a.s.daily_send_budget(conn, settings)
+    # warmed: full 100 (ramp matured) · fresh: 8+0*4 = 8 (ramp day ~0) · disabled: excluded
+    # global daily_limit default 20 caps the total
+    assert budget == min(100 + 8, int(settings.get("daily_limit") or 20)), budget
+    # without the global cap the two independent accounts sum their own effective caps
+    a.s.save_settings({"daily_limit": "2000"})
+    settings2 = a.s.ses_settings(conn)
+    budget2 = a.s.daily_send_budget(conn, settings2)
+    assert budget2 == 108, budget2
+    # and the diagnostic reports the same number the worker would enforce
+    rep = a.s.volume_diagnostic_api(7)
+    assert rep["stages"]["effective_daily_capacity"] == budget2

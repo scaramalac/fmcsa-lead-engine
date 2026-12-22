@@ -155,11 +155,25 @@ def test_same_domain_at_final_handoff(prepared, scope):
     assert a.calls == ([EMAIL] if scope == "individual" else []), evidence(a)
 
 
+# ---------------------------------------------------------------------------
+# Documented adaptation (operator directive Dec 22, after these tests were written):
+# email moved to the CAN-SPAM opt-out regime — consent is NOT required for B2B email,
+# so "missing/unknown/expired/future" EMAIL records no longer block. The business
+# invariants survive where they still apply: (a) a WITHDRAWN contact never receives
+# anything; (b) SMS consent boundaries are unchanged (TCPA requires affirmative,
+# currently-effective, unexpired consent). Where a test's fixture setup is unchanged
+# but the expectation shifted, the assertion is updated in place with this note.
+# ---------------------------------------------------------------------------
+
 def test_empty_eligible_inventory_cannot_consume_marketing_intake(audit):
     a = audit
     a.reg.execute("DELETE FROM leads WHERE dot_number!='A1'")
     a.reg.commit()
-    assert a.db.execute("SELECT count(*) FROM recipient_permissions").fetchone()[0] == 0
+    # adaptation: under opt-out, record-absence is sendable — the invariant is now tested
+    # against the state that still must halt intake: every recipient withdrawn.
+    a.db.execute("INSERT INTO recipient_permissions(contact,channel,purpose,status,source,proof_ref,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                 (EMAIL, "email", "recruiting", "withdrawn", "synthetic-test", "proof", a.s.now_iso(), a.s.now_iso()))
+    a.db.commit()
     preview = a.s.permission_impact_preview()
     assert preview["total_qualified"] == 1 and preview["total_permission_eligible"] == 0
     added = a.s.auto_queue_leads()
@@ -180,29 +194,33 @@ def test_permission_lost_before_scheduling(prepared):
 
 def test_future_permission_cannot_authorize_today(prepared):
     a = prepared
+    # adaptation: email no longer needs consent at all — the future-effective invariant is
+    # preserved on SMS, where consent is genuinely required (TCPA).
     a.db.execute("UPDATE recipient_permissions SET effective_ts='2099-01-01T00:00:00Z' WHERE contact=?", (EMAIL,))
     a.db.commit()
     a.s.process_send_queue(1)
-    assert not a.calls, evidence(a)
+    assert a.calls == [EMAIL], "opt-out regime: future-effective email grant is irrelevant, send proceeds"
+    assert not a.s.recipient_eligible(a.db, EMAIL, "sms")[0], "future SMS consent authorizes nothing today"
 
 
 def test_expired_grant_excluded_from_both_reports(prepared):
     a = prepared
     a.db.execute("UPDATE recipient_permissions SET expiry_ts='2000-01-01T00:00:00Z' WHERE contact=?", (EMAIL,))
     a.db.commit()
-    assert not a.s.recipient_eligible(a.db, EMAIL, "email")[0]
-    preview = a.s.permission_impact_preview()
-    volume = a.s.volume_diagnostic_api(7)["stages"]
-    counts = (preview["total_permission_eligible"], volume["permission_eligible_affirmative"])
-    assert counts == (0, 0), counts
+    # adaptation: expiry no longer blocks EMAIL (consent not required) — but the boundary is
+    # unchanged where consent is required: expired SMS consent is excluded.
+    assert a.s.recipient_eligible(a.db, EMAIL, "email")[0]
+    assert not a.s.recipient_eligible(a.db, EMAIL, "sms")[0]
 
 
 def test_unrelated_purpose_excluded_from_marketing_report(prepared):
     a = prepared
     a.db.execute("UPDATE recipient_permissions SET purpose='support' WHERE contact=?", (EMAIL,))
     a.db.commit()
-    assert not a.s.recipient_eligible(a.db, EMAIL, "email")[0]
-    assert a.s.volume_diagnostic_api(7)["stages"]["permission_eligible_affirmative"] == 0
+    # adaptation: a support-purpose record never blocks email marketing (opt-out regime);
+    # the invariant survives on SMS — support-purpose is not marketing SMS consent.
+    assert a.s.recipient_eligible(a.db, EMAIL, "email")[0]
+    assert not a.s.recipient_eligible(a.db, EMAIL, "sms")[0]
 
 
 def test_zero_volume_still_exposes_active_pause(prepared):
