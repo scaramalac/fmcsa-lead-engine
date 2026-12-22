@@ -103,9 +103,11 @@ def test_bug5_orphan_recovery_exists_and_wired():
     src = open("app/ses.py").read()
     assert "def recover_orphaned_processing" in src
     assert "recover_orphaned_processing" in src.split("def recover_orphaned_processing")[1]
-    # lease-based: only records stale beyond 2h are recovered
+    # spec 02.2: ONE lease policy — 30 minutes — replacing the competing startup reset and 2h rule
     i = src.find("def recover_orphaned_processing")
-    assert "timedelta(hours=2)" in src[i:i + 1500]
+    assert "timedelta(minutes=30)" in src[i:i + 2200]
+    # the competing inline startup reset is gone
+    assert "recovered after worker restart" not in src
     # wired into the worker loop
     assert "asyncio.to_thread(recover_orphaned_processing)" in src
 
@@ -122,16 +124,24 @@ def test_orphan_recovery_behavioral(tmp_path, monkeypatch):
         subject TEXT, body TEXT, status TEXT, scheduled_at TEXT, attempts INTEGER, error TEXT,
         created_at TEXT, updated_at TEXT)""")
     conn.execute("CREATE TABLE outreach_events(dot_number TEXT, event_type TEXT, channel TEXT, notes TEXT, created_at TEXT)")
-    old = (dt.datetime.utcnow() - dt.timedelta(hours=3)).isoformat() + "Z"
+    conn.execute("""CREATE TABLE send_attempts(id INTEGER PRIMARY KEY, queue_id INTEGER, correlation_id TEXT,
+        attempt_n INTEGER, recipient TEXT, started_at TEXT, finished_at TEXT, outcome TEXT, provider_message_id TEXT, error TEXT)""")
+    # spec 02.2: single 30-minute lease — rows older than the lease recover, fresher rows don't.
+    # row 1 has NO unfinished attempt (crash before submission) -> safe requeue to pending.
+    # row 3 has an unfinished attempt (crash mid-handoff) -> quarantines as uncertain, never requeued.
+    old = (dt.datetime.utcnow() - dt.timedelta(minutes=45)).isoformat() + "Z"
     fresh = dt.datetime.utcnow().isoformat() + "Z"
     conn.execute("INSERT INTO send_queue VALUES(1,'D1','a@b.c','s','b','processing','',1,'','',?)", (old,))
     conn.execute("INSERT INTO send_queue VALUES(2,'D2','a@b.c','s','b','processing','',1,'','',?)", (fresh,))
+    conn.execute("INSERT INTO send_queue VALUES(3,'D3','c@b.c','s','b','processing','',1,'','',?)", (old,))
+    conn.execute("INSERT INTO send_attempts VALUES(1,3,'corr',1,'c@b.c',?,NULL,'','','')", (old,))
     conn.commit()
     n = ses.recover_orphaned_processing(conn)
     rows = {r[0]: r[1] for r in conn.execute("SELECT id, status FROM send_queue").fetchall()}
     conn.close()
-    assert n == 1, n
-    assert rows[1] == "pending" and rows[2] == "processing"
+    assert n == 2, n
+    assert rows[1] == "pending" and rows[2] == "processing", rows
+    assert rows[3] == "uncertain", f"crash mid-handoff must quarantine, got {rows[3]}"
 
 def test_health_monitor_regime_aware():
     """After an operator clears a hold, only post-clear sends count toward re-pausing."""

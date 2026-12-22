@@ -2097,6 +2097,19 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "ALTER TABLE outreach_leads ADD COLUMN duplicate_of TEXT",
         "ALTER TABLE sent_messages ADD COLUMN ooo_at TEXT",
         "CREATE TABLE IF NOT EXISTS email_carrier_counts (email TEXT PRIMARY KEY, carriers INTEGER NOT NULL DEFAULT 0, rebuilt_at TEXT)",
+        """CREATE TABLE IF NOT EXISTS send_attempts(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            queue_id INTEGER NOT NULL,
+            correlation_id TEXT NOT NULL,
+            attempt_n INTEGER NOT NULL DEFAULT 1,
+            recipient TEXT NOT NULL DEFAULT '',
+            started_at TEXT NOT NULL,
+            finished_at TEXT,
+            outcome TEXT NOT NULL DEFAULT '',
+            provider_message_id TEXT NOT NULL DEFAULT '',
+            error TEXT NOT NULL DEFAULT ''
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_send_attempts_queue ON send_attempts(queue_id)",
         """CREATE TABLE IF NOT EXISTS enrollment_runs(
             id INTEGER PRIMARY KEY AUTOINCREMENT, trigger TEXT, state TEXT,
             requested INTEGER, budget INTEGER, enrolled INTEGER, skipped INTEGER,
@@ -2838,13 +2851,37 @@ def recover_orphaned_processing(conn: sqlite3.Connection | None = None) -> int:
     if conn is None:
         conn = connect()
     try:
-        lease_expiry = iso_z(datetime.utcnow() - timedelta(hours=2))
-        cur = conn.execute(
-            "UPDATE send_queue SET status='pending', error=coalesce(error,'') || ' [recovered after worker interruption]', updated_at=? WHERE status='processing' AND updated_at < ?",
-            (now_iso(), lease_expiry),
-        )
+        # spec 02.2: ONE lease policy — 30 minutes, replacing the competing 30-minute startup
+        # reset and 2-hour reclaim. attempt-aware: a row whose attempt ledger entry is unfinished
+        # crashed mid-handoff — the outcome is uncertain, so it quarantines for reconciliation
+        # instead of requeueing into a possible duplicate.
+        lease_expiry = iso_z(datetime.utcnow() - timedelta(minutes=30))
+        orphans = conn.execute(
+            "SELECT id FROM send_queue WHERE status='processing' AND updated_at < ?",
+            (lease_expiry,),
+        ).fetchall()
+        n = 0
+        for orow in orphans:
+            unfinished = conn.execute(
+                "SELECT id FROM send_attempts WHERE queue_id=? AND finished_at IS NULL",
+                (orow["id"],),
+            ).fetchone()
+            if unfinished:
+                conn.execute(
+                    "UPDATE send_queue SET status='uncertain', error=coalesce(error,'') || ' [uncertain: worker died mid-handoff — quarantined for reconciliation]', updated_at=? WHERE id=?",
+                    (now_iso(), orow["id"]),
+                )
+                conn.execute(
+                    "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) SELECT dot_number,'uncertain_handoff','email','worker died after attempt ledger opened — quarantined, never auto-retried',? FROM send_queue WHERE id=?",
+                    (now_iso(), orow["id"]),
+                )
+            else:
+                conn.execute(
+                    "UPDATE send_queue SET status='pending', error=coalesce(error,'') || ' [recovered after worker interruption]', updated_at=? WHERE id=?",
+                    (now_iso(), orow["id"]),
+                )
+            n += 1
         conn.commit()
-        n = cur.rowcount or 0
         if n:
             try:
                 conn.execute(
@@ -2984,13 +3021,8 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
     try:
         ensure_fmcsa_attached(conn)
         conn.execute("CREATE TABLE IF NOT EXISTS blocklist (id INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT NOT NULL UNIQUE, kind TEXT NOT NULL DEFAULT 'email', reason TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)")
-        stale = conn.execute(
-            "UPDATE send_queue SET status='pending',error='recovered after worker restart',updated_at=? WHERE status='processing' AND updated_at < clockts('-30 minutes')",
-            (now_iso(),),
-        ).rowcount
-        if stale:
-            conn.commit()
-            print(f"QUEUE RECOVERY: requeued {stale} orphaned processing rows", flush=True)
+        # spec 02.2: NO inline reset here — orphan recovery is owned solely by
+        # recover_orphaned_processing under the single 30-minute lease policy.
         settings = ses_settings(conn)
         daily_limit = max(1, min(int(settings.get("daily_limit") or 20), 2000))
         if (settings.get("sending_paused") or "0") == "1":
@@ -3323,7 +3355,21 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                 final_subject = (final_subject or "").replace("\r", " ").replace("\n", " ").strip()
                 final_body = apply_compliance_footer(final_body, settings, unsub_url)
                 try:
+                    # spec 02.2: persist a durable attempt + correlation id BEFORE network submission
+                    # and commit it — a crash mid-handoff leaves evidence the recovery policy reads;
+                    # the commit also avoids holding the SQLite write transaction during network I/O.
+                    _corr = secrets.token_urlsafe(12)
+                    cur_att = conn.execute(
+                        "INSERT INTO send_attempts(queue_id,correlation_id,attempt_n,recipient,started_at) VALUES(?,?,?,?,?)",
+                        (claim["id"], _corr, int(claim["attempts"] or 1), claim["recipient"] or "", now_iso()),
+                    )
+                    conn.commit()
+                    _attempt_id = cur_att.lastrowid
                     message_id = send_email(client, settings, claim["recipient"], final_subject, final_body, pixel_url, unsub_url, account_dict, click_base, first_send=int(claim["step_order"] or 0) <= 1, extra_headers=hdrs)
+                    conn.execute(
+                        "UPDATE send_attempts SET finished_at=?,outcome='accepted',provider_message_id=? WHERE id=?",
+                        (now_iso(), message_id or "", _attempt_id),
+                    )
                 except SuppressedRecipient as supp:
                     conn.execute(
                         "UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE id=?",
@@ -3391,6 +3437,13 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     pass
                 attempts = int(claim["attempts"] or 1)
                 err_class, retryable_class, backoff_min = classify_send_error(error)
+                try:
+                    conn.execute(
+                        "UPDATE send_attempts SET finished_at=?,outcome=?,error=? WHERE id=(SELECT max(id) FROM send_attempts WHERE queue_id=?) AND finished_at IS NULL",
+                        (now_iso(), "uncertain" if err_class == "uncertain_handoff" else "pre_submission_error", error[:400], claim["id"]),
+                    )
+                except Exception:
+                    pass
                 # throttled sends get more attempts (they're not recipient failures);
                 # permanent/auth failures never retry regardless of count
                 max_attempts = 5 if err_class in ("provider_throttle", "capacity") else 3
