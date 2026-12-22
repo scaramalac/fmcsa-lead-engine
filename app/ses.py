@@ -7631,9 +7631,9 @@ def _cached_untouched_inventory(conn, key: str, cond: str) -> int:
             cached = {}
         cached[key] = inv
         # when every key is fresh, reset the timestamp; partial updates keep aging
-        conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('inv_cache_json',?)", (json.dumps(cached),))
+        conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('inv_cache_json',?,clockts())", (json.dumps(cached),))
         if len(cached) >= 8 or not cache_raw:
-            conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('inv_cache_ts',?)", (str(_t.time()),))
+            conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('inv_cache_ts',?,clockts())", (str(_t.time()),))
         conn.commit()
         return inv
     except Exception:
@@ -7642,7 +7642,7 @@ def _cached_untouched_inventory(conn, key: str, cond: str) -> int:
 
 def invalidate_inventory_cache(conn) -> None:
     try:
-        conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('inv_cache_ts','0')")
+        conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('inv_cache_ts','0',clockts())")
         conn.commit()
     except Exception:
         pass
