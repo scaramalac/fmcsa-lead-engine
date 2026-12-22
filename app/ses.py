@@ -4912,6 +4912,9 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
                   AND NOT EXISTS (SELECT 1 FROM recipient_permissions rp
                               WHERE lower(rp.contact)=lower(trim(l.email_address)) AND rp.channel='email'
                                 AND rp.purpose='recruiting' AND rp.status='withdrawn')
+                  AND (SELECT count(DISTINCT smh.recipient) FROM sent_messages smh
+                        WHERE smh.bounced_at IS NOT NULL
+                          AND lower(substr(smh.recipient, instr(smh.recipient,'@')+1)) = lower(substr(l.email_address, instr(l.email_address,'@')+1))) < 2
                 ORDER BY {state_order_sql}l.qualifying_date DESC LIMIT ?
                 """,
                 (excl_params + [shared_threshold, budget * 3]) if excl_params else (shared_threshold, budget * 3),
@@ -9194,6 +9197,9 @@ def compute_allocation_plan(conn, settings, overrides: dict | None = None) -> di
                   AND NOT EXISTS (SELECT 1 FROM recipient_permissions rp
                               WHERE lower(rp.contact)=lower(trim(l.email_address)) AND rp.channel='email'
                                 AND rp.purpose='recruiting' AND rp.status='withdrawn')
+                  AND (SELECT count(DISTINCT smh.recipient) FROM sent_messages smh
+                        WHERE smh.bounced_at IS NOT NULL
+                          AND lower(substr(smh.recipient, instr(smh.recipient,'@')+1)) = lower(substr(l.email_address, instr(l.email_address,'@')+1))) < 2
             """
             inventory[fine] = int(conn.execute(q, excl_params + [shared_threshold] if excl_params else (shared_threshold,)).fetchone()[0] or 0)
         except Exception:
