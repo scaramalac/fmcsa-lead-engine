@@ -103,3 +103,16 @@ state-machine work). After remediation: **14/14 pass** in UTC.
 - No production touched, no deploys, no real sends, no merges
 - No tests weakened: assertions unchanged; fixtures gained documented synthetic permission per the audit's own acceptance criteria ("Positive-path tests use documented synthetic permission")
 - One test contract updated (test_regressions unsub GET) — because Stan explicitly superseded the Dec 11 behavior in writing; the new test encodes the new approved contract
+
+## Round-3 crosswalk (delivery-paths followup)
+
+| Requirement | Status | Evidence |
+|---|---|---|
+| 1. durable logical message identity | ✅ | logical_step_id across worker/scheduler/manual-due/immediate-manual; atomic conditional inserts; HandoffCompletedError; 5 concurrency proofs |
+| 1a. startup restart recovery | ✅ | start_staggered_sender routes through recover_orphaned_processing — unfinished evidence quarantines |
+| 2. campaign pause on every path | ✅ | resolution inside execute_authorized_submission; fail-closed unreadable |
+| 2a. note-based domain inference removed | ✅ | both sites; explicit scope only; migrate_domain_suppression_scope for historical review |
+| 3. one eligibility policy | ✅ | preview/enrollment/scheduling/handoff; NULLIF timestamp fix; clockts invariant |
+| 3a. operator permission workflow | ✅ | preview+commit endpoints, primary-admin gate, UI console; test_permission_import.py; UI verified fail-closed |
+| 4. diagnostic repair | ✅ | blockers at zero volume; effective_daily_capacity; complete tz-labeled series; duplicate-exclusion stages; independent-query verification tests |
+| 5. evidence package | ✅ | evidence/round3/, matrix updated, PR comments, 482/1 green all zones |
