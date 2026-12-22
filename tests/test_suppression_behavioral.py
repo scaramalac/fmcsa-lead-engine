@@ -378,6 +378,10 @@ class TestQ20CrossLeadDedupe:
             )
         conn.commit()
         conn.close()
+        from test_review import grant_synthetic_permission
+        _c = env["db"]()
+        grant_synthetic_permission(_c, "same-human@gmail.com")
+        _c.close()
 
         calls = []
         class FakeSes:
