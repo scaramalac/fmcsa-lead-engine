@@ -6273,10 +6273,15 @@ async def receive_ses_events(request: Request):
             notification_type = message.get("notificationType") or message.get("eventType")
             recipients: list[str] = []
             permanent = False
+            bounce_details: dict[str, str] = {}
             if notification_type == "Bounce":
                 bounce = message.get("bounce", {})
                 permanent = bounce.get("bounceType") == "Permanent"
+                subtype = bounce.get("bounceSubType") or ""
                 recipients = [r.get("emailAddress", "") for r in (bounce.get("bouncedRecipients") or bounce.get("recipients") or [])]
+                for r in (bounce.get("bouncedRecipients") or []):
+                    if r.get("emailAddress"):
+                        bounce_details[r["emailAddress"].lower()] = (subtype + "|" + (r.get("diagnosticCode") or ""))[:400]
             elif notification_type == "Complaint":
                 recipients = [r.get("emailAddress", "") for r in message.get("complaint", {}).get("complainedRecipients", [])]
                 permanent = True
