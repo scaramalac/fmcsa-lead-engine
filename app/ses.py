@@ -5070,6 +5070,16 @@ async def staggered_sender_loop() -> None:
             except Exception as exc:
                 _log_worker_error("maybe_nightly_sanity", exc)
             try:
+                def _deliv():
+                    c = connect()
+                    try:
+                        maybe_deliverability_checks(c)
+                    finally:
+                        c.close()
+                await asyncio.to_thread(_deliv)
+            except Exception as exc:
+                _log_worker_error("maybe_deliverability_checks", exc)
+            try:
                 def _probes():
                     c = connect()
                     try:
@@ -7685,16 +7695,18 @@ def domain_health():
                 if not acct_ids:
                     continue
                 qmarks = ",".join("?" * len(acct_ids))
-                cutoff = "datetime('now','-30 days')"
+                # controlled clock (spec phase 18): cutoff computed in python, never sql-now
+                from datetime import timedelta as _td
+                cutoff = (datetime.utcnow() - _td(days=30)).strftime("%Y-%m-%dT%H:%M:%S")
                 sent = conn.execute(
-                    f"SELECT count(*) FROM sent_messages WHERE sender_account_id IN ({qmarks}) AND status='sent' AND created_at >= " + cutoff,
-                    acct_ids).fetchone()[0] or 0
+                    f"SELECT count(*) FROM sent_messages WHERE sender_account_id IN ({qmarks}) AND status='sent' AND created_at >= ?",
+                    acct_ids + [cutoff]).fetchone()[0] or 0
                 bounced = conn.execute(
-                    f"SELECT count(*) FROM sent_messages WHERE sender_account_id IN ({qmarks}) AND bounced_at IS NOT NULL AND created_at >= " + cutoff,
-                    acct_ids).fetchone()[0] or 0
+                    f"SELECT count(*) FROM sent_messages WHERE sender_account_id IN ({qmarks}) AND bounced_at IS NOT NULL AND created_at >= ?",
+                    acct_ids + [cutoff]).fetchone()[0] or 0
                 compl = conn.execute(
-                    f"SELECT count(*) FROM sent_messages WHERE sender_account_id IN ({qmarks}) AND complained_at IS NOT NULL AND created_at >= " + cutoff,
-                    acct_ids).fetchone()[0] or 0
+                    f"SELECT count(*) FROM sent_messages WHERE sender_account_id IN ({qmarks}) AND complained_at IS NOT NULL AND created_at >= ?",
+                    acct_ids + [cutoff]).fetchone()[0] or 0
                 d["sent_30d"], d["hard_bounces"], d["complaints"] = int(sent), int(bounced), int(compl)
                 d["bounce_rate"] = round(100.0 * bounced / sent, 2) if sent else None
                 d["complaint_rate"] = round(100.0 * compl / sent, 3) if sent else None
