@@ -1450,8 +1450,11 @@ async function renderDomainHealthSection() {
         + `<td>${x.sent_30d || 0}</td><td>${rate(x.bounce_rate, 3)}</td><td>${rate(x.complaint_rate, 0.1)}</td><td>${x.unsub_rate != null ? x.unsub_rate + '%' : '—'}</td>`
         + `<td>${probes}</td><td class="ana-note">${x.monitoring_confidence || 'low'}</td></tr>`;
     });
+    const existing = document.getElementById('domainHealthSec');
+    if (existing) existing.remove();
     const sec = document.createElement('div');
     sec.className = 'ana-sec';
+    sec.id = 'domainHealthSec';
     sec.innerHTML = '<h4>Domain health — deliverability diagnostics</h4>'
       + '<table class="ana-table"><thead><tr><th style="text-align:left">Domain</th><th>SPF</th><th>DKIM</th><th>DMARC</th><th>Sent 30d</th><th>Bounce</th><th>Complaint</th><th>Unsub</th><th>Probes</th><th>Confidence</th></tr></thead><tbody>'
       + rows + '</tbody></table>'
