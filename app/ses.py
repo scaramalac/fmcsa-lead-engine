@@ -9197,6 +9197,11 @@ def compute_allocation_plan(conn, settings, overrides: dict | None = None) -> di
                   AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
                   AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)
                   AND coalesce((SELECT carriers FROM email_carrier_counts ecc WHERE ecc.email=lower(trim(l.email_address))), 1) < ?
+                  AND EXISTS (SELECT 1 FROM recipient_permissions rp
+                              WHERE lower(rp.contact)=lower(trim(l.email_address)) AND rp.channel='email'
+                                AND rp.purpose='recruiting' AND rp.status='affirmative'
+                                AND coalesce(nullif(rp.expiry_ts,''),'9999') > clockts()
+                                AND coalesce(nullif(rp.effective_ts,''),'0000') <= clockts())
             """
             inventory[fine] = int(conn.execute(q, excl_params + [shared_threshold] if excl_params else (shared_threshold,)).fetchone()[0] or 0)
         except Exception:
