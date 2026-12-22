@@ -2844,6 +2844,21 @@ window.loadPostmaster = loadPostmaster;
           + (k.cost_per_positive != null ? '<span style="color:var(--text)">$' + k.cost_per_positive + '/positive</span> · ' : '')
           + (k.cost_per_signed != null ? '$' + k.cost_per_signed + '/signed' : '<span style="opacity:.7">no signed yet</span>')
           + '</span></div>';
+        // spec phase 14 depth: recruiting funnel economics — downstream chain + ROI
+        const chain = [];
+        if (k.applications_started != null) chain.push(k.applications_started + ' applications');
+        if (k.documents_received) chain.push(k.documents_received + ' documented');
+        if (k.approved_carriers) chain.push(k.approved_carriers + ' approved');
+        if (k.first_loads) chain.push(k.first_loads + ' first loads');
+        if (k.revenue_usd != null) chain.push('$' + k.revenue_usd.toLocaleString() + ' revenue');
+        if (k.recruiting_roi_pct != null) chain.push('ROI ' + k.recruiting_roi_pct + '%');
+        if (k.payback_weeks != null) chain.push('payback ' + k.payback_weeks + 'wk');
+        ['retention_30d_pct','retention_60d_pct','retention_90d_pct'].forEach((key, i) => {
+          if (k[key] != null) chain.push([30,60,90][i] + 'd retention ' + k[key] + '%');
+        });
+        if (chain.length) {
+          slaHtml += '<div style="font-size:12px;margin-top:2px"><span style="font-weight:600">recruiting funnel:</span> <span style="color:var(--text-secondary,#888)">' + chain.join(' · ') + '</span></div>';
+        }
       }
       wf.innerHTML = `<div class="wf-title">reconciliation waterfall</div><div class="wf-grid">${rows}</div>` + slaHtml;
       renderEnrollmentRuns();

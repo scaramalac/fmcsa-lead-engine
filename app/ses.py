@@ -7252,6 +7252,72 @@ def operations_overview():
                 kpi["cost_per_positive"] = round(total_cost / pos_n, 2) if pos_n else None
                 kpi["cost_per_application"] = round(total_cost / app_n, 2) if app_n else None
                 kpi["cost_per_signed"] = round(total_cost / sgn_n, 2) if sgn_n else None
+                # recruiting-funnel economics depth (spec phase 14): onboarding chain,
+                # retention cohorts, revenue, ROI and payback. every stage honestly None
+                # when it has no data — zero signed carriers is the truthful state today.
+                try:
+                    docs_n = int(conn.execute("SELECT count(DISTINCT dot_number) FROM lead_documents").fetchone()[0] or 0)
+                except Exception:
+                    docs_n = 0
+                try:
+                    ob = conn.execute(
+                        """SELECT count(*) total,
+                                  sum(CASE WHEN agreement_signed IS NOT NULL AND agreement_signed != '' THEN 1 ELSE 0 END) signed_agreements,
+                                  sum(CASE WHEN authority_verified IS NOT NULL AND authority_verified != '' THEN 1 ELSE 0 END) approved,
+                                  sum(CASE WHEN first_load IS NOT NULL AND first_load != '' THEN 1 ELSE 0 END) first_loads,
+                                  sum(coalesce(revenue,0)) revenue
+                           FROM onboarding""").fetchone()
+                    ob_total = int(ob["total"] or 0)
+                    ob_signed = int(ob["signed_agreements"] or 0)
+                    ob_approved = int(ob["approved"] or 0)
+                    ob_loads = int(ob["first_loads"] or 0)
+                    revenue = float(ob["revenue"] or 0)
+                except Exception:
+                    ob_total = ob_signed = ob_approved = ob_loads = 0
+                    revenue = 0.0
+                kpi["applications_started"] = ob_total
+                kpi["documents_received"] = docs_n
+                kpi["approved_carriers"] = ob_approved
+                kpi["first_loads"] = ob_loads
+                kpi["revenue_usd"] = round(revenue, 2) if revenue else None
+                kpi["cost_per_documented"] = round(total_cost / docs_n, 2) if docs_n else None
+                kpi["cost_per_approved"] = round(total_cost / ob_approved, 2) if ob_approved else None
+                kpi["cost_per_first_load"] = round(total_cost / ob_loads, 2) if ob_loads else None
+                # ROI: contribution margin is operator-configured as a fraction of revenue
+                # (lease-purchase margin ~15-25% typical; default conservative 0.20). payback
+                # period = total cost / weekly contribution, None until revenue exists.
+                try:
+                    margin_pct = float(get_setting(conn, "contribution_margin_pct") or 20) / 100.0
+                except Exception:
+                    margin_pct = 0.20
+                if revenue:
+                    contribution = revenue * margin_pct
+                    kpi["contribution_margin_usd"] = round(contribution, 2)
+                    kpi["recruiting_roi_pct"] = round(100.0 * (contribution - total_cost) / total_cost, 1) if total_cost else None
+                    first_rev = conn.execute("SELECT min(updated_at) f FROM onboarding WHERE coalesce(revenue,0) > 0").fetchone()
+                    if first_rev and first_rev["f"]:
+                        from datetime import datetime as _dt2
+                        rev_dt = _dt2.fromisoformat(first_rev["f"].replace("Z", "").split("+")[0])
+                        rev_days = max(1, (datetime.utcnow() - rev_dt).days)
+                        weekly_contrib = contribution / max(1, rev_days / 7.0)
+                        kpi["payback_weeks"] = round(total_cost / weekly_contrib, 1) if weekly_contrib > 0 else None
+                # retention cohorts: signed carriers still active at 30/60/90 days
+                try:
+                    for days in (30, 60, 90):
+                        cutoff_d = (datetime.utcnow() - timedelta(days=days)).strftime("%Y-%m-%d")
+                        n_cohort = conn.execute(
+                            "SELECT count(*) FROM onboarding WHERE signed_date IS NOT NULL AND signed_date != '' AND signed_date <= ?",
+                            (cutoff_d,)).fetchone()[0] or 0
+                        if n_cohort:
+                            still = conn.execute(
+                                """SELECT count(*) FROM onboarding o JOIN outreach_leads ol ON ol.dot_number=o.dot_number
+                                   WHERE o.signed_date IS NOT NULL AND o.signed_date != '' AND o.signed_date <= ?
+                                   AND ol.status IN ('signed','active')""", (cutoff_d,)).fetchone()[0] or 0
+                            kpi[f"retention_{days}d_pct"] = round(100.0 * still / n_cohort, 1)
+                        else:
+                            kpi[f"retention_{days}d_pct"] = None
+                except Exception:
+                    pass
         except Exception:
             pass
         return {"waterfall": stages, "kpi": kpi, "generated_at": now_iso()}
