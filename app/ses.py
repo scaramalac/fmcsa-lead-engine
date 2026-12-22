@@ -7648,6 +7648,108 @@ def invalidate_inventory_cache(conn) -> None:
         pass
 
 
+@router.get("/api/ses/domain-health")
+def domain_health():
+    """Spec phase 8: consolidated per-domain deliverability health. Combines the daily
+    auth-check cache (SPF/DKIM/DMARC against real SES selectors), per-domain bounce /
+    complaint / unsubscribe rates from actual send events, controlled probe placement,
+    monitoring confidence and concrete remediation. Read-only; never sends anything."""
+    conn = connect()
+    try:
+        rows = conn.execute("SELECT * FROM sender_accounts").fetchall()
+        domains: dict[str, dict] = {}
+        for a in rows:
+            em = (a["sender_email"] or "")
+            dom = em.split("@")[-1].lower() if "@" in em else ""
+            if not dom:
+                continue
+            d = domains.setdefault(dom, {"domain": dom, "accounts": 0, "enabled_accounts": 0,
+                                         "sent_30d": 0, "hard_bounces": 0, "complaints": 0, "unsubs": 0})
+            d["accounts"] += 1
+            if a["enabled"]:
+                d["enabled_accounts"] += 1
+        # latest auth-check per domain (daily job writes these; data freshness exposed)
+        try:
+            for r in conn.execute(
+                """SELECT domain, spf, dkim, dmarc, checked_at FROM domain_auth_checks
+                   WHERE id IN (SELECT max(id) FROM domain_auth_checks GROUP BY domain)""").fetchall():
+                d = domains.setdefault(r["domain"], {"domain": r["domain"], "accounts": 0, "enabled_accounts": 0,
+                                                     "sent_30d": 0, "hard_bounces": 0, "complaints": 0, "unsubs": 0})
+                d["spf"], d["dkim"], d["dmarc"], d["auth_checked_at"] = r["spf"], r["dkim"], r["dmarc"], r["checked_at"]
+        except Exception:
+            pass
+        # per-domain send outcomes, trailing 30d, attributed via sender account
+        for dom, d in domains.items():
+            try:
+                acct_ids = [a["id"] for a in rows if (a["sender_email"] or "").lower().endswith("@" + dom)]
+                if not acct_ids:
+                    continue
+                qmarks = ",".join("?" * len(acct_ids))
+                cutoff = "datetime('now','-30 days')"
+                sent = conn.execute(
+                    f"SELECT count(*) FROM sent_messages WHERE sender_account_id IN ({qmarks}) AND status='sent' AND created_at >= " + cutoff,
+                    acct_ids).fetchone()[0] or 0
+                bounced = conn.execute(
+                    f"SELECT count(*) FROM sent_messages WHERE sender_account_id IN ({qmarks}) AND bounced_at IS NOT NULL AND created_at >= " + cutoff,
+                    acct_ids).fetchone()[0] or 0
+                compl = conn.execute(
+                    f"SELECT count(*) FROM sent_messages WHERE sender_account_id IN ({qmarks}) AND complained_at IS NOT NULL AND created_at >= " + cutoff,
+                    acct_ids).fetchone()[0] or 0
+                d["sent_30d"], d["hard_bounces"], d["complaints"] = int(sent), int(bounced), int(compl)
+                d["bounce_rate"] = round(100.0 * bounced / sent, 2) if sent else None
+                d["complaint_rate"] = round(100.0 * compl / sent, 3) if sent else None
+            except Exception:
+                pass
+            # unsubscribes attributed to the domain's sends
+            try:
+                acct_ids = [a["id"] for a in rows if (a["sender_email"] or "").lower().endswith("@" + dom)]
+                if acct_ids:
+                    qmarks = ",".join("?" * len(acct_ids))
+                    unsubs = conn.execute(
+                        f"""SELECT count(*) FROM suppression s JOIN sent_messages sm ON sm.recipient = s.email
+                            WHERE sm.sender_account_id IN ({qmarks})""", acct_ids).fetchone()[0] or 0
+                    d["unsubs"] = int(unsubs)
+                    d["unsub_rate"] = round(100.0 * unsubs / d["sent_30d"], 2) if d["sent_30d"] else None
+            except Exception:
+                pass
+            # controlled probe placement (seed_results when the probe subsystem has run)
+            try:
+                pr = conn.execute(
+                    """SELECT placement, count(*) n FROM seed_results WHERE domain=? GROUP BY placement""", (dom,)).fetchall()
+                tot = sum(int(x["n"]) for x in pr)
+                inbox = sum(int(x["n"]) for x in pr if (x["placement"] or "").lower() == "inbox")
+                spam = sum(int(x["n"]) for x in pr if (x["placement"] or "").lower() == "spam")
+                if tot:
+                    d["probe_inbox"], d["probe_spam"], d["probe_total"] = inbox, spam, tot
+            except Exception:
+                pass
+            # confidence + remediation
+            conf = "low"
+            if d.get("sent_30d", 0) >= 500 and d.get("auth_checked_at"):
+                conf = "high"
+            elif d.get("sent_30d", 0) >= 50:
+                conf = "medium"
+            d["monitoring_confidence"] = conf
+            rem = []
+            if d.get("spf") and d["spf"] != "pass":
+                rem.append("fix SPF: " + str(d["spf"]))
+            if d.get("dkim") and d["dkim"] != "pass":
+                rem.append("fix DKIM: " + str(d["dkim"]))
+            if d.get("dmarc") and d["dmarc"] != "pass":
+                rem.append("publish DMARC record (v=DMARC1; p=quarantine)")
+            if not d.get("auth_checked_at"):
+                rem.append("no auth check yet — runs daily at 05:00 UTC")
+            br = d.get("bounce_rate")
+            if br is not None and br >= 3:
+                rem.append(f"bounce rate {br}% above 3% ceiling — tighten intake filters")
+            if d.get("enabled_accounts", 0) == 0 and d.get("accounts", 0) > 0:
+                rem.append("all sender accounts on this domain are disabled")
+            d["remediation"] = rem
+        return {"domains": sorted(domains.values(), key=lambda x: x["domain"]), "as_of": now_iso()}
+    finally:
+        conn.close()
+
+
 @router.get("/api/ses/enrollment-runs")
 def enrollment_runs_api(limit: int = 30):
     """Enrollment run history — every automatic replenishment is auditable."""
