@@ -650,6 +650,13 @@
               <label>Inactive <input type="number" id="aqShareInactive" min="0" max="100" value="10" style="width:64px" aria-label="Aq share inactive" /></label>
               <label>Other <input type="number" id="aqShareOther" min="0" max="100" value="5" style="width:64px" aria-label="Aq share other" /></label>
             </div>
+            <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:8px;align-items:end">
+              <label>Withdrawn <input type="number" id="aqShareWithdrawn" min="0" max="100" placeholder="—" style="width:64px" aria-label="Aq share withdrawn" /></label>
+              <label>Revoked <input type="number" id="aqShareRevoked" min="0" max="100" placeholder="—" style="width:64px" aria-label="Aq share revoked" /></label>
+              <label>Suspended <input type="number" id="aqShareSuspended" min="0" max="100" placeholder="—" style="width:64px" aria-label="Aq share suspended" /></label>
+              <label>No authority <input type="number" id="aqShareNone" min="0" max="100" placeholder="—" style="width:64px" aria-label="Aq share none" /></label>
+              <span class="muted" style="font-size:11px">fine shares optional — setting any one switches allocation to per-status mode (blank = pooled)</span>
+            </div>
           </div>
           <div style="margin-top:12px">
             <label class="filter-label">Funnel per authority status (blank = default funnel)</label>
@@ -759,7 +766,7 @@
     <button data-view="more" class="mtab" id="mtabMore"><span>≡</span>More</button>
   </nav>
   <div class="toast" id="toast"></div>
-  <script src="/static/app.js?v=57"></script>
+  <script src="/static/app.js?v=58"></script>
 
 </body>
 </html>

@@ -3519,6 +3519,7 @@ async function loadAutomationSettings() {
     if ($('aqSharePending')) $('aqSharePending').value = m.aq_share_pending || 15;
     if ($('aqShareInactive')) $('aqShareInactive').value = m.aq_share_inactive || 10;
     if ($('aqShareOther')) $('aqShareOther').value = m.aq_share_other || 5;
+    for (const fk of ['Withdrawn','Revoked','Suspended','None']) { const el = $('aqShare'+fk); if (el) el.value = m['aq_share_'+fk.toLowerCase()] || ''; }
     if ($('switchFunnelOnChange')) $('switchFunnelOnChange').checked = (m.switch_funnel_on_status_change || '0') === '1';
     if ($('alertSmsNumber')) $('alertSmsNumber').value = m.alert_sms_number || '';
     if ($('alertEmailEnabled')) $('alertEmailEnabled').value = m.alert_email_enabled || '1';
@@ -3738,6 +3739,10 @@ function wireAutomation() {
         aq_share_pending: $('aqSharePending').value,
         aq_share_inactive: $('aqShareInactive').value,
         aq_share_other: $('aqShareOther').value,
+        aq_share_withdrawn: $('aqShareWithdrawn') ? $('aqShareWithdrawn').value : '',
+        aq_share_revoked: $('aqShareRevoked') ? $('aqShareRevoked').value : '',
+        aq_share_suspended: $('aqShareSuspended') ? $('aqShareSuspended').value : '',
+        aq_share_none: $('aqShareNone') ? $('aqShareNone').value : '',
         switch_funnel_on_status_change: $('switchFunnelOnChange').checked ? '1' : '0',
         alert_sms_number: $('alertSmsNumber').value,
         alert_email_enabled: $('alertEmailEnabled').value,
