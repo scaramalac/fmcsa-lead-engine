@@ -2137,6 +2137,37 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             UNIQUE(dedupe_key)
         )""",
         "CREATE INDEX IF NOT EXISTS idx_opportunity_kind ON opportunity_events(event_kind)",
+        """CREATE TABLE IF NOT EXISTS recruiting_facts(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            dot_number TEXT NOT NULL,
+            event_kind TEXT NOT NULL,
+            event_date TEXT NOT NULL,
+            amount REAL,
+            source TEXT NOT NULL DEFAULT 'csv_import',
+            campaign_id INTEGER,
+            sequence_id INTEGER,
+            authority_at_enrollment TEXT NOT NULL DEFAULT '',
+            phy_state TEXT NOT NULL DEFAULT '',
+            equipment TEXT NOT NULL DEFAULT '',
+            recruiter TEXT NOT NULL DEFAULT '',
+            import_batch TEXT NOT NULL DEFAULT '',
+            dedupe_key TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT '',
+            UNIQUE(dedupe_key)
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_recruiting_facts_dot ON recruiting_facts(dot_number)",
+        "CREATE INDEX IF NOT EXISTS idx_recruiting_facts_kind ON recruiting_facts(event_kind)",
+        """CREATE TABLE IF NOT EXISTS import_batches(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            filename TEXT NOT NULL DEFAULT '',
+            imported_at TEXT NOT NULL DEFAULT '',
+            rows_total INTEGER NOT NULL DEFAULT 0,
+            rows_imported INTEGER NOT NULL DEFAULT 0,
+            rows_unmatched INTEGER NOT NULL DEFAULT 0,
+            rows_duplicate INTEGER NOT NULL DEFAULT 0,
+            provenance TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'preview'
+        )""",
         """CREATE TABLE IF NOT EXISTS recipient_permissions(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             contact TEXT NOT NULL,
@@ -4757,6 +4788,39 @@ def scan_opportunities(conn, scan_date: str | None = None) -> dict:
     conn.commit()
     stats["events"] = ev_count
     return stats
+
+
+@router.post("/api/import/recruiting-csv")
+def import_recruiting_csv(payload: dict[str, Any]):
+    """Spec 07C: validated CSV import boundary. preview by default — commit only explicit.
+    External dependency note: the live datatruck API connector is NOT implemented here;
+    no credentials or contract exist. Everything local is testable via this CSV boundary,
+    and the connector is documented as unverified in the operator guide."""
+    from app.profitability import validate_csv_rows, import_facts
+    text = payload.get("csv_text") or ""
+    if not text.strip():
+        raise HTTPException(status_code=400, detail="csv_text required")
+    rows, errors = validate_csv_rows(text)
+    conn = connect()
+    try:
+        ensure_fmcsa_attached(conn)
+        result = import_facts(conn, rows, filename=payload.get("filename") or "", commit=bool(payload.get("commit")))
+        result["validation_errors"] = errors[:50]
+        return result
+    finally:
+        conn.close()
+
+
+@router.get("/api/profitability")
+def profitability_api(since: str = "", until: str = "", campaign_id: int = 0, recruiter: str = ""):
+    from app.profitability import profitability_report
+    conn = connect()
+    try:
+        ensure_fmcsa_attached(conn)
+        return profitability_report(conn, since=since, until=until,
+                                    campaign_id=campaign_id or None, recruiter=recruiter)
+    finally:
+        conn.close()
 
 
 @router.get("/api/opportunities")
