@@ -3477,10 +3477,13 @@ async function loadAutomationSettings() {
           const horizon = s.horizon_days != null ? s.horizon_days + 'd' : '—';
           const hzColor = s.horizon_days != null && s.horizon_days < 30 ? ' style="color:var(--danger,#c62828);font-weight:600"' : s.horizon_days != null && s.horizon_days < 90 ? ' style="color:var(--warning,#e65100)"' : '';
           const stCls = s.state === 'restricted' ? 'tg-restricted' : s.state === 'selected' ? 'tg-selected' : 'tg-off';
-          return `<div class="tg-row ${stCls}"><span class="tg-name">${esc(s.key)}${holdBadge}</span><span class="tg-inv" title="untouched qualified inventory">${inv}</span><span class="tg-inv"${hzColor} title="days of inventory remaining at current intake rate">${horizon}</span></div>`;
+          const pr = s.positive_rate != null ? s.positive_rate + '%' : (s.carriers_sent ? '0%' : '—');
+          const prColor = s.positive_rate != null && s.positive_rate >= 0.3 ? ' style="color:var(--success,#2e7d32);font-weight:600"' : (s.carriers_sent > 100 && s.positives === 0) ? ' style="color:var(--danger,#c62828)"' : '';
+          const prTitle = (s.positives || 0) + ' positive / ' + (s.carriers_sent || 0) + ' carriers contacted — conversion evidence';
+          return `<div class="tg-row ${stCls}"><span class="tg-name">${esc(s.key)}${holdBadge}</span><span class="tg-inv" title="untouched qualified inventory">${inv}</span><span class="tg-inv"${hzColor} title="days of inventory remaining at current intake rate">${horizon}</span><span class="tg-inv"${prColor} title="${prTitle}">${pr}</span></div>`;
         }).join('');
         const redistrib = tg.redistribute ? 'on' : 'off';
-        panel.innerHTML = `<div class="tg-grid">${rows}</div><div class="muted" style="font-size:11px;margin-top:4px">live untouched inventory per authority status · redistribution ${redistrib} · HOLD = automated reputation restriction (clear on dashboard)</div>`;
+        panel.innerHTML = `<div class="tg-grid">${rows}</div><div class="muted" style="font-size:11px;margin-top:4px">per status: untouched inventory · days-remaining · positive-rate · redistribution ${redistrib} · HOLD = automated reputation restriction (clear on dashboard)</div>`;
         panel.style.margin = '8px 0';
       }
     } catch (e) { /* additive */ }

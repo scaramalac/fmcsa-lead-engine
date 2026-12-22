@@ -7360,12 +7360,36 @@ def targeting_overview():
             inv = _cached_untouched_inventory(conn, key, cond)
             share_key = key if key in ("active", "pending", "inactive") else "other"
             hold_raw = (get_setting(conn, "status_hold_" + key) or "").strip()
+            # conversion evidence per status (spec phase 14 meets phase 2): carriers
+            # contacted and positive replies — the operator allocates better with this
+            # visible than with inventory alone. small samples labeled by the count itself.
+            conv_sent = conv_pos = 0
+            try:
+                if key == "none":
+                    stcond = "coalesce(l.authority_status,'') = ''"
+                elif key == "other":
+                    stcond = "lower(coalesce(l.authority_status,'')) NOT IN ('active','pending','inactive','withdrawn','revoked','suspended','')"
+                else:
+                    stcond = "lower(coalesce(l.authority_status,'')) = '%s'" % key
+                conv_sent = int(conn.execute(
+                    """SELECT count(DISTINCT sm.dot_number) FROM sent_messages sm
+                       JOIN fmcsa.leads l ON l.dot_number = sm.dot_number
+                       WHERE sm.status='sent' AND """ + stcond).fetchone()[0] or 0)
+                conv_pos = int(conn.execute(
+                    """SELECT count(DISTINCT r.dot_number) FROM replies r
+                       JOIN fmcsa.leads l ON l.dot_number = r.dot_number
+                       WHERE r.classification LIKE 'positive%' AND """ + stcond).fetchone()[0] or 0)
+            except Exception:
+                pass
             out_keys.append({
                 "key": key,
                 "share_key": share_key,
                 "selected": get_setting(conn, "send_status_" + key, "1") in ("1", "true", "yes", "on"),
                 "hold": bool(hold_raw),
                 "inventory_untouched": inv,
+                "carriers_sent": conv_sent,
+                "positives": conv_pos,
+                "positive_rate": round(100.0 * conv_pos / conv_sent, 2) if conv_sent else None,
                 "state": ("restricted" if hold_raw else ("selected" if get_setting(conn, "send_status_" + key, "1") in ("1", "true", "yes", "on") else "not_selected")),
             })
         shares = {k: int(get_setting(conn, "aq_share_" + k) or 0) for k in ("active", "pending", "inactive", "other")}
