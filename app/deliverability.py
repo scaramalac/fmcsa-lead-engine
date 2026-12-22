@@ -114,12 +114,14 @@ def ensure_tables(conn):
 def daily_auth_check(conn, fire_alert=None):
     """Check SPF/DKIM/DMARC for every sending domain; alert on failure. Returns report list."""
     ensure_tables(conn)
-    domains = [r[0] for r in conn.execute("SELECT DISTINCT domain FROM sender_accounts WHERE active=1").fetchall()] or []
-    if not domains:
-        try:
-            domains = [r[0] for r in conn.execute("SELECT DISTINCT substr(from_email, instr(from_email,'@')+1) FROM sender_accounts WHERE active=1").fetchall()]
-        except Exception:
-            pass
+    # sender_accounts schema: sender_email + enabled (no domain/active/from_email columns —
+    # the original queries below referenced a schema that never existed, which is why the
+    # daily check silently produced zero rows since it was written).
+    try:
+        domains = [r[0] for r in conn.execute(
+            "SELECT DISTINCT lower(substr(sender_email, instr(sender_email,'@')+1)) FROM sender_accounts WHERE enabled=1 AND sender_email LIKE '%@%'").fetchall()]
+    except Exception:
+        domains = []
     report = []
     for d in domains:
         if not d:
