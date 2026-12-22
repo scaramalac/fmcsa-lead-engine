@@ -60,3 +60,23 @@ silently averaged. Missing data shows as honest nulls, never zero.
 - Enroll someone because an FMCSA listing exists — listing is not permission.
 - Restart anything automation stopped — restart is always a human decision.
 - Rewrite send history — reconciliation proposes, the operator applies.
+
+## Recording affirmative permission (release-audit round 3)
+
+Strict fail-closed marketing intake requires an affirmative permission record per contact.
+Nothing is ever inferred — not from an FMCSA listing, a working mailbox, or a prior send.
+
+**The controlled import workflow:**
+1. Settings → authority control center → **permission import** (primary admin only).
+2. Paste a JSON array. Every record REQUIRES: `contact`, `source` (where consent was obtained),
+   `proof_ref` (verifiable reference — call log id, signed form id, reply message id),
+   `effective_ts`. Optional: `expiry_ts`, `channel` (default email), `purpose` (default recruiting).
+3. **Preview** first — shows validation rejections, dedupe classification, exactly what a commit
+   would insert. Nothing writes on preview.
+4. **Commit** — inserts only rows classed NEW. Withdrawn contacts are NEVER re-granted through
+   import (withdrawal precedence); they require manual review. Every insert is audit-trailed
+   with batch id, operator, source and proof reference.
+5. Equivalent API: `POST /api/permission-import-preview` and `/api/permission-import-commit`.
+
+Before deploying the strict build, run `GET /api/permission-impact-preview` — it quantifies how
+much qualified inventory currently lacks affirmative records (i.e. what would stop sending).

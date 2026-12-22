@@ -90,3 +90,13 @@ Replaying automatically could duplicate a delivered email.
 2. Reconciliation endpoint — zero exceptions is the steady-state goal.
 3. Authority matrix — inventory horizons (any status < 30d left).
 4. Positive replies inbox — speed-to-lead.
+
+## Permission import operations
+
+- **Import validation rejects**: missing contact/source/proof_ref/effective_ts, invalid addresses,
+  non-affirmative status edits. Import can never bulk-edit statuses — it only records affirmative.
+- **Withdrawal precedence**: a withdrawn contact blocks at import with
+  `WITHDRAWN-requires-manual-review`. To restore after genuine re-consent, update the ledger row
+  manually with the new proof — never through the bulk path.
+- **Audit trail**: `outreach_events` `permission_imported` rows carry batch id, operator, source,
+  proof reference per insert. Query: `SELECT * FROM outreach_events WHERE event_type='permission_imported'`.
