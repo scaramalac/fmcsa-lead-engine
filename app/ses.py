@@ -683,6 +683,49 @@ def verify_mailbox(conn: sqlite3.Connection, email: str) -> str:
     return status
 
 
+def migrate_domain_suppression_scope(conn: sqlite3.Connection) -> dict:
+    """Release audit 2 — historical adaptation. Domains whose ONLY restriction was the removed
+    note-based inference are converted to EXPLICIT review-marked domain rows, so they stay held
+    for separate operator review instead of being silently reactivated. The rows are plainly
+    labeled 'historical-inference-review' so an operator can confirm genuine organization-wide
+    intent or delete the hold after review. Idempotent. This is a migration-time helper —
+    it never runs implicitly."""
+    report = {"domains_held_for_review": 0, "domains": []}
+    try:
+        rows_found = conn.execute(
+            """
+            SELECT DISTINCT lower(substr(fl.email_address, instr(fl.email_address,'@')+1)) dom
+            FROM outreach_leads ol JOIN fmcsa.leads fl ON fl.dot_number = ol.dot_number
+            WHERE ol.status='do_not_contact' AND coalesce(ol.notes,'') LIKE '%unsubscrib%'
+              AND fl.email_address LIKE '%@%'
+            """
+        ).fetchall()
+        ts = now_iso()
+        for r in rows_found:
+            dom = (r["dom"] or "").strip()
+            if not dom or dom in FREE_MAILERS:
+                continue
+            existing = conn.execute(
+                "SELECT 1 FROM blocklist WHERE kind='domain' AND lower(value)=? LIMIT 1", (dom,)
+            ).fetchone()
+            if existing:
+                continue  # already explicitly held — nothing to do
+            conn.execute(
+                "INSERT INTO blocklist(value,kind,reason,created_at) VALUES(?,?,?,?)",
+                (dom, "domain",
+                 "historical-inference-review: domain-wide restriction was previously INFERRED from "
+                 "another contact's free-text notes. held pending operator review — confirm explicit "
+                 "organization-wide intent or remove this row.",
+                 ts),
+            )
+            report["domains_held_for_review"] += 1
+            report["domains"].append(dom)
+        conn.commit()
+    except Exception as e:
+        report["error"] = str(e)[:200]
+    return report
+
+
 def recipient_is_suppressed(conn: sqlite3.Connection, email: str) -> str:
     """Central suppression check for EVERY send path. Fail-closed: any error means suppressed.
     Returns the suppression reason, or '' if clear."""
@@ -751,17 +794,13 @@ def recipient_is_suppressed(conn: sqlite3.Connection, email: str) -> str:
             excl = {s.strip().upper() for s in get_setting(conn, "excluded_states", "").split(",") if s.strip()}
             if excl and any((l["st"] or "") in excl for l in leads):
                 return "excluded state"
-        if dom not in FREE_MAILERS:
-            dom_unsub = conn.execute(
-                """
-                SELECT count(*) c FROM outreach_leads ol
-                JOIN fmcsa.leads fl ON fl.dot_number = ol.dot_number
-                WHERE ol.status='do_not_contact' AND lower(fl.email_address) LIKE ? AND coalesce(ol.notes,'') LIKE '%unsubscrib%'
-                """,
-                ("%@" + dom,),
-            ).fetchone()
-            if dom_unsub and int(dom_unsub["c"] or 0) > 0:
-                return "domain-wide unsubscribe"
+        # release audit 2: NO implicit domain inference — the old note-based rule
+        # (another lead at this domain in do_not_contact with free-text notes mentioning
+        # 'unsubscrib' ⇒ whole domain suppressed) is removed. organization-wide restriction
+        # now requires an explicit kind='domain' blocklist row (checked above). historical
+        # cases previously held only by the inference stay held through explicit review-marked
+        # rows written by migrate_domain_suppression_scope() at migration time — never silently
+        # reactivated, never newly inferred.
     except Exception as exc:
         print(f"CENTRAL SUPPRESSION ERROR leads (fail-closed): {exc}", file=sys.stderr)
         return "suppression check error"
@@ -1635,6 +1674,25 @@ def account_sent_today(conn: sqlite3.Connection, account_id: int) -> int:
     today = (now_utc() - timedelta(hours=6)).date().isoformat()  # CT day, single clock
     legacy = "OR (sender_account_id IS NULL AND ?=1)" if account_id == 1 else ""
     return int(conn.execute(f"SELECT COUNT(*) FROM sent_messages WHERE (sender_account_id=? {legacy}) AND status='sent' AND substr(created_at,1,10)=?", (account_id, account_id, today) if legacy else (account_id, today)).fetchone()[0])
+
+
+def daily_send_budget(conn: sqlite3.Connection, settings: dict[str, str]) -> int:
+    """The same daily-budget arithmetic execution applies: enabled senders' warmup-effective
+    capacity summed, bounded by the global daily_limit setting. The volume diagnostic and any
+    preview must report THIS number — never the raw sum of per-account limits (release audit 4:
+    the diagnostic displayed 2,000 raw while the worker enforced 50 effective)."""
+    try:
+        cap = sum(
+            effective_daily_cap(dict(a))
+            for a in rows(conn, "SELECT * FROM sender_accounts WHERE enabled=1")
+        )
+    except Exception:
+        cap = 0
+    try:
+        limit = max(1, min(int(settings.get("daily_limit") or 20), 2000))
+    except Exception:
+        limit = 20
+    return min(cap, limit) if cap else limit
 
 
 def effective_daily_cap(account: dict[str, Any]) -> int:
@@ -3021,6 +3079,16 @@ def execute_authorized_submission(conn, settings, client, *, recipient: str, sub
     3. duplicate-evidence guard: prior accepted/unfinished attempt for this queue row forbids handoff
     4. acceptance evidence closed + committed independently of everything downstream
     Raises DispatchRefused when the gate blocks; returns provider message id on acceptance."""
+    # release audit 2: resolve the applicable campaign immediately before submission on EVERY
+    # path — a campaign paused after enrollment must stop worker, manual-due and immediate
+    # manual submissions identically. an unreadable campaign state denies rather than guesses.
+    if campaign_id is None and dot_number:
+        try:
+            crow = conn.execute("SELECT campaign_id FROM outreach_leads WHERE dot_number=?", (dot_number,)).fetchone()
+            if crow and crow["campaign_id"]:
+                campaign_id = int(crow["campaign_id"])
+        except Exception:
+            raise DispatchRefused("campaign_unknown: campaign state unreadable — fail closed")
     dec = dispatch_decision(conn, recipient=recipient, dot_number=dot_number,
                             is_first_touch=is_first_touch, campaign_id=campaign_id)
     if not dec["allow"]:
@@ -3444,18 +3512,13 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                 "SELECT status FROM outreach_leads WHERE dot_number=?",
                 (claim["dot_number"],),
             ).fetchone()
-            dom_unsub = conn.execute(
-                """
-                SELECT count(*) c FROM outreach_leads ol
-                JOIN fmcsa.leads fl ON fl.dot_number = ol.dot_number
-                WHERE ol.status='do_not_contact' AND lower(fl.email_address) LIKE ? AND coalesce(ol.notes,'') LIKE '%unsubscrib%'
-                """,
-                ("%@" + dom,),
-            ).fetchone() if dom and dom not in FREE_MAILERS else {"c": 0}
+            # release audit 2: implicit note-based domain inference removed here too —
+            # individual opt-outs never suppress other contacts at the domain; explicit
+            # organization-wide rows are enforced through the blocklist checks below.
             bl_hit = conn.execute(
                 "SELECT count(*) c FROM blocklist WHERE lower(value)=lower(?) AND kind='email'", (rcpt,)
             ).fetchone() if rcpt else {"c": 0}
-            suppressed_now = (lead_state and lead_state["status"] in ("do_not_contact", "not_interested", "unsubscribed")) or (dom_unsub and int(dom_unsub["c"] or 0) > 0) or (bl_hit and int(bl_hit["c"] or 0) > 0) or is_blocked(conn, rcpt)
+            suppressed_now = (lead_state and lead_state["status"] in ("do_not_contact", "not_interested", "unsubscribed")) or (bl_hit and int(bl_hit["c"] or 0) > 0) or is_blocked(conn, rcpt)
             if suppressed_now:
                 conn.execute(
                     "UPDATE send_queue SET status='cancelled',error='suppressed at send time',updated_at=? WHERE id=?",
@@ -3861,12 +3924,10 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                         "UPDATE send_queue SET status='pending',scheduled_at=?,attempts=0,error='sender accounts at capacity',updated_at=? WHERE id=?",
                         (iso_z(retry_dt), ts, claim["id"]),
                     )
-                    # BUG 4 fix: defer only a bounded slice of due work, not the entire queue —
-                    # one sender at capacity must not push every pending record into the future.
-                    conn.execute(
-                        "UPDATE send_queue SET scheduled_at=?,attempts=0,error='sender accounts at capacity',updated_at=? WHERE id IN (SELECT id FROM send_queue WHERE status='pending' AND scheduled_at<=? LIMIT 25)",
-                        (iso_z(retry_dt), ts, now_iso()),
-                    )
+                    # release audit 4: the batch-wide 25-item rescheduling fallback is removed —
+                    # only the item that actually hit capacity defers, and the batch breaks.
+                    # other due work stays due with its original schedule intact; mass silent
+                    # rescheduling no longer muddles the unused-capacity evidence.
                     conn.commit()
                     item.update({"status": "deferred", "reason": "sender accounts at capacity", "scheduled_at": iso_z(retry_dt)})
                     processed.append(item)

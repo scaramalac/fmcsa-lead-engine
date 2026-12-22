@@ -8,10 +8,15 @@ from datetime import datetime, timedelta
 from app.clock import now_iso
 
 
-def _count(conn, sql, params=()):
+def _count(conn, sql, params=(), _errors=None):
+    # release audit 4: a failed database read must NEVER masquerade as a zero count.
+    # errors are collected and the caller reports the stage as unknown/None.
     try:
         return int(conn.execute(sql, params).fetchone()[0] or 0)
-    except Exception:
+    except Exception as e:
+        if _errors is not None:
+            _errors.append(str(e)[:200])
+            return None
         return 0
 
 
@@ -23,6 +28,7 @@ def volume_diagnostic(conn, days: int = 7) -> dict:
 
     # ── registry inventory by all 11 authority statuses (canonical keys)
     statuses = {}
+    registry_ok = True
     try:
         for r in conn.execute(
             """SELECT lower(coalesce(authority_status,'')) st, count(*) n FROM fmcsa.leads
@@ -30,13 +36,17 @@ def volume_diagnostic(conn, days: int = 7) -> dict:
         ).fetchall():
             key = (r["st"] or "none") if r["st"] else "none"
             statuses[key] = statuses.get(key, 0) + int(r["n"])
-    except Exception:
-        pass
-    out["stages"]["registry_inventory_by_status"] = statuses
+    except Exception as e:
+        registry_ok = False
+        out.setdefault("errors", []).append("registry inventory unavailable: " + str(e)[:200])
+    out["stages"]["registry_inventory_by_status"] = statuses if registry_ok else None
 
     leads = "fmcsa.leads"
     qfilter = "has_email=1 AND power_units=1 AND fit_category IN ('high_confidence','qualified')"
-    out["stages"]["qualified_leads"] = _count(conn, f"SELECT count(*) FROM {leads} WHERE {qfilter}")
+    if registry_ok:
+        out["stages"]["qualified_leads"] = _count(conn, f"SELECT count(*) FROM {leads} WHERE {qfilter}", _errors=out.setdefault("errors", []))
+    else:
+        out["stages"]["qualified_leads"] = None
     out["stages"]["newly_discovered_7d"] = _count(
         conn, f"SELECT count(*) FROM {leads} WHERE {qfilter} AND coalesce(qualifying_date,'') >= ?", ((datetime.utcnow() - timedelta(days=7)).date().isoformat(),))
 
@@ -50,8 +60,32 @@ def volume_diagnostic(conn, days: int = 7) -> dict:
                             AND replace(replace(coalesce(nullif(rp.expiry_ts,''),'9999'),'T',' '),'Z','') > datetime('now')
                             AND replace(replace(coalesce(nullif(rp.effective_ts,''),'0000'),'T',' '),'Z','') <= datetime('now'))""",
         )
-    except Exception:
-        out["stages"]["permission_eligible_affirmative"] = 0
+    except Exception as e:
+        out.setdefault("errors", []).append("permission eligibility unreadable: " + str(e)[:200])
+        out["stages"]["permission_eligible_affirmative"] = None
+    if not registry_ok:
+        out["stages"]["permission_eligible_affirmative"] = None
+
+    # current blockers are reported even with zero sends in the window (release audit 4):
+    # a global pause is a CURRENT configuration fact, not a historically evidenced cause.
+    try:
+        from app.ses import ses_settings, daily_send_budget
+        settings = ses_settings(conn)
+        out["sending_paused"] = (settings.get("sending_paused") or "0") == "1"
+        out["stages"]["sending_paused"] = out["sending_paused"]
+        if out["sending_paused"]:
+            out["unused_capacity_reasons"].append({"kind": "global_pause", "detail": "sending_paused=1 — global operator stop is active NOW"})
+        # effective capacity = the same budget arithmetic execution applies, reported
+        # separately from raw sender limits
+        out["stages"]["effective_daily_capacity"] = daily_send_budget(conn, settings)
+        raw = 0
+        try:
+            raw = sum(int(r["daily_limit"] or 0) for r in conn.execute("SELECT daily_limit FROM sender_accounts WHERE enabled=1").fetchall())
+        except Exception:
+            raw = None
+        out["stages"]["raw_sender_limits_sum"] = raw
+    except Exception as e:
+        out.setdefault("errors", []).append("blocker assessment failed: " + str(e)[:200])
 
     # exclusions and suppressions
     out["stages"]["suppressed_recipients_total"] = _count(conn, "SELECT count(*) FROM blocklist WHERE kind='email'")
