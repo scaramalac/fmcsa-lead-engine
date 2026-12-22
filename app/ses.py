@@ -8005,6 +8005,27 @@ def operations_overview():
     finally:
         conn.close()
 
+def _annotate_inventory_horizons(conn, out_keys: list, shares: dict) -> None:
+    """Inventory horizon: days remaining per category at the current intake rate and
+    normalized (redistributed) share — makes exhaustion visible weeks before it hits."""
+    try:
+        daily_intake = int(get_setting(conn, "auto_queue_daily") or 600) or 600
+        enabled_shares = {k: v for k, v in shares.items()
+                          if v > 0 and any(s["share_key"] == k and s["state"] == "selected" for s in out_keys)}
+        total_enabled = sum(enabled_shares.values()) or 1
+        for s in out_keys:
+            sk = s["share_key"]
+            if sk in enabled_shares:
+                daily_flow = daily_intake * enabled_shares[sk] / total_enabled
+                s["est_daily_intake"] = round(daily_flow)
+                s["horizon_days"] = round(s["inventory_untouched"] / daily_flow) if daily_flow > 0 else None
+            else:
+                s["est_daily_intake"] = 0
+                s["horizon_days"] = None
+    except Exception:
+        pass
+
+
 @router.get("/api/ses/targeting")
 def targeting_overview():
     """Spec phase 2: every FMCSA authority status discovered in the registry, with live
@@ -8088,24 +8109,7 @@ def targeting_overview():
                 "state": ("restricted" if hold_raw else ("selected" if get_setting(conn, "send_status_" + key, "1") in ("1", "true", "yes", "on") else "not_selected")),
             })
         shares = {k: int(get_setting(conn, "aq_share_" + k) or 0) for k in ("active", "pending", "inactive", "other")}
-        # inventory horizon: days remaining per category at the current intake rate and
-        # normalized (redistributed) share — makes exhaustion visible weeks before it hits.
-        try:
-            daily_intake = int(get_setting(conn, "auto_queue_daily") or 600) or 600
-            enabled_shares = {k: v for k, v in shares.items()
-                              if v > 0 and any(s["share_key"] == k and s["state"] == "selected" for s in out_keys)}
-            total_enabled = sum(enabled_shares.values()) or 1
-            for s in out_keys:
-                sk = s["share_key"]
-                if sk in enabled_shares:
-                    daily_flow = daily_intake * enabled_shares[sk] / total_enabled
-                    s["est_daily_intake"] = round(daily_flow)
-                    s["horizon_days"] = round(s["inventory_untouched"] / daily_flow) if daily_flow > 0 else None
-                else:
-                    s["est_daily_intake"] = 0
-                    s["horizon_days"] = None
-        except Exception:
-            pass
+        _annotate_inventory_horizons(conn, out_keys, shares)
         return {
             "statuses": out_keys,
             "raw_registry_values": raw_statuses,
