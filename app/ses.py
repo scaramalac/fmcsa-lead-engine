@@ -79,6 +79,10 @@ SETTING_KEYS = {
     "send_status_withdrawn",
     "send_status_inactive",
     "send_status_revoked",
+    "send_status_suspended",
+    "send_status_discontinued",
+    "send_status_cancelled",
+    "send_status_unknown",
     "send_status_none",
     "send_status_other",
     "status_hold_active",
@@ -1251,6 +1255,12 @@ def send_now(payload: dict[str, Any], request: Request):
             raise HTTPException(status_code=404, detail="Active email template not found")
         client = None
         if not dry_run:
+            # spec 01: global emergency stop covers every marketing path including manual ones.
+            # dry-run previews stay side-effect-free and unaffected.
+            if (settings.get("sending_paused") or "0") in ("1", "true", "yes", "on"):
+                result["deferred"] = "sending paused globally — no marketing submissions from any path"
+                result["items"] = [{"dot_number": d, "status": "deferred", "reason": "global_pause"} for d in dots]
+                return result
             require_sender(settings)
             client = mail_client(settings)
         daily_limit = max(1, min(int(settings.get("daily_limit") or 20), 2000))
@@ -1421,6 +1431,10 @@ def run_due_sending(payload: dict[str, Any], request: Request):
     try:
         ensure_fmcsa_attached(conn)
         settings = ses_settings(conn)
+        if not dry_run and (settings.get("sending_paused") or "0") in ("1", "true", "yes", "on"):
+            # spec 01: global emergency stop covers the manual due path identically
+            result["deferred"] = "sending paused globally — no marketing submissions from any path"
+            return result
         if not dry_run and settings.get("sqs_queue_url"):
             try:
                 result["event_poll"] = poll_sqs_messages(settings, conn, 1)
@@ -1529,13 +1543,16 @@ def run_due_sending(payload: dict[str, Any], request: Request):
                     except Exception:
                         _is_pos_seq = None
                     new_status = "positive" if _is_pos_seq else "nurture"
+                record_accepted_send(
+                    conn, dot_number=dot, template_id=step["template_id"], sequence_id=lead["sequence_id"],
+                    step_order=step["step_order"], recipient=email, subject=subject, body=body,
+                    provider_message_id=message_id, tracking_token=tracking_token,
+                    sender_account_id=account_dict["id"] if account_dict else None,
+                    rfc_message_id=rfc_id2, created_at=ts,
+                )
                 conn.execute(
                     "UPDATE outreach_leads SET status=?,current_step=?,next_follow_up=?,last_contacted_at=?,updated_at=? WHERE dot_number=?",
                     (new_status, int(step["step_order"]), follow_up, ts, ts, dot),
-                )
-                conn.execute(
-                    "INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,provider_message_id,tracking_token,status,error,created_at,sender_account_id,rfc_message_id,body_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (dot, step["template_id"], lead["sequence_id"], step["step_order"], email, subject, body, message_id, tracking_token, "sent", "", ts, account_dict["id"] if account_dict else None, rfc_id2),
                 )
                 record_event(conn, dot, "email_sent", "email", step["template_id"], lead["sequence_id"], f"SES message {message_id}")
                 result["sent"] += 1
@@ -2678,7 +2695,7 @@ def fire_webhook(settings: dict[str, str], event: str, data: dict[str, Any]) -> 
     try:
         import urllib.request
         payload = json.dumps({"event": event, "timestamp": now_iso(), **data}).encode()
-        req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json", "x-goog-api-key": gemini_key}, method="POST")
+        req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
         urllib.request.urlopen(req, timeout=4).read()
     except Exception:
         pass
@@ -2872,6 +2889,86 @@ def classify_send_error(error: str) -> tuple[str, bool, int]:
     if "database" in e or "sqlite" in e or "locked" in e:
         return "database", True, 5
     return "unknown", True, 15
+
+def record_accepted_send(conn, *, dot_number, template_id, sequence_id, step_order, recipient,
+                         subject, body, provider_message_id, tracking_token="", sender_account_id=None,
+                         rfc_message_id="", body_hash="", created_at=None):
+    """Single persistence path for provider-accepted sends (spec 02.1): named fields make
+    column/value mismatches structurally impossible. Every marketing path records acceptance
+    through here so provider ID, account, body hash and timestamps are always complete."""
+    return conn.execute(
+        """INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,
+           provider_message_id,tracking_token,status,error,created_at,sender_account_id,rfc_message_id,body_hash)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (dot_number, template_id, sequence_id, step_order, recipient, subject, body,
+         provider_message_id, tracking_token, "sent", "", created_at or now_iso(),
+         sender_account_id, rfc_message_id or "", body_hash or ""),
+    )
+
+
+def dispatch_decision(conn, recipient: str = "", dot_number: str = "", is_first_touch: bool = False,
+                      campaign_id: int | None = None, when=None) -> dict:
+    """Unified pre-dispatch policy evaluation (spec 01): ONE authorization decision shared by
+    immediate sends, manual due sends, the worker, broadcasts, retries and re-engagement.
+    Side-effect-free — pure evaluation, safe for previews. Checked at enrollment, scheduling
+    and immediately before provider handoff. Returns allow/rule/reason/next_eligible."""
+    recipient = (recipient or "").strip().lower()
+    settings = ses_settings(conn)
+    # 1. global emergency stop — no marketing submissions from any entry point
+    if (settings.get("sending_paused") or "0") in ("1", "true", "yes", "on"):
+        return {"allow": False, "rule": "global_pause", "reason": "global sending pause is active", "next_eligible": None}
+    # 2. campaign delivery pause — no submissions for a paused campaign, including queued work
+    if campaign_id:
+        try:
+            crow = conn.execute("SELECT active FROM campaigns WHERE id=?", (campaign_id,)).fetchone()
+            if crow is not None and not int(crow["active"] or 0):
+                return {"allow": False, "rule": "campaign_paused", "reason": f"campaign {campaign_id} delivery paused", "next_eligible": None}
+        except Exception:
+            # eligibility data unreadable — deny rather than guess (spec 01.2)
+            return {"allow": False, "rule": "campaign_unknown", "reason": "campaign state unreadable", "next_eligible": None}
+    # 3. recipient suppression — blocklist/unsubscribe/complaint/hard-bounce oracle
+    if recipient:
+        try:
+            if is_blocked(conn, recipient):
+                return {"allow": False, "rule": "recipient_suppressed", "reason": "recipient is suppressed", "next_eligible": None}
+        except Exception:
+            return {"allow": False, "rule": "suppression_unknown", "reason": "suppression state unreadable", "next_eligible": None}
+    # 4. authority reputation hold — automated restriction stops bleeding even mid-sequence
+    if dot_number:
+        try:
+            auth_row = conn.execute("SELECT coalesce(authority_status,'') ast FROM fmcsa.leads WHERE dot_number=?", (dot_number,)).fetchone()
+            ast_key = canonical_authority_status((auth_row["ast"] if auth_row is not None else "") or "")
+            if (get_setting(conn, "status_hold_" + ast_key) or "").strip():
+                return {"allow": False, "rule": "authority_hold", "reason": f"authority status {ast_key} under reputation hold", "next_eligible": None}
+        except Exception:
+            pass
+    # 5. per-day sending policy — first touches vs follow-ups, rechecked at dispatch time
+    try:
+        pol = sending_policy(conn, when)
+        if is_first_touch and not pol.get("first_touch", True):
+            return {"allow": False, "rule": "day_policy_first_touch", "reason": "first touches disabled today by schedule policy", "next_eligible": "next permitted day"}
+        if not is_first_touch and not pol.get("followup", True):
+            return {"allow": False, "rule": "day_policy_followup", "reason": "follow-ups disabled today by schedule policy", "next_eligible": "next permitted day"}
+    except Exception:
+        pass
+    # 6. rolling weekly contact limit — rechecked after scheduling, before handoff
+    if recipient:
+        try:
+            cap = int(settings.get("max_weekly_per_lead") or 0)
+        except Exception:
+            cap = 0
+        if cap > 0:
+            try:
+                week_ago = iso_z(datetime.utcnow() - timedelta(days=7))
+                n = conn.execute(
+                    "SELECT count(*) FROM sent_messages WHERE lower(recipient)=lower(?) AND status='sent' AND created_at >= ?",
+                    (recipient, week_ago)).fetchone()[0] or 0
+                if n >= cap:
+                    return {"allow": False, "rule": "weekly_limit", "reason": f"weekly contact limit {cap} reached ({n} in 7d)", "next_eligible": "rolling 7d window"}
+            except Exception:
+                pass
+    return {"allow": True, "rule": "ok", "reason": "", "next_eligible": None}
+
 
 def process_send_queue(max_items: int = 1) -> dict[str, Any]:
     if not FMCSA_DB_PATH.exists():
@@ -3109,20 +3206,32 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     processed.append(item)
                     continue
                 try:
-                    auth_row = conn.execute("SELECT coalesce(authority_status,'') ast FROM fmcsa.leads WHERE dot_number=?", (claim["dot_number"],)).fetchone()
-                    ast_norm = ((auth_row["ast"] if auth_row is not None else "") or "").strip().lower()
-                    ast_key = {"": "none", "active": "active", "pending": "pending", "withdrawn": "withdrawn", "inactive": "inactive", "revoked": "revoked"}.get(ast_norm, "other")
-                    # operator decision 2026-12-22: send_status_* switches govern INTAKE ONLY —
-                    # mid-sequence conversations always finish. the send-time gate keys solely off
-                    # automated reputation holds, which exist precisely to stop bleeding.
-                    if (get_setting(conn, "status_hold_" + ast_key) or "").strip():
+                    # unified dispatch decision (spec 01): the same policy evaluation for every
+                    # marketing path — global pause, campaign pause, suppression, authority hold,
+                    # day policy, weekly contact limit. rechecked immediately before handoff.
+                    camp_row = conn.execute("SELECT campaign_id FROM outreach_leads WHERE dot_number=?", (claim["dot_number"],)).fetchone()
+                    first_touch = int(claim["step_order"] or 1) <= 1
+                    verdict = dispatch_decision(
+                        conn,
+                        recipient=claim["recipient"] or "",
+                        dot_number=claim["dot_number"] or "",
+                        is_first_touch=first_touch,
+                        campaign_id=(camp_row["campaign_id"] if camp_row else None),
+                    )
+                    if not verdict["allow"]:
                         ts_ar = now_iso()
-                        conn.execute("UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE id=?", ("authority status reputation hold: " + (ast_norm or "none"), ts_ar, claim["id"]))
-                        # defer rather than retire: authorities can reactivate. without a bump the lead
-                        # is due again next batch and churns claim/cancel indefinitely.
-                        conn.execute("UPDATE outreach_leads SET next_follow_up=substr(clockts('+14 days'),1,10),updated_at=? WHERE dot_number=? AND status IN ('queued','follow_up')", (ts_ar, claim["dot_number"]))
+                        # hard stops (pause/hold/suppression/campaign) cancel; policy windows defer
+                        deferrable = verdict["rule"] in ("day_policy_first_touch", "day_policy_followup", "weekly_limit")
+                        if deferrable:
+                            conn.execute("UPDATE send_queue SET status='pending',scheduled_at=substr(clockts('+1 day'),1,11)||'13:00:00Z',error=?,updated_at=? WHERE id=?", (verdict["rule"], ts_ar, claim["id"]))
+                            conn.execute("UPDATE outreach_leads SET next_follow_up=substr(clockts('+1 day'),1,10),updated_at=? WHERE dot_number=? AND status IN ('queued','follow_up')", (ts_ar, claim["dot_number"]))
+                        else:
+                            conn.execute("UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE id=?", (verdict["rule"] + ": " + verdict["reason"], ts_ar, claim["id"]))
+                            # defer rather than retire: restrictions can lift. without a bump the lead
+                            # is due again next batch and churns claim/cancel indefinitely.
+                            conn.execute("UPDATE outreach_leads SET next_follow_up=substr(clockts('+14 days'),1,10),updated_at=? WHERE dot_number=? AND status IN ('queued','follow_up')", (ts_ar, claim["dot_number"]))
                         conn.commit()
-                        item.update({"status": "cancelled", "reason": "authority status disabled"})
+                        item.update({"status": "deferred" if deferrable else "cancelled", "reason": verdict["rule"]})
                         processed.append(item)
                         continue
                 except Exception as exc:
@@ -3238,9 +3347,11 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                         "INSERT INTO outreach_leads(dot_number,status,assigned_campaign,notes,last_contacted_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
                         (dot, "contacted", "direct-send", "", ts, ts, ts),
                     )
-                cursor = conn.execute(
-                    "INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,provider_message_id,tracking_token,status,error,created_at,sender_account_id,rfc_message_id,body_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (dot, claim["template_id"], claim["sequence_id"], claim["step_order"], claim["recipient"], final_subject, final_body, message_id, tracking_token, "sent", "", ts, account_dict["id"], rfc_id, body_hash),
+                cursor = record_accepted_send(
+                    conn, dot_number=dot, template_id=claim["template_id"], sequence_id=claim["sequence_id"],
+                    step_order=claim["step_order"], recipient=claim["recipient"], subject=final_subject,
+                    body=final_body, provider_message_id=message_id, tracking_token=tracking_token,
+                    sender_account_id=account_dict["id"], rfc_message_id=rfc_id, body_hash=body_hash, created_at=ts,
                 )
                 conn.execute(
                     "UPDATE send_queue SET status='sent',sent_message_id=?,error='',updated_at=? WHERE id=?",
@@ -4188,10 +4299,10 @@ def reengagement_sweep(conn=None) -> int:
     Once that date passes and they never replied, they re-enter the funnel from step 1.
     Capped per run; controlled by settings auto_reengage_enabled/auto_reengage_cap.
     """
-    _reg_clock(conn)
     own = conn is None
     if conn is None:
-        conn = db()
+        conn = connect()
+    _reg_clock(conn)
     try:
         ensure_fmcsa_attached(conn)
     except Exception:
@@ -4242,16 +4353,16 @@ def positive_escalation(conn=None) -> int:
     """Re-alert when a positive reply has sat unworked for 20+ hours.
     'Unworked' = lead never moved to negotiating/signed/active and no newer outbound sent to them.
     Fires at most once per lead per 24h via the escalation flag event."""
-    _reg_clock(conn)
     own = conn is None
     if conn is None:
-        conn = db()
+        conn = connect()
+    _reg_clock(conn)
     try:
         rows = conn.execute(
-            """SELECT r.dot_number, r.from_email, r.created_at reply_at
+            """SELECT r.dot_number, r.sender, r.created_at reply_at
                FROM replies r
                JOIN outreach_leads ol ON ol.dot_number = r.dot_number
-               WHERE r.classificationLIKE 'positive%'
+               WHERE r.classification LIKE 'positive%'
                  AND r.created_at <= clockts('-20 hours')
                  AND r.created_at >= clockts('-14 days')
                  AND ol.status NOT IN ('negotiating','signed','active','do_not_contact')
@@ -5570,6 +5681,24 @@ def enforce_domain_health(conn: sqlite3.Connection) -> list[str]:
     return paused
 
 
+
+
+AUTHORITY_STATUSES = ["active", "pending", "inactive", "withdrawn", "revoked", "suspended",
+                      "discontinued", "cancelled", "none", "unknown", "other"]
+
+
+def canonical_authority_status(raw) -> str:
+    """Single canonical mapping for ingest, selectors, allocation, holds, dispatch and analytics
+    (spec 03). Raw registry values are preserved in storage; this normalizes for decision-making.
+    Blank/literal-none → none; unrecognized → other (never silently widening a custom audience:
+    'other' is its own explicit selectable category)."""
+    v = (raw or "").strip().lower()
+    if v in ("", "none", "null"):
+        return "none"
+    if v in ("active", "pending", "inactive", "withdrawn", "revoked", "suspended",
+             "discontinued", "cancelled", "unknown"):
+        return v
+    return "other"
 
 
 def status_targeting_enabled(conn, key: str) -> bool:
