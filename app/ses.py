@@ -2110,6 +2110,22 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             error TEXT NOT NULL DEFAULT ''
         )""",
         "CREATE INDEX IF NOT EXISTS idx_send_attempts_queue ON send_attempts(queue_id)",
+        """CREATE TABLE IF NOT EXISTS recipient_permissions(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            contact TEXT NOT NULL,
+            channel TEXT NOT NULL DEFAULT 'email',
+            purpose TEXT NOT NULL DEFAULT 'recruiting',
+            status TEXT NOT NULL DEFAULT 'unknown',
+            source TEXT NOT NULL DEFAULT '',
+            proof_ref TEXT NOT NULL DEFAULT '',
+            effective_ts TEXT NOT NULL DEFAULT '',
+            expiry_ts TEXT NOT NULL DEFAULT '',
+            withdrawn_ts TEXT NOT NULL DEFAULT '',
+            withdrawal_reason TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT '',
+            UNIQUE(contact, channel, purpose)
+        )""",
         """CREATE TABLE IF NOT EXISTS enrollment_runs(
             id INTEGER PRIMARY KEY AUTOINCREMENT, trigger TEXT, state TEXT,
             requested INTEGER, budget INTEGER, enrolled INTEGER, skipped INTEGER,
@@ -2949,6 +2965,51 @@ def record_accepted_send(conn, *, dot_number, template_id, sequence_id, step_ord
     )
 
 
+def permission_record(conn, contact: str, channel: str = "email", purpose: str = "recruiting") -> dict | None:
+    """Latest permission ledger row for a contact+channel+purpose (spec 01.4)."""
+    try:
+        row = conn.execute(
+            "SELECT * FROM recipient_permissions WHERE lower(contact)=lower(?) AND channel=? AND purpose=? ORDER BY id DESC LIMIT 1",
+            (contact or "", channel, purpose),
+        ).fetchone()
+        return dict(row) if row else None
+    except Exception:
+        return None
+
+
+def permission_withdraw(conn, contact: str, channel: str, reason: str, source: str = "recipient") -> None:
+    """Record a withdrawal of permission — unsubscribe, complaint, DNC, verbal request.
+    Withdrawals are terminal: nothing automatically reverses them (spec 01.4)."""
+    ts = now_iso()
+    try:
+        conn.execute(
+            """INSERT INTO recipient_permissions(contact,channel,purpose,status,source,withdrawn_ts,withdrawal_reason,created_at,updated_at)
+               VALUES(?,?,?,'withdrawn',?,?,?,?,?)
+               ON CONFLICT(contact,channel,purpose) DO UPDATE SET status='withdrawn',withdrawn_ts=?,withdrawal_reason=?,updated_at=?""",
+            ((contact or "").lower(), channel, "recruiting", source, ts, reason[:300], ts, ts, ts, reason[:300], ts),
+        )
+    except Exception:
+        pass
+
+
+def recipient_eligible(conn, contact: str, channel: str = "email") -> tuple[bool, str]:
+    """Channel-aware eligibility (spec 01.4). Withdrawn or expired permission is a hard stop on
+    every channel. SMS/calls require affirmative documented consent (TCPA). Email B2B cold
+    outreach operates under CAN-SPAM: no prior opt-in is required, but suppression/withdrawal
+    is absolute — the ledger records the basis honestly rather than pretending the FMCSA
+    listing itself is consent ('never infer marketing permission from an FMCSA listing')."""
+    rec = permission_record(conn, contact, channel)
+    if rec:
+        if rec["status"] == "withdrawn":
+            return False, "permission withdrawn: " + (rec.get("withdrawal_reason") or "")
+        if rec.get("expiry_ts") and rec["expiry_ts"] < now_iso():
+            return False, "permission expired"
+    if channel in ("sms", "call", "voice"):
+        if not rec or rec["status"] != "affirmative":
+            return False, "no affirmative consent on file for " + channel
+    return True, ""
+
+
 def dispatch_decision(conn, recipient: str = "", dot_number: str = "", is_first_touch: bool = False,
                       campaign_id: int | None = None, when=None) -> dict:
     """Unified pre-dispatch policy evaluation (spec 01): ONE authorization decision shared by
@@ -2976,6 +3037,14 @@ def dispatch_decision(conn, recipient: str = "", dot_number: str = "", is_first_
                 return {"allow": False, "rule": "recipient_suppressed", "reason": "recipient is suppressed", "next_eligible": None}
         except Exception:
             return {"allow": False, "rule": "suppression_unknown", "reason": "suppression state unreadable", "next_eligible": None}
+    # 3b. recipient permission ledger — withdrawn/expired consent is a hard stop (spec 01.4)
+    if recipient:
+        try:
+            ok_perm, why_perm = recipient_eligible(conn, recipient, "email")
+            if not ok_perm:
+                return {"allow": False, "rule": "permission_ineligible", "reason": why_perm, "next_eligible": None}
+        except Exception:
+            pass
     # 4. authority reputation hold — automated restriction stops bleeding even mid-sequence
     if dot_number:
         try:
@@ -5568,6 +5637,7 @@ def perform_unsubscribe(token: str) -> str:
         email = match["recipient"]
         ts = now_iso()
         suppress_email(conn, email, "unsubscribed")
+        permission_withdraw(conn, email, "email", "unsubscribe link")
         conn.execute("UPDATE send_queue SET status='cancelled',error='unsubscribed',updated_at=? WHERE lower(recipient)=lower(?) AND status='pending'", (ts, email))
         if "@" in email:
             suppress_domain(conn, email.split("@")[-1], "unsubscribed")
@@ -5940,6 +6010,8 @@ def process_ses_payload(conn: sqlite3.Connection, payload: dict[str, Any]) -> di
         for email in recipients:
             if email:
                 suppressed += suppress_email(conn, email, f"SES {notification_type} suppression")
+                if notification_type == "Complaint":
+                    permission_withdraw(conn, email, "email", "spam complaint", source="recipient_complaint")
                 ts_evt = now_iso()
                 conn.execute("UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE lower(recipient)=lower(?) AND status='pending'", (f"SES {notification_type}", ts_evt, email))
                 conn.execute("UPDATE sent_messages SET bounced_at=?, bounce_detail=? WHERE lower(recipient)=lower(?) AND status='sent' AND bounced_at IS NULL", (ts_evt, bounce_details.get(email.lower(), ""), email))
