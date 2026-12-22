@@ -5440,9 +5440,20 @@ def maybe_deliverability_checks(conn):
     """Daily SPF/DKIM/DMARC check for all sending domains + weekly seed sends."""
     global _last_deliverability_check
     now = time.time()
-    if now - _last_deliverability_check < 23 * 3600:
+    # db-backed gate: in-memory globals don't survive multi-process/multi-worker setups,
+    # which made a dead postmaster token spam a failure + alert every worker cycle
+    try:
+        last_db = float(get_setting(conn, "deliv_check_last_ts") or 0)
+    except Exception:
+        last_db = 0.0
+    if now - max(_last_deliverability_check, last_db) < 23 * 3600:
         return
     _last_deliverability_check = now
+    try:
+        conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('deliv_check_last_ts',?,?)", (str(now), now_iso()))
+        conn.commit()
+    except Exception:
+        pass
     try:
         from app import deliverability
         from app.alerts import fire_alert

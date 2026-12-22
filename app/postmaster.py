@@ -96,7 +96,8 @@ def pull_daily(conn, fire_alert=None) -> dict:
     except Exception as exc:
         if fire_alert:
             try:
-                fire_alert(conn, "postmaster_auth", "postmaster-auth", f"Postmaster token refresh failed: {str(exc)[:150]} — re-consent may be needed")
+                from app.ses import ses_settings
+                fire_alert(conn, ses_settings(conn), "postmaster_auth", "postmaster-auth", f"Postmaster token refresh failed: {str(exc)[:150]} — re-consent may be needed")
             except Exception:
                 pass
         return {"error": f"token refresh failed: {str(exc)[:150]}"}
@@ -181,11 +182,12 @@ def pull_daily(conn, fire_alert=None) -> dict:
     conn.commit()
     if fire_alert:
         try:
+            from app.ses import ses_settings as _ses_settings
             badrep = [r["domain"] for r in conn.execute(
                 "SELECT domain, reputation FROM postmaster_stats WHERE reputation IN ('LOW','BAD','FAIL','FAILING') AND date >= date('now','-2 days') GROUP BY domain"
             ).fetchall()]
             if badrep:
-                fire_alert(conn, "postmaster_reputation", "postmaster-rep", f"Postmaster reputation LOW/BAD: {', '.join(r[0] for r in badrep)}")
+                fire_alert(conn, _ses_settings(conn), "postmaster_reputation", "postmaster-rep", f"Postmaster reputation LOW/BAD: {', '.join(badrep)}")
         except Exception:
             pass
     out = {"domains": len(domains), "rows": rows_written}
