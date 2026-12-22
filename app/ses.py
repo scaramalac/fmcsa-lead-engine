@@ -2112,6 +2112,31 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             error TEXT NOT NULL DEFAULT ''
         )""",
         "CREATE INDEX IF NOT EXISTS idx_send_attempts_queue ON send_attempts(queue_id)",
+        """CREATE TABLE IF NOT EXISTS carrier_state(
+            dot_number TEXT PRIMARY KEY,
+            authority_status TEXT NOT NULL DEFAULT '',
+            power_units TEXT NOT NULL DEFAULT '',
+            freight_tags TEXT NOT NULL DEFAULT '',
+            first_seen TEXT NOT NULL DEFAULT '',
+            last_seen TEXT NOT NULL DEFAULT ''
+        )""",
+        """CREATE TABLE IF NOT EXISTS opportunity_events(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            dot_number TEXT NOT NULL,
+            event_kind TEXT NOT NULL,
+            prior_value TEXT NOT NULL DEFAULT '',
+            current_value TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT 'registry_diff',
+            event_date TEXT NOT NULL DEFAULT '',
+            observed_at TEXT NOT NULL DEFAULT '',
+            confidence TEXT NOT NULL DEFAULT 'medium',
+            dedupe_key TEXT NOT NULL DEFAULT '',
+            owner TEXT NOT NULL DEFAULT '',
+            worked_at TEXT NOT NULL DEFAULT '',
+            notes TEXT NOT NULL DEFAULT '',
+            UNIQUE(dedupe_key)
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_opportunity_kind ON opportunity_events(event_kind)",
         """CREATE TABLE IF NOT EXISTS recipient_permissions(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             contact TEXT NOT NULL,
@@ -4630,6 +4655,158 @@ def nurture_sweep() -> int:
     return moved
 
 
+def maybe_scan_opportunities() -> None:
+    """Daily guard for the registry-diff scan — runs once per day, records failures visibly."""
+    conn = connect()
+    try:
+        today = date.today().isoformat()
+        if (get_setting(conn, "last_opportunity_scan_date") or "") == today:
+            return
+    finally:
+        conn.close()
+    conn2 = connect()
+    try:
+        stats = scan_opportunities(conn2)
+        if "error" not in stats:
+            conn2.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('last_opportunity_scan_date',?,clockts())", (today,))
+            conn2.commit()
+        else:
+            print(f"opportunity scan failed — will retry next cycle: {stats['error']}", flush=True)
+    except Exception as exc:
+        print(f"opportunity scan error: {exc}", flush=True)
+    finally:
+        conn2.close()
+
+
+def scan_opportunities(conn, scan_date: str | None = None) -> dict:
+    """Carrier opportunity intelligence (spec 07A): diff the current registry against the
+    last observed carrier state and persist transition events. Rules:
+    - an event alone NEVER enrolls a recipient — it's recruiter intelligence, not permission
+    - newly observed records are distinguished from real transitions via qualifying_date
+    - dedupe keys make repeated scans idempotent; prior/current values preserved for review"""
+    scan_date = scan_date or date.today().isoformat()
+    ts = now_iso()
+    ensure_fmcsa_attached(conn)
+    stats = {"scanned": 0, "events": 0, "new_records": 0}
+    try:
+        cols = {r[1] for r in conn.execute("PRAGMA fmcsa.table_info(leads)").fetchall()}
+        tags_expr = "freight_tags" if "freight_tags" in cols else "'' freight_tags"
+        qd_expr = "qualifying_date" if "qualifying_date" in cols else "'' qualifying_date"
+        leads = conn.execute(
+            f"SELECT dot_number, authority_status, power_units, {tags_expr}, {qd_expr} FROM fmcsa.leads WHERE power_units=1 OR coalesce(power_units,0)>0"
+        ).fetchall()
+    except Exception as exc:
+        return {"error": str(exc), **stats}
+    known = {r["dot_number"]: dict(r) for r in conn.execute("SELECT * FROM carrier_state").fetchall()}
+    ev_count = 0
+
+    def emit(dot, kind, prior, current, conf, event_date):
+        nonlocal ev_count
+        key = f"{dot}|{kind}|{event_date}"
+        cur = conn.execute(
+            """INSERT OR IGNORE INTO opportunity_events(dot_number,event_kind,prior_value,current_value,source,event_date,observed_at,confidence,dedupe_key)
+               VALUES(?,?,?,?,?,?,?,?,?)""",
+            (dot, kind, str(prior or ""), str(current or ""), "registry_diff", event_date, ts, conf, key),
+        )
+        if cur.rowcount:
+            ev_count += 1
+
+    batch_state = []
+    for lead in leads:
+        stats["scanned"] += 1
+        dot = str(lead["dot_number"] or "")
+        if not dot:
+            continue
+        cur_status = (lead["authority_status"] or "").strip().lower()
+        cur_pu = str(lead["power_units"] or "")
+        cur_tags = lead["freight_tags"] or ""
+        prior = known.get(dot)
+        batch_state.append((dot, cur_status, cur_pu, cur_tags, ts))
+        if prior is None:
+            stats["new_records"] += 1
+            # distinguish real new grants from newly observed long-standing carriers:
+            # qualifying_date within the scan window = genuinely new authority
+            qd = str(lead["qualifying_date"] or "")
+            if qd and qd >= scan_date:
+                emit(dot, "new_authority_grant", "", cur_status or "unknown", "high", qd)
+            if cur_pu == "1":
+                emit(dot, "new_single_truck_record", "", cur_status or "unknown", "low", scan_date)
+            continue
+        prev_status = (prior.get("authority_status") or "").strip().lower()
+        prev_pu = str(prior.get("power_units") or "")
+        if prev_status != cur_status:
+            if cur_status in ("revoked", "withdrawn", "suspended") and prev_status in ("active", "pending"):
+                emit(dot, "authority_lost_" + cur_status, prev_status, cur_status, "high", scan_date)
+            elif cur_status == "active" and prev_status in ("revoked", "withdrawn", "suspended", "inactive"):
+                emit(dot, "authority_reinstated", prev_status, cur_status, "high", scan_date)
+            elif prev_status == "pending" and cur_status == "active":
+                emit(dot, "authority_granted", prev_status, cur_status, "high", scan_date)
+        try:
+            if int(prev_pu or 0) > 1 and int(cur_pu or 0) == 1:
+                emit(dot, "fleet_reduced_to_one", prev_pu, cur_pu, "medium", scan_date)
+        except Exception:
+            pass
+    # batch upsert the state tracker
+    for dot, st, pu, tags, seen in batch_state:
+        conn.execute(
+            """INSERT INTO carrier_state(dot_number,authority_status,power_units,freight_tags,first_seen,last_seen)
+               VALUES(?,?,?,?,?,?)
+               ON CONFLICT(dot_number) DO UPDATE SET authority_status=?,power_units=?,freight_tags=?,last_seen=?""",
+            (dot, st, pu, tags, seen, seen, st, pu, tags, seen),
+        )
+    conn.commit()
+    stats["events"] = ev_count
+    return stats
+
+
+@router.get("/api/opportunities")
+def list_opportunities(kind: str = "", limit: int = 100, unworked: int = 0):
+    conn = connect()
+    try:
+        where = "WHERE 1=1"
+        params: list = []
+        if kind:
+            where += " AND event_kind=?"
+            params.append(kind)
+        if unworked:
+            where += " AND worked_at=''"
+        rows = conn.execute(
+            f"""SELECT o.*, l.legal_name, l.phy_state, l.email_address, l.phone
+                FROM opportunity_events o LEFT JOIN fmcsa.leads l ON l.dot_number=o.dot_number
+                {where} ORDER BY o.observed_at DESC LIMIT ?""",
+            params + [min(500, max(1, limit))],
+        ).fetchall()
+        return {"events": [dict(r) for r in rows], "count": len(rows)}
+    finally:
+        conn.close()
+
+
+@router.post("/api/opportunities/scan")
+def scan_opportunities_endpoint():
+    conn = connect()
+    try:
+        return scan_opportunities(conn)
+    finally:
+        conn.close()
+
+
+@router.post("/api/opportunities/{event_id}/work")
+def work_opportunity(event_id: int, payload: dict[str, Any] | None = None):
+    conn = connect()
+    try:
+        payload = payload or {}
+        owner = (payload.get("owner") or "").strip()
+        notes = (payload.get("notes") or "").strip()
+        conn.execute(
+            "UPDATE opportunity_events SET worked_at=?, owner=coalesce(nullif(?,''),owner), notes=coalesce(nullif(?,''),notes) WHERE id=?",
+            (now_iso(), owner, notes, event_id),
+        )
+        conn.commit()
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
 def maybe_auto_queue() -> None:
     now = datetime.utcnow()
     if (now.hour, now.minute) < (12, 30):
@@ -5498,6 +5675,10 @@ async def staggered_sender_loop() -> None:
                 pass
             try:
                 await asyncio.to_thread(maybe_auto_queue)
+            except Exception:
+                pass
+            try:
+                await asyncio.to_thread(maybe_scan_opportunities)
             except Exception:
                 pass
             try:
