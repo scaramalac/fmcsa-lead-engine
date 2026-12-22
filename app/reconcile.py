@@ -61,6 +61,22 @@ def reconcile_window(conn, since: str = "", until: str = "") -> dict:
     except Exception:
         pass
 
+    # 2b. logical-identity duplicates — the same enrollment+step accepted more than once across
+    # ANY entry point (the identity exists precisely so this check is path-independent)
+    try:
+        for r in conn.execute(
+            """SELECT logical_id, count(*) n, group_concat(DISTINCT queue_id) qids
+               FROM send_attempts WHERE outcome='accepted' AND logical_id != ''
+               GROUP BY logical_id HAVING n > 1"""
+        ).fetchall():
+            exceptions.append({
+                "kind": "logical_identity_duplicate", "source": "send_attempts",
+                "detail": f"logical step {r['logical_id']} accepted {r['n']} times across queue rows {r['qids']} — a true duplicate handoff occurred",
+                "proposed_correction": "operator review — confirm with provider which acceptances happened; suppress one downstream record",
+            })
+    except Exception:
+        pass
+
     # 3. duplicate submissions — same recipient+template accepted more than once in window
     try:
         rows = conn.execute(
