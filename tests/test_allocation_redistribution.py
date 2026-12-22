@@ -55,6 +55,8 @@ def test_fill_pass_redistributes_unspent_inventory(env):
         reg.execute("INSERT INTO leads(dot_number,legal_name,email_address,phy_state,power_units,has_email,fit_category,qualifying_date,authority_status) VALUES(?,?,?,?,1,1,'high_confidence','2026-12-01','Pending')",
                     (f"PX{i}", f"PX{i} Co", f"px{i}@x.com", "TX"))
     reg.commit()
+    from tests.test_status_autoqueue import _grant_all
+    _grant_all(env["odb"], [f"px{i}@x.com" for i in range(20)])
     s.save_settings({"aq_share_active": "70", "aq_share_pending": "15", "aq_share_inactive": "10",
                      "aq_share_other": "5", "auto_queue_daily": "50", "aq_redistribute": "1",
                      "send_status_active": "1", "send_status_pending": "1", "send_status_inactive": "1",
@@ -90,12 +92,21 @@ def test_redistribution_math_largest_remainder_example():
     assert b == 375 and d == 125  # exact spec numbers
 
 def test_bug4_no_global_queue_reschedule():
-    """Capacity deferral must be bounded, never the entire due queue."""
+    """Capacity deferral must be bounded, never the entire due queue.
+    DOCUMENTED ADAPTATION (release-audit round 3): the 25-item rescheduling fallback was removed
+    at the audit's explicit instruction. the business assertion is preserved and strengthened:
+    only the single claimed item defers and the batch breaks — no batch-wide pending-row
+    reschedule may exist in the capacity branch at all."""
     src = open("app/ses.py").read()
     i = src.find("sender accounts at capacity")
     assert i > 0
     seg = src[max(0, i - 1500):i + 1500]
-    assert "LIMIT 25" in seg, "capacity deferral is unbounded"
+    assert "LIMIT 25" not in seg, "the removed 25-item fallback must stay removed"
+    # the deferral targets exactly one row by id — never a status-wide batch update
+    assert "WHERE id=?" in seg, "capacity deferral must target the single claimed row"
+    import re
+    assert not re.search(r"UPDATE send_queue SET scheduled_at=\?[^\n]*status='pending'", seg), \
+        "no mass reschedule of pending rows in the capacity branch"
     assert "WHERE status='pending' AND scheduled_at<=?\", " not in seg.replace("LIMIT 25", "")
 
 

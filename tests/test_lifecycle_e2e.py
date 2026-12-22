@@ -53,6 +53,8 @@ def env(tmp_path, monkeypatch):
                    (dot, dot + " Co", em, "TX", qd, st))
     fc.commit()
     fc.close()
+    from tests.test_status_autoqueue import _grant_all
+    _grant_all(odb, [em for _, em, _, _ in rows])
 
     import app.outreach as outreach
     import app.ses as ses

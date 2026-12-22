@@ -57,8 +57,8 @@ def volume_diagnostic(conn, days: int = 7) -> dict:
             f"""SELECT count(*) FROM {leads} l WHERE {qfilter.replace('has_email', 'l.has_email').replace('power_units', 'l.power_units').replace('fit_category', 'l.fit_category')}
                 AND EXISTS (SELECT 1 FROM recipient_permissions rp WHERE lower(rp.contact)=lower(l.email_address)
                             AND rp.channel='email' AND rp.purpose='recruiting' AND rp.status='affirmative'
-                            AND replace(replace(coalesce(nullif(rp.expiry_ts,''),'9999'),'T',' '),'Z','') > datetime('now')
-                            AND replace(replace(coalesce(nullif(rp.effective_ts,''),'0000'),'T',' '),'Z','') <= datetime('now'))""",
+                            AND coalesce(nullif(rp.expiry_ts,''),'9999') > clockts()
+                            AND coalesce(nullif(rp.effective_ts,''),'0000') <= clockts())""",
         )
     except Exception as e:
         out.setdefault("errors", []).append("permission eligibility unreadable: " + str(e)[:200])

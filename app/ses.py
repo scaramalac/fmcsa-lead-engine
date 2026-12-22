@@ -4907,8 +4907,8 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
                   AND EXISTS (SELECT 1 FROM recipient_permissions rp
                               WHERE lower(rp.contact)=lower(trim(l.email_address)) AND rp.channel='email'
                                 AND rp.purpose='recruiting' AND rp.status='affirmative'
-                                AND replace(replace(coalesce(nullif(rp.expiry_ts,''),'9999'),'T',' '),'Z','') > datetime('now')
-                                AND replace(replace(coalesce(nullif(rp.effective_ts,''),'0000'),'T',' '),'Z','') <= datetime('now'))
+                                AND coalesce(nullif(rp.expiry_ts,''),'9999') > clockts()
+                                AND coalesce(nullif(rp.effective_ts,''),'0000') <= clockts())
                 ORDER BY {state_order_sql}l.qualifying_date DESC LIMIT ?
                 """,
                 (excl_params + [shared_threshold, budget * 3]) if excl_params else (shared_threshold, budget * 3),
@@ -5300,8 +5300,8 @@ def permission_impact_preview():
                       sum(case when EXISTS (SELECT 1 FROM recipient_permissions rp
                               WHERE lower(rp.contact)=lower(l.email_address) AND rp.channel='email'
                                 AND rp.purpose='recruiting' AND rp.status='affirmative'
-                                AND replace(replace(coalesce(nullif(rp.expiry_ts,''),'9999'),'T',' '),'Z','') > datetime('now')
-                                AND replace(replace(coalesce(nullif(rp.effective_ts,''),'0000'),'T',' '),'Z','') <= datetime('now')) then 1 else 0 end) eligible
+                                AND coalesce(nullif(rp.expiry_ts,''),'9999') > clockts()
+                                AND coalesce(nullif(rp.effective_ts,''),'0000') <= clockts()) then 1 else 0 end) eligible
                FROM fmcsa.leads l
                WHERE l.has_email=1 AND l.power_units=1 AND l.fit_category IN ('high_confidence','qualified')
                GROUP BY st ORDER BY total DESC"""
