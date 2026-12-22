@@ -70,3 +70,63 @@ Test totals at generation: **449 passed / 1 skipped in all three timezones** —
 - Permission-record backfill decision for existing inventory (business/legal)
 - Historical domain-suppression corrections (documented, awaiting separate approval)
 - Datatruck credentials if the live connector is ever wanted
+
+---
+
+# Round 3 — delivery-paths followup (audit at 59e15ad / 996164d)
+
+Baseline reproduced exactly before any fix: **14 of 17 cases failed** (matches the audit).
+After remediation: **17/17 pass**, originals still green, concurrency proofs added.
+
+## Requirement 1 — durable logical message identity: COMPLETE
+
+| Item | Evidence |
+|---|---|
+| One identity shared by all entry points | `logical_step_id(dot, sequence, step)` — worker, scheduler, manual-due, immediate-manual all carry it |
+| Atomic ownership + dedupe | scheduler INSERT is a conditional atomic statement; existing active rows or attempt evidence forbid duplicates |
+| queue_id=0 never a substitute | manual paths pass logical_id; the primitive guards on identity independent of queue rows |
+| Missing ack/failed writes never authorize resend | `HandoffCompletedError` — post-handoff persistence failures quarantine, never classify pre-submission |
+| Unfinished evidence across restarts/lease expiry | `test_restart_with_unfinished_evidence_never_resends` |
+| Two concurrent consumers | `test_two_concurrent_consumers_one_handoff` — exactly one claims |
+| Two manual requests | `test_two_manual_requests_one_submission` — second refused pre-network |
+| Second scheduler cycle | `test_second_scheduler_cycle_no_duplicate_row` |
+| Positive control — different step sends | `test_positive_control_next_step_sends` |
+| Latent defect found+fixed | quarantine path referenced unassigned `ts` and silently never executed |
+
+## Requirement 2 — campaign/recipient consistency: COMPLETE
+
+- Paused campaign blocks worker AND manual-due — resolved immediately before submission in the shared primitive; unreadable campaign state fails closed. Trace evidence in `evidence/round3/redacted_traces.txt` (TRACE-C).
+- Implicit note-based domain inference removed from `recipient_is_suppressed` AND `process_send_queue`. Individual opt-out never suppresses another contact at the domain (TRACE-B).
+- Explicit organization-wide scope preserved via `kind='domain'` rows.
+- Historical ambiguous cases NOT silently reactivated: `migrate_domain_suppression_scope()` converts them to explicit review-marked rows at migration time — never runs implicitly.
+- `DOMAIN_SUPPRESSION_INVESTIGATION.md` revised to cover implicit note-based restrictions.
+- Confirmation GET/HEAD harmless; mailbox one-click POST immediate (unchanged from round 2).
+
+## Requirement 3 — permission/enrollment/volume agreement: COMPLETE
+
+- One eligibility policy at preview, enrollment, scheduling, handoff: affirmative + purpose=recruiting + effective-not-future + not-expired + not-withdrawn.
+- Zero-eligible inventory consumes zero intake: `test_empty_eligible_inventory_cannot_consume_marketing_intake`.
+- Withdrawal before scheduling creates no pending item: `test_permission_lost_before_scheduling`.
+- Future-effective grants authorize nothing today; expired excluded from both reports; support-only purpose excluded from marketing volume.
+- Operator recording path: `/api/permission-import-preview` + `/api/permission-import-commit` — validation (source/proof/effective required), dedupe, provenance, withdrawal precedence, audit trail, primary-admin gated. Demonstrated on synthetic records in `test_permission_import.py`. Never infers, never bulk-approves.
+- Timestamps normalized: empty-string expiry/effective handled (NULLIF); clockts() single-clock invariant restored.
+
+## Requirement 4 — volume diagnostic repair: COMPLETE
+
+- Current blockers visible at zero volume: `sending_paused` flag + reasons even with no sends.
+- `effective_daily_capacity` = same budget arithmetic as execution (`daily_send_budget`); raw sender limits reported separately.
+- 25-item rescheduling fallback removed (older test adapted with documented business-assertion preservation).
+- Complete daily series for 7/30/90 with reporting timezone, explicit zero days, unavailable-on-error; separation of attempts/acceptances/confirmed/bounces/complaints/unresolved; first-touch vs follow-up split.
+- Failed database reads surface in `errors` — never converted to zero (`test_unavailable_registry_is_not_reported_as_zero`).
+- Diagnostics remain read-only.
+
+## Requirement 5 — evidence
+
+- Exact SHA: see PR head. `evidence/round3/` carries per-test results, concurrency proofs, redacted traces (multi-path duplicate, two-contact opt-out, paused campaign, zero-permission diagnostic sample).
+- Fixture adaptations documented: positive fixtures grant synthetic permission before enrollment; negative fixtures isolated from blanket grants.
+
+## Remaining activation dependencies (unchanged, Stan's separate approval required)
+
+- Deploying this branch halts production marketing sends until affirmative permission records exist (strict fail-closed). `/api/permission-impact-preview` quantifies.
+- Historical corrections (domain-suppression review rows, unsubscribe investigation remediation) not applied.
+- No merge, no deploy, no production access, no live provider calls performed.
