@@ -7563,31 +7563,40 @@ def allocation_simulator():
                           "none": "other", "other": "other"}
         enabled_keys = {_fine_to_share[fk] for fk in _fine_to_share if status_targeting_enabled(conn, fk)}
         inventory = {}
-        conds = {
-            "active": "lower(coalesce(l.authority_status,'')) LIKE '%active%' AND lower(coalesce(l.authority_status,'')) NOT LIKE '%inactive%'",
-            "pending": "lower(coalesce(l.authority_status,'')) LIKE '%pending%' OR lower(coalesce(l.authority_status,'')) LIKE '%grant%'",
-            "inactive": "lower(coalesce(l.authority_status,'')) LIKE '%inactive%'",
-            "other": "1=1",
+        # same qualification predicates as the targeting endpoint: single-truck,
+        # business-qualified, has email — exact-match authority statuses summed
+        # into the four allocation share keys.
+        fine_conds = {
+            "active": "active", "pending": "pending", "inactive": "inactive",
+            "withdrawn": "withdrawn", "revoked": "revoked", "suspended": "suspended",
         }
-        # 'other' inventory counts everything not in the three named buckets
-        for k in ["active", "pending", "inactive"]:
+        totals = {"active": 0, "pending": 0, "inactive": 0, "other": 0}
+        for fine, st in fine_conds.items():
+            sk = fine if fine in ("active", "pending", "inactive") else "other"
             try:
-                inventory[k] = int(conn.execute(
+                n = int(conn.execute(
                     """SELECT count(*) FROM fmcsa.leads l
-                       WHERE """ + conds[k] + """ AND coalesce(l.email,'') != ''
+                       WHERE l.has_email=1 AND l.power_units=1 AND l.fit_category IN ('high_confidence','qualified')
+                       AND lower(coalesce(l.authority_status,'')) = '%s'
                        AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
-                       AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)""").fetchone()[0] or 0)
+                       AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)""" % st
+                ).fetchone()[0] or 0)
+                totals[sk] += n
             except Exception:
-                inventory[k] = 0
+                pass
+        # 'none' + unknown classifications also belong to 'other'
         try:
-            total_untouched = int(conn.execute(
+            n = int(conn.execute(
                 """SELECT count(*) FROM fmcsa.leads l
-                   WHERE coalesce(l.email,'') != ''
+                   WHERE l.has_email=1 AND l.power_units=1 AND l.fit_category IN ('high_confidence','qualified')
+                   AND lower(coalesce(l.authority_status,'')) NOT IN ('active','pending','inactive','withdrawn','revoked','suspended')
                    AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
-                   AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)""").fetchone()[0] or 0)
-            inventory["other"] = max(0, total_untouched - sum(inventory.values()))
+                   AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)"""
+            ).fetchone()[0] or 0)
+            totals["other"] += n
         except Exception:
-            inventory["other"] = 0
+            pass
+        inventory = totals
         result = compute_allocation(shares, enabled_keys, target, inventory)
         result["capacity"] = total_cap
         result["as_of"] = now_iso()
