@@ -27,6 +27,31 @@ For small-carrier custom domains this mostly affected one company, but for share
 **After this branch:** individual unsubscribes suppress the individual only
 (`tests/test_unsubscribe_flow.py::test_individual_unsub_does_not_suppress_domain`).
 
+## Round-3 revision: the implicit note-based inference (removed)
+
+The original investigation covered the unsubscribe path. Round 3 surfaced a second, distinct
+implicit restriction hiding in the send-time checks themselves: both `recipient_is_suppressed`
+and `process_send_queue` treated a domain as globally restricted whenever ANY outreach lead at
+that domain sat in `do_not_contact` with free-text notes merely *mentioning* "unsubscrib".
+Free-text note matching is not evidence of organization-wide intent — notes say things like
+"asked about unsubscribe pricing" or "not the unsubscribe contact". One carrier's individual
+opt-out (or a staff note containing the word) silently suppressed every other independently
+eligible contact at the domain.
+
+**After this revision:** organization-wide restriction requires an EXPLICIT `kind='domain'`
+blocklist row. Individual opt-outs suppress the individual only. New suppression events always
+carry explicit scope — never inferred scope.
+
+### Historical cases: held, not silently reactivated
+
+Removing the inference does NOT reactivate contacts it historically restricted. The migration
+helper `migrate_domain_suppression_scope(conn)` converts each domain previously held ONLY by the
+inference into an explicit review-marked blocklist row
+(`historical-inference-review: ...`) — they stay held for separate operator review, plainly
+labeled, reversible one-by-one. The helper never runs implicitly; it executes at migration time
+under operator control, and applying it to production data requires Stan's separate approval
+like every other historical correction.
+
 ## What is preserved
 
 - **Existing suppression records are untouched** — no migration removes or alters any

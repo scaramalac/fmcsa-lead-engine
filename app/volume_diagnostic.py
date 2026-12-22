@@ -131,29 +131,69 @@ def volume_diagnostic(conn, days: int = 7) -> dict:
     out["stages"]["reconciliation_exceptions_open"] = _count(
         conn, "SELECT count(*) FROM send_attempts WHERE outcome IS NULL OR finished_at IS NULL")
 
-    # daily breakdown within window
-    daily = []
-    try:
-        for r in conn.execute(
-            """SELECT substr(created_at,1,10) d, count(*) n FROM sent_messages
-               WHERE status='sent' AND created_at >= ? GROUP BY d ORDER BY d""", (since,)
-        ).fetchall():
-            daily.append({"date": r["d"], "sent": int(r["n"])})
-    except Exception:
-        pass
-    out["daily"] = daily
+    # daily breakdown within window (release audit 4): a COMPLETE series — every calendar day
+    # in the window appears, with explicit zeros where the database evidences none, separated
+    # counters per outcome stage, and the reporting timezone attached. a failed read yields
+    # "unavailable" for that series — never a fabricated zero.
+    from app.clock import now_utc
+    tz_note = "UTC (all timestamps stored UTC Zulu)"
+    out["reporting_timezone"] = tz_note
+    days_back = [(now_utc().date() - timedelta(days=i)).isoformat() for i in range(days - 1, -1, -1)]
+
+    def _daily_map(sql, params=()):
+        try:
+            return {r["d"]: int(r["n"]) for r in conn.execute(sql, params).fetchall()}, True
+        except Exception as e:
+            out.setdefault("errors", []).append("daily series read failed: " + str(e)[:160])
+            return {}, False
+
+    sent_map, sent_ok = _daily_map(
+        "SELECT substr(created_at,1,10) d, count(*) n FROM sent_messages WHERE status='sent' AND created_at >= ? GROUP BY d", (since,))
+    acc_map, acc_ok = _daily_map(
+        "SELECT substr(started_at,1,10) d, count(*) n FROM send_attempts WHERE outcome='accepted' AND started_at >= ? GROUP BY d", (since,))
+    att_map, att_ok = _daily_map(
+        "SELECT substr(started_at,1,10) d, count(*) n FROM send_attempts WHERE started_at >= ? GROUP BY d", (since,))
+    bnc_map, bnc_ok = _daily_map(
+        "SELECT substr(coalesce(bounced_at,created_at),1,10) d, count(*) n FROM sent_messages WHERE bounced_at IS NOT NULL AND created_at >= ? GROUP BY d", (since,))
+    cmp_map, cmp_ok = _daily_map(
+        "SELECT substr(coalesce(complained_at,created_at),1,10) d, count(*) n FROM sent_messages WHERE complained_at IS NOT NULL AND created_at >= ? GROUP BY d", (since,))
+    ft_map, _ = _daily_map(
+        "SELECT substr(created_at,1,10) d, count(*) n FROM sent_messages WHERE status='sent' AND coalesce(step_order,0) <= 1 AND created_at >= ? GROUP BY d", (since,))
+    fu_map, _ = _daily_map(
+        "SELECT substr(created_at,1,10) d, count(*) n FROM sent_messages WHERE status='sent' AND coalesce(step_order,0) > 1 AND created_at >= ? GROUP BY d", (since,))
+    unc_map, _ = _daily_map(
+        "SELECT substr(updated_at,1,10) d, count(*) n FROM send_queue WHERE status='uncertain' AND updated_at >= ? GROUP BY d", (since,))
+
+    if not (sent_ok and acc_ok and att_ok):
+        out["daily"] = "unavailable — database read failed; see errors"
+    else:
+        daily = []
+        for d in days_back:
+            daily.append({
+                "date": d,
+                "submission_attempts": att_map.get(d, 0),
+                "acceptances": acc_map.get(d, 0),
+                "confirmed_sent": sent_map.get(d, 0),
+                "bounces": bnc_map.get(d, 0) if bnc_ok else None,
+                "complaints": cmp_map.get(d, 0) if cmp_ok else None,
+                "unresolved_uncertain": unc_map.get(d, 0),
+                "first_touches": ft_map.get(d, 0),
+                "followups": fu_map.get(d, 0),
+            })
+        out["daily"] = daily
 
     # unused-capacity reasons — evidence-derived, never assumed
-    cap_day = out["stages"]["sender_capacity_per_day"] or 0
-    if cap_day and daily:
-        worst = min(daily, key=lambda x: x["sent"])
-        if worst["sent"] < cap_day * 0.8:
+    cap_day = out["stages"]["effective_daily_capacity"] or out["stages"]["sender_capacity_per_day"] or 0
+    if cap_day and isinstance(out.get("daily"), list) and out["daily"]:
+        daily = out["daily"]
+        worst = min(daily, key=lambda x: x["confirmed_sent"])
+        if worst["confirmed_sent"] < cap_day * 0.8:
             reasons = []
             if out["stages"]["queue_pending"] == 0:
                 reasons.append("queue empty — enrollment supply, not capacity, is the binding constraint")
             if holds:
                 reasons.append("reputation holds active on: " + ", ".join(h["status"] for h in holds))
-            if out["stages"]["permission_eligible_affirmative"] < out["stages"]["queue_pending"] + 100:
+            if (out["stages"].get("permission_eligible_affirmative") or 0) < (out["stages"].get("queue_pending") or 0) + 100:
                 reasons.append("permission-eligible inventory thin under fail-closed rules")
             try:
                 paused = conn.execute("SELECT value FROM settings WHERE key='sending_paused'").fetchone()

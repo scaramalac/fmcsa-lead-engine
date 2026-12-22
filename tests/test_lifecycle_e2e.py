@@ -53,8 +53,6 @@ def env(tmp_path, monkeypatch):
                    (dot, dot + " Co", em, "TX", qd, st))
     fc.commit()
     fc.close()
-    from tests.test_status_autoqueue import _grant_all
-    _grant_all(odb, [em for _, em, _, _ in rows])
 
     import app.outreach as outreach
     import app.ses as ses
@@ -85,6 +83,10 @@ def test_full_campaign_lifecycle(env):
     ses = env["ses"]
 
     # ── stage 1: enrollment — registry lead enters outreach with a sequence assignment
+    from tests.test_status_autoqueue import _grant_all
+    _reg = sqlite3.connect(str(env["fdb"]))
+    _grant_all(env["odb"], [r[0] for r in _reg.execute("SELECT email_address FROM leads WHERE email_address != ''").fetchall()])
+    _reg.close()
     n = ses.auto_queue_leads(trigger="test")
     conn = _conn(env)
     lead = conn.execute("SELECT * FROM outreach_leads WHERE dot_number='A1'").fetchone()

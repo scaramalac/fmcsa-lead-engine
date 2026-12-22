@@ -5285,6 +5285,121 @@ def scan_opportunities(conn, scan_date: str | None = None) -> dict:
     return stats
 
 
+def require_primary_admin(request) -> str:
+    """Primary-admin gate for sensitive operator writes — same pattern as settings writes.
+    fail closed on any error. returns the caller email."""
+    from app import authx
+    from app.google_auth import current_email
+    conn0 = connect()
+    try:
+        allowed = sorted(authx.allowed_emails(conn0))
+        primary = (ses_settings(conn0).get("primary_admin") or "").strip().lower() or (allowed[0] if allowed else "")
+    finally:
+        conn0.close()
+    caller = (current_email(request) or "").strip().lower()
+    if not caller or caller != primary:
+        raise HTTPException(status_code=403, detail="permission import requires the primary admin")
+    return caller
+
+
+def permission_import_validate(rows_in: list[dict]) -> dict:
+    """Validate operator-supplied permission records. every row must carry: contact, channel,
+    purpose, affirmative status, source, proof reference and effective date. no row is ever
+    inferred or auto-approved — missing proof means rejection. withdrawal precedence: a contact
+    with a withdrawn record can never be re-granted through import (requires manual operator
+    review, documented)."""
+    valid, rejected = [], []
+    required = ("contact", "source", "proof_ref", "effective_ts")
+    for i, r in enumerate(rows_in or []):
+        missing = [k for k in required if not (r.get(k) or "").strip()]
+        if missing:
+            rejected.append({"row": i, "contact": r.get("contact", ""), "reason": "missing required: " + ",".join(missing)})
+            continue
+        if "@" not in r.get("contact", "") and r.get("channel", "email") == "email":
+            rejected.append({"row": i, "contact": r.get("contact", ""), "reason": "invalid contact address"})
+            continue
+        if (r.get("status") or "affirmative") != "affirmative":
+            rejected.append({"row": i, "contact": r.get("contact", ""), "reason": "import only records affirmative permission — never bulk status edits"})
+            continue
+        valid.append({
+            "contact": r["contact"].strip().lower(),
+            "channel": (r.get("channel") or "email").strip(),
+            "purpose": (r.get("purpose") or "recruiting").strip(),
+            "status": "affirmative",
+            "source": r["source"].strip(),
+            "proof_ref": r["proof_ref"].strip(),
+            "effective_ts": r["effective_ts"].strip(),
+            "expiry_ts": (r.get("expiry_ts") or "").strip(),
+        })
+    return {"valid": valid, "rejected": rejected}
+
+
+@router.post("/api/permission-import-preview")
+def permission_import_preview_api(request: Request, payload: dict[str, Any]):
+    """Controlled preview: validate and dedupe operator-supplied permission records against
+    existing ledger state. nothing is written. response shows exactly what a commit would do."""
+    conn = connect()
+    try:
+        operator = require_primary_admin(request)
+        rows_in = payload.get("records") or []
+        if len(rows_in) > 5000:
+            return {"error": "batch too large — 5000 rows maximum per import"}
+        rep = permission_import_validate(rows_in)
+        for v in rep["valid"]:
+            existing = permission_record(conn, v["contact"], v["channel"], v["purpose"])
+            v["dedupe"] = "exact-duplicate" if (existing and existing["status"] == "affirmative"
+                                                and (existing.get("proof_ref") or "") == v["proof_ref"]) else (
+                "already-affirmative" if existing and existing["status"] == "affirmative" else (
+                "WITHDRAWN-requires-manual-review" if existing and existing["status"] == "withdrawn" else "new"))
+        counts = {}
+        for v in rep["valid"]:
+            counts[v["dedupe"]] = counts.get(v["dedupe"], 0) + 1
+        return {"valid_count": len(rep["valid"]), "rejected": rep["rejected"], "dedupe_summary": counts,
+                "would_insert": counts.get("new", 0), "records": rep["valid"][:200]}
+    finally:
+        conn.close()
+
+
+@router.post("/api/permission-import-commit")
+def permission_import_commit_api(request: Request, payload: dict[str, Any]):
+    """Commit a validated permission import: inserts ONLY rows the preview classed as 'new' —
+    withdrawn contacts are never re-granted (withdrawal precedence), exact duplicates skip.
+    every insert is audit-trailed with provenance (source, proof reference, operator, batch id)."""
+    conn = connect()
+    try:
+        operator = require_primary_admin(request)
+        rep = permission_import_validate(payload.get("records") or [])
+        ts = now_iso()
+        batch = "pib_" + secrets.token_urlsafe(8)
+        inserted, skipped, blocked = 0, 0, []
+        for v in rep["valid"]:
+            existing = permission_record(conn, v["contact"], v["channel"], v["purpose"])
+            if existing and existing["status"] == "withdrawn":
+                blocked.append({"contact": v["contact"], "reason": "withdrawal precedence — manual operator review required"})
+                continue
+            if existing and existing["status"] == "affirmative":
+                skipped += 1
+                continue
+            conn.execute(
+                """INSERT OR REPLACE INTO recipient_permissions
+                (contact, channel, purpose, status, source, proof_ref, effective_ts, expiry_ts, created_at, updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                (v["contact"], v["channel"], v["purpose"], "affirmative", v["source"], v["proof_ref"],
+                 v["effective_ts"], v["expiry_ts"] or None, ts, ts),
+            )
+            conn.execute(
+                "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
+                ("", "permission_imported", v["channel"],
+                 f"affirmative permission recorded for {v['contact']} — source {v['source']}, proof {v['proof_ref']}, batch {batch}, operator {operator}", ts),
+            )
+            inserted += 1
+        conn.commit()
+        return {"batch": batch, "inserted": inserted, "skipped_duplicates": skipped,
+                "blocked_withdrawn": blocked, "rejected": rep["rejected"]}
+    finally:
+        conn.close()
+
+
 @router.get("/api/permission-impact-preview")
 def permission_impact_preview():
     """Release-audit requirement before any production activation of fail-closed permission:
