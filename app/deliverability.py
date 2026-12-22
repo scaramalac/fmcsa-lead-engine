@@ -129,11 +129,19 @@ def daily_auth_check(conn, fire_alert=None):
         r = check_domain_auth(d)
         conn.execute("INSERT INTO domain_auth_checks(domain,spf,dkim,dmarc,checked_at) VALUES(?,?,?,?,?)",
                      (d, r["spf"], r["dkim"], r["dmarc"], r["checked_at"]))
-        problems = [f"{k}={r[k]}" for k in ("spf", "dmarc") if r[k] != "pass" and r[k]]
+        # google-workspace sender domains legitimately have no amazonses include — they
+        # never send through SES. only SES-identity domains are held to that bar.
+        is_ses_domain = bool(ses_dkim_tokens(d))
+        keys = ("spf", "dmarc") if is_ses_domain else ("dmarc",)
+        problems = [f"{k}={r[k]}" for k in keys if r[k] != "pass" and r[k]]
         r["problems"] = problems
         if problems and fire_alert:
-            fire_alert(conn, "domain_auth_failure", f"domain-auth-{d}",
-                       f"DNS auth failure for {d}: {', '.join(problems)}")
+            try:
+                from app.ses import ses_settings
+                fire_alert(conn, ses_settings(conn), "domain_auth_failure", f"domain-auth-{d}",
+                           f"DNS auth failure for {d}: {', '.join(problems)}")
+            except Exception:
+                pass
         report.append(r)
     conn.commit()
     return report
