@@ -1585,13 +1585,28 @@ def run_due_sending(payload: dict[str, Any], request: Request):
                 body = apply_compliance_footer(body, settings, unsubscribe_url(base, tracking_token))
                 # audit P0: manual due path through the same shared primitive — holds,
                 # permission, suppression, ledger. DispatchRefused skips this lead only.
+                _lid_due = logical_step_id(dot, lead["sequence_id"], int(step["step_order"] or 1))
                 try:
                     message_id = execute_authorized_submission(
                         conn, settings, client, recipient=email, subject=subject, body=body,
                         dot_number=dot, is_first_touch=int(step["step_order"] or 1) <= 1, queue_id=0,
                         account_dict=account_dict, tracking_token=tracking_token,
                         pixel_url=tracking_pixel_url(request, tracking_token),
-                        unsub_url=unsubscribe_url(base, tracking_token), extra_headers=hdrs2)
+                        unsub_url=unsubscribe_url(base, tracking_token), extra_headers=hdrs2,
+                        logical_id=_lid_due)
+                except DuplicateSubmissionRefused as dupe:
+                    # release audit 1: the logical identity says this step was already submitted —
+                    # skip quietly; never a second handoff. retire any still-pending matching row.
+                    conn.execute(
+                        "UPDATE send_queue SET status='cancelled',error='deduplicated — logical step already submitted',updated_at=? WHERE logical_id=? AND status IN ('pending','processing')",
+                        (now_iso(), _lid_due),
+                    )
+                    conn.commit()
+                    result["skipped"] += 1
+                    item["status"] = "skipped"
+                    item["reason"] = "already submitted (logical identity): " + str(dupe)[:120]
+                    result["items"].append(item)
+                    continue
                 except DispatchRefused as refused:
                     result["skipped"] += 1
                     item["status"] = "skipped"
@@ -1625,6 +1640,12 @@ def run_due_sending(payload: dict[str, Any], request: Request):
                     (new_status, int(step["step_order"]), follow_up, ts, ts, dot),
                 )
                 record_event(conn, dot, "email_sent", "email", step["template_id"], lead["sequence_id"], f"SES message {message_id}")
+                # release audit 1: retire the matching queued work — the manual path just performed
+                # this logical step, so any pending scheduler row for it must never hand off again.
+                conn.execute(
+                    "UPDATE send_queue SET status='cancelled',error='performed via manual-due path — retired',updated_at=? WHERE logical_id=? AND status IN ('pending','processing')",
+                    (ts, _lid_due),
+                )
                 result["sent"] += 1
                 item["status"] = "sent"
                 item["message_id"] = message_id
@@ -3067,11 +3088,39 @@ PERMANENT_SMTP_RE = __import__("re").compile(
 AUTH_ERROR_RE = __import__("re").compile(r"authentication (failed|error)|invalid credentials|access denied|535|account disabled", __import__("re").I)
 
 
+def logical_step_id(dot_number: str, sequence_id, step_order) -> str:
+    """Release audit 1 — durable logical message identity for sequence steps: the intended step
+    within a specific enrollment (dot+sequence) and recipient. ONE identity shared by the worker,
+    the scheduler, manual-due, immediate-manual, retries and broadcasts. deliberately separate
+    from queue row ids (recyclable) and per-attempt correlation ids (per-try). legitimate later
+    steps differ by step_order, so they are distinct identities — subsequent steps send normally."""
+    import hashlib
+    raw = f"{(dot_number or '').strip().lower()}|{int(sequence_id or 0)}|{int(step_order or 0)}"
+    return "ls_" + hashlib.sha256(raw.encode()).hexdigest()[:28]
+
+
+def _ensure_logical_id_columns(conn) -> None:
+    for table in ("send_queue", "send_attempts"):
+        try:
+            cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+            if "logical_id" not in cols:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN logical_id TEXT NOT NULL DEFAULT ''")
+                conn.commit()
+        except Exception:
+            pass
+
+
+class HandoffCompletedError(Exception):
+    """The provider handoff COMPLETED (acceptance observed or plausibly observed) but a local
+    persistence step after it failed. the send is factually uncertain: never classify as
+    pre-submission, never auto-retry — quarantine for reconciliation."""
+
+
 def execute_authorized_submission(conn, settings, client, *, recipient: str, subject: str, body: str,
                                   dot_number: str = "", is_first_touch: bool = False, queue_id: int = 0,
                                   account_dict: dict | None = None, tracking_token: str = "",
                                   pixel_url: str = "", unsub_url: str = "", click_base: str = "",
-                                  extra_headers: dict | None = None, campaign_id=None) -> str:
+                                  extra_headers: dict | None = None, campaign_id=None, logical_id: str = "") -> str:
     """Independent-audit P0 — THE single marketing submission primitive. Every path (worker,
     immediate manual, manual-due, campaigns, retries) must hand off through here:
     1. unified dispatch gate evaluated immediately before handoff (current settings, not cached)
@@ -3095,10 +3144,24 @@ def execute_authorized_submission(conn, settings, client, *, recipient: str, sub
         raise DispatchRefused(dec["rule"] + ": " + dec.get("reason", ""))
     if queue_id and submission_already_evidenced(conn, queue_id):
         raise DuplicateSubmissionRefused("prior submission evidence exists for queue row " + str(queue_id))
+    _ensure_logical_id_columns(conn)
+    if logical_id:
+        # the durable logical identity is authoritative even when no queue row exists (manual
+        # paths historically passed queue_id=0 — never a substitute for identity). prior accepted
+        # or UNFINISHED evidence for this logical step forbids another handoff on any path.
+        try:
+            ev = conn.execute(
+                "SELECT 1 FROM send_attempts WHERE logical_id=? AND (outcome='accepted' OR finished_at IS NULL) LIMIT 1",
+                (logical_id,),
+            ).fetchone()
+        except Exception:
+            raise DuplicateSubmissionRefused("attempt ledger unreadable — fail closed for logical identity " + logical_id)
+        if ev:
+            raise DuplicateSubmissionRefused("prior submission evidence exists for logical identity " + logical_id)
     corr = secrets.token_urlsafe(12)
     cur = conn.execute(
-        "INSERT INTO send_attempts(queue_id,correlation_id,attempt_n,recipient,started_at) VALUES(?,?,?,?,?)",
-        (queue_id or 0, corr, 1, recipient or "", now_iso()),
+        "INSERT INTO send_attempts(queue_id,correlation_id,attempt_n,recipient,started_at,logical_id) VALUES(?,?,?,?,?,?)",
+        (queue_id or 0, corr, 1, recipient or "", now_iso(), logical_id or ""),
     )
     conn.commit()
     attempt_id = cur.lastrowid
@@ -3110,6 +3173,7 @@ def execute_authorized_submission(conn, settings, client, *, recipient: str, sub
         # caller classifies; the attempt close happens in the caller's error path where the
         # error text is known. re-raise with the attempt id attached for exactly that purpose.
         raise
+    close_error = None
     for close_try in range(4):
         try:
             conn.execute(
@@ -3117,12 +3181,25 @@ def execute_authorized_submission(conn, settings, client, *, recipient: str, sub
                 (now_iso(), message_id or "", attempt_id),
             )
             conn.commit()
+            close_error = None
             break
         except sqlite3.OperationalError as lock_exc:
             if "locked" in str(lock_exc) and close_try < 3:
                 time.sleep(0.3 * (close_try + 1))
+                close_error = lock_exc
             else:
-                raise
+                close_error = lock_exc
+                break
+        except Exception as persist_exc:
+            close_error = persist_exc
+            break
+    if close_error is not None:
+        # release audit 1: the provider HAS accepted — a missing local acknowledgement write
+        # must never authorize another submission. raise the dedicated post-handoff signal so
+        # every error path quarantines as uncertain instead of classifying pre-submission.
+        raise HandoffCompletedError(
+            f"provider accepted (message id {message_id or 'unknown'}) but acceptance persistence failed: {close_error}"
+        ) from close_error
     return message_id
 
 
@@ -3795,15 +3872,34 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     # spec 02.2: persist a durable attempt + correlation id BEFORE network submission
                     # and commit it — a crash mid-handoff leaves evidence the recovery policy reads;
                     # the commit also avoids holding the SQLite write transaction during network I/O.
+                    _ensure_logical_id_columns(conn)
+                    _lid = logical_step_id(claim["dot_number"], claim["sequence_id"], claim["step_order"]) if claim["sequence_id"] else ""
+                    if _lid:
+                        # release audit 1: the logical identity guard applies inside the worker too —
+                        # a manual submission of the same step leaves evidence the worker must respect
+                        _lev = conn.execute(
+                            "SELECT 1 FROM send_attempts WHERE logical_id=? AND (outcome='accepted' OR finished_at IS NULL) LIMIT 1",
+                            (_lid,),
+                        ).fetchone()
+                        if _lev:
+                            conn.execute(
+                                "UPDATE send_queue SET status='uncertain',error=?,updated_at=? WHERE id=?",
+                                ("[uncertain_handoff] logical-identity evidence exists — duplicate handoff refused, reconcile via /api/reconciliation", now_iso(), claim["id"]),
+                            )
+                            conn.commit()
+                            item.update({"status": "uncertain", "note": "logical-identity evidence — handoff refused"})
+                            processed.append(item)
+                            continue
                     _corr = secrets.token_urlsafe(12)
                     cur_att = conn.execute(
-                        "INSERT INTO send_attempts(queue_id,correlation_id,attempt_n,recipient,started_at) VALUES(?,?,?,?,?)",
-                        (claim["id"], _corr, int(claim["attempts"] or 1), claim["recipient"] or "", now_iso()),
+                        "INSERT INTO send_attempts(queue_id,correlation_id,attempt_n,recipient,started_at,logical_id) VALUES(?,?,?,?,?,?)",
+                        (claim["id"], _corr, int(claim["attempts"] or 1), claim["recipient"] or "", now_iso(), _lid),
                     )
                     conn.commit()
                     _attempt_id = cur_att.lastrowid
                     message_id = send_email(client, settings, claim["recipient"], final_subject, final_body, pixel_url, unsub_url, account_dict, click_base, first_send=int(claim["step_order"] or 0) <= 1, extra_headers=hdrs)
                     _closed = False
+                    _close_err = None
                     for _close_try in range(4):
                         try:
                             conn.execute(
@@ -3812,12 +3908,24 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                             )
                             conn.commit()
                             _closed = True
+                            _close_err = None
                             break
                         except sqlite3.OperationalError as lock_exc:
                             if "locked" in str(lock_exc) and _close_try < 3:
                                 time.sleep(0.3 * (_close_try + 1))
+                                _close_err = lock_exc
                             else:
-                                raise
+                                _close_err = lock_exc
+                                break
+                        except Exception as persist_exc:
+                            _close_err = persist_exc
+                            break
+                    if not _closed and _close_err is not None:
+                        # release audit 1: the provider HAS accepted — a failed acceptance write is
+                        # a post-handoff persistence failure, never a pre-submission error.
+                        raise HandoffCompletedError(
+                            f"provider accepted (message id {message_id or 'unknown'}) but acceptance persistence failed: {_close_err}"
+                        ) from _close_err
                     # acceptance evidence is now durable independently of everything below —
                     # a lock in record_accepted_send can never erase proof the provider said yes.
                 except SuppressedRecipient as supp:
@@ -3887,17 +3995,43 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     pass
                 attempts = int(claim["attempts"] or 1)
                 err_class, retryable_class, backoff_min = classify_send_error(error)
+                ts = now_iso()  # quarantine paths below use ts — must exist before any of them
+                # release audit 1: three-way classification, ordering safety-critical.
+                # (a) HandoffCompletedError — acceptance OBSERVED, persistence after it failed:
+                #     the attempt stays open as durable uncertain evidence, never closed, never retried.
+                # (b) error text classifies as uncertain-handoff (timeout/reset after bytes may have
+                #     reached the provider): the open attempt stays open — it IS the evidence.
+                # (c) PROVEN-SAFE failures (rejected before acceptance — 421/refused/permanent):
+                #     the current attempt closes with its outcome and normal retry rules apply.
+                # evidence evaluation excludes the CURRENT open attempt: an unfinished attempt opened
+                # for the very submission that just failed is not independent evidence of a prior handoff.
+                _post_handoff = isinstance(exc, HandoffCompletedError)
+                _cur_att_row = conn.execute(
+                    "SELECT max(id) mid FROM send_attempts WHERE queue_id=? AND finished_at IS NULL",
+                    (claim["id"],),
+                ).fetchone()
+                _cur_att = int(_cur_att_row["mid"] or 0) if _cur_att_row else 0
                 try:
-                    conn.execute(
-                        "UPDATE send_attempts SET finished_at=?,outcome=?,error=? WHERE id=(SELECT max(id) FROM send_attempts WHERE queue_id=?) AND finished_at IS NULL",
-                        (now_iso(), "uncertain" if err_class == "uncertain_handoff" else "pre_submission_error", error[:400], claim["id"]),
-                    )
+                    _other_ev = conn.execute(
+                        "SELECT 1 FROM send_attempts WHERE queue_id=? AND id!=? AND (outcome='accepted' OR finished_at IS NULL) LIMIT 1",
+                        (claim["id"], _cur_att),
+                    ).fetchone()
                 except Exception:
-                    pass
+                    _other_ev = True  # unreadable ledger fails closed
+                _uncertain_text = err_class == "uncertain_handoff"
+                _evidenced = _post_handoff or bool(_other_ev) or _uncertain_text
+                if not _evidenced:
+                    try:
+                        conn.execute(
+                            "UPDATE send_attempts SET finished_at=?,outcome=?,error=? WHERE id=? AND finished_at IS NULL",
+                            (now_iso(), "pre_submission_error", error[:400], _cur_att),
+                        )
+                    except Exception:
+                        pass
                 # independent-audit P0: if the attempt ledger shows acceptance evidence for this
                 # row (the handoff succeeded but downstream persistence failed — lock, crash),
                 # every retry decision is void. quarantine; reconciliation owns the truth.
-                if submission_already_evidenced(conn, claim["id"]):
+                if _evidenced:
                     try:
                         conn.execute(
                             "UPDATE send_queue SET status='uncertain',error=?,updated_at=? WHERE id=?",
@@ -3917,7 +4051,6 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                 # permanent/auth failures never retry regardless of count
                 max_attempts = 5 if err_class in ("provider_throttle", "capacity") else 3
                 retry = retryable_class and attempts < max_attempts
-                ts = now_iso()
                 if "remaining daily capacity" in error:
                     retry_dt = datetime.utcnow().replace(microsecond=0) + timedelta(minutes=random.randint(40, 60))
                     conn.execute(
@@ -4198,10 +4331,23 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
                         scheduled = iso_z(target)
                 except Exception:
                     pass
-            conn.execute(
-                "INSERT INTO send_queue(dot_number,template_id,sequence_id,step_order,recipient,subject,body,status,scheduled_at,attempts,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,'pending',?,0,'',?,?)",
-                (lead["dot_number"], variant_id, lead["sequence_id"], int(step["step_order"]), email, subject, body, scheduled, ts, ts),
+            # release audit 1: atomic ownership of the logical step identity. the insert itself
+            # carries the dedupe — a queue row or attempt ledger evidence (accepted OR unfinished,
+            # including quarantined uncertain work) for the same logical step forbids a second row,
+            # across scheduler cycles, worker restarts and lease expiry. queue rows being cancelled
+            # or sent do not block: a legitimately new later step has a different identity.
+            _ensure_logical_id_columns(conn)
+            lid = logical_step_id(lead["dot_number"], lead["sequence_id"], int(step["step_order"]))
+            cur_ins = conn.execute(
+                """INSERT INTO send_queue(dot_number,template_id,sequence_id,step_order,recipient,subject,body,status,scheduled_at,attempts,error,created_at,updated_at,logical_id)
+                   SELECT ?,?,?,?,?,?,?,'pending',?,0,'',?,?,?
+                   WHERE NOT EXISTS (SELECT 1 FROM send_queue sq WHERE sq.logical_id=? AND sq.status IN ('pending','processing','uncertain'))
+                     AND NOT EXISTS (SELECT 1 FROM send_attempts sa WHERE sa.logical_id=? AND (sa.outcome='accepted' OR sa.finished_at IS NULL))""",
+                (lead["dot_number"], variant_id, lead["sequence_id"], int(step["step_order"]), email, subject, body, scheduled, ts, ts, lid,
+                 lid, lid),
             )
+            if cur_ins.rowcount < 1:
+                continue
             added += 1
         if added:
             conn.commit()

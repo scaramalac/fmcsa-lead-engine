@@ -14,6 +14,14 @@ from test_lifecycle_e2e import env  # reuse the repository's temporary DB fixtur
 
 
 
+def grant_all_fixture_leads(db, registry):
+    """Targeted documented synthetic permission for every lead currently in the fixture registry —
+    positive-path tests call this immediately before enrollment; negative fixtures never do,
+    which keeps them isolated from grants exactly as the audit requires."""
+    for r in registry.execute("select email_address from leads where email_address != ''").fetchall():
+        grant_synthetic_permission(db, r[0])
+
+
 def grant_synthetic_permission(db, contact: str, channel: str = "email") -> None:
     """Documented synthetic permission for positive-path tests (release acceptance criteria:
     'Positive-path tests use documented synthetic permission'). Source is honestly labeled —
@@ -48,18 +56,6 @@ def audit(env, monkeypatch):
     registry.row_factory = sqlite3.Row
     registry.execute("update leads set email_address=lower(dot_number)||'@example.com'")
     registry.commit()
-    # documented synthetic permission for every fixture lead — upstream of ALL enrollment,
-    # per the release-audit instruction (positive fixtures grant before enrollment). negative
-    # fixtures delete or mutate these rows explicitly, which keeps them isolated.
-    _ts = s.now_iso() if hasattr(s, "now_iso") else "2026-01-01T00:00:00Z"
-    for _r in registry.execute("select email_address from leads where email_address != ''").fetchall():
-        db.execute(
-            """INSERT OR REPLACE INTO recipient_permissions
-            (contact, channel, purpose, status, source, proof_ref, effective_ts, created_at, updated_at)
-            VALUES (?, 'email', 'recruiting', 'affirmative', 'synthetic-test', 'offline-fixture', ?, ?, ?)""",
-            (_r[0].lower(), _ts, _ts, _ts),
-        )
-    db.commit()
     calls = []
 
     class Provider:
@@ -174,6 +170,7 @@ def test_preview_and_actual_withdrawn_only(audit):
     a.s.save_settings(dict(aq_share_active="0", aq_share_pending="0",
                            aq_share_inactive="0", aq_share_other="0", aq_share_withdrawn="100"))
     sim = a.s.allocation_simulator()
+    grant_all_fixture_leads(a.db, a.reg)
     added = a.s.auto_queue_leads()
     print("projected", sim["total_projected"], "actual", added)
     assert sim["total_projected"] == added == 1
@@ -203,6 +200,7 @@ def test_queue_skips_unusable_first_24(audit):
     a = audit
     a.reg.execute("delete from leads where dot_number!='A1'")
     a.reg.commit()
+    grant_all_fixture_leads(a.db, a.reg)
     assert a.s.auto_queue_leads() == 1
     a.db.execute("update outreach_leads set next_follow_up='2001-01-02'")
     for i in range(24):
@@ -233,6 +231,7 @@ def test_qualify_with_full_registry_fields(audit):
     score = a.s.qualification_score(a.db, full)["score"]
     assert score > 80
     a.s.save_settings({"qual_min_score":"80"})
+    grant_all_fixture_leads(a.db, a.reg)
     added = a.s.auto_queue_leads()
     print("full score", score, "minimum 80", "enrolled", added)
     assert added == 1
@@ -310,6 +309,7 @@ def test_preview_honors_daily_enrollment_ceiling(audit):
     a = audit
     a.s.save_settings({"auto_queue_daily":"1"})
     preview = a.s.allocation_simulator()
+    grant_all_fixture_leads(a.db, a.reg)
     actual = a.s.auto_queue_leads()
     print("daily limit 1, preview", preview["total_projected"], "actual", actual)
     assert preview["total_projected"] == actual == 1
@@ -366,6 +366,7 @@ def test_campaign_selected_sequence_honored(audit):
                 select 888,1,'email',id from templates where channel='email' and active=1 limit 1""")
     a.db.execute("insert into campaigns(name,active,statuses_include,sequence_id) values('Alternate',1,'active',888)")
     a.db.commit()
+    grant_all_fixture_leads(a.db, a.reg)
     a.s.auto_queue_leads()
     r = a.db.execute("select campaign_id,sequence_id from outreach_leads where dot_number='A1'").fetchone()
     assert r["campaign_id"]
