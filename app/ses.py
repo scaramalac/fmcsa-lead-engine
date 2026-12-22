@@ -7694,7 +7694,22 @@ def allocation_simulator(share_active: int | None = None, share_pending: int | N
         _fine_to_share = {"active": "active", "pending": "pending", "inactive": "inactive",
                           "withdrawn": "other", "revoked": "other", "suspended": "other",
                           "none": "other", "other": "other"}
-        enabled_keys = {_fine_to_share[fk] for fk in _fine_to_share if status_targeting_enabled(conn, fk)}
+        # mirror the enrollment engine's fine mode: any aq_share_<fine> override switches
+        # the simulation to per-status granularity so previews match production behavior
+        fine_mode = any((get_setting(conn, "aq_share_" + fk) or "").strip()
+                        for fk in ("withdrawn", "revoked", "suspended", "none"))
+        if fine_mode:
+            fine_share_vals = {}
+            for fk in ("withdrawn", "revoked", "suspended", "none", "other"):
+                try:
+                    fine_share_vals[fk] = max(0, int((get_setting(conn, "aq_share_" + fk) or "").strip() or 0))
+                except Exception:
+                    fine_share_vals[fk] = 0
+            shares = {fk: (shares.get(fk, 0) if fk in ("active", "pending", "inactive") else fine_share_vals.get(fk, 0))
+                      for fk in _fine_to_share}
+            enabled_keys = {fk for fk in _fine_to_share if status_targeting_enabled(conn, fk)}
+        else:
+            enabled_keys = {_fine_to_share[fk] for fk in _fine_to_share if status_targeting_enabled(conn, fk)}
         inventory = {}
         # same qualification predicates as the targeting endpoint: single-truck,
         # business-qualified, has email — exact-match authority statuses summed
@@ -7704,6 +7719,7 @@ def allocation_simulator(share_active: int | None = None, share_pending: int | N
             "withdrawn": "withdrawn", "revoked": "revoked", "suspended": "suspended",
         }
         totals = {"active": 0, "pending": 0, "inactive": 0, "other": 0}
+        per_fine_inv = {}
         for fine, st in fine_conds.items():
             sk = fine if fine in ("active", "pending", "inactive") else "other"
             try:
@@ -7715,6 +7731,7 @@ def allocation_simulator(share_active: int | None = None, share_pending: int | N
                        AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)""" % st
                 ).fetchone()[0] or 0)
                 totals[sk] += n
+                per_fine_inv[fine] = n
             except Exception:
                 pass
         # 'none' + unknown classifications also belong to 'other'
@@ -7730,10 +7747,26 @@ def allocation_simulator(share_active: int | None = None, share_pending: int | N
         except Exception:
             pass
         inventory = totals
+        if fine_mode:
+            # split the none-vs-unknown tail so per-status preview matches production keys
+            try:
+                n_none = int(conn.execute(
+                    """SELECT count(*) FROM fmcsa.leads l
+                       WHERE l.has_email=1 AND l.power_units=1 AND l.fit_category IN ('high_confidence','qualified')
+                       AND coalesce(l.authority_status,'') = ''
+                       AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
+                       AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)"""
+                ).fetchone()[0] or 0)
+            except Exception:
+                n_none = 0
+            per_fine_inv["none"] = n_none
+            per_fine_inv["other"] = max(0, totals["other"] - sum(per_fine_inv.get(f, 0) for f in ("withdrawn", "revoked", "suspended")) - n_none)
+            inventory = {fk: per_fine_inv.get(fk, 0) for fk in _fine_to_share}
         result = compute_allocation(shares, enabled_keys, target, inventory)
         result["capacity"] = total_cap
         result["as_of"] = now_iso()
         result["whatif"] = whatif
+        result["fine_mode"] = fine_mode
         return result
     finally:
         conn.close()
