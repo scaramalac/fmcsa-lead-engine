@@ -4790,6 +4790,18 @@ def scan_opportunities(conn, scan_date: str | None = None) -> dict:
     return stats
 
 
+@router.get("/api/reconciliation")
+def reconciliation_api(since: str = "", until: str = ""):
+    """Spec 06: operator exceptions view — last 24 hours by default, selectable windows."""
+    from app.reconcile import reconcile_window
+    conn = connect()
+    try:
+        ensure_fmcsa_attached(conn)
+        return reconcile_window(conn, since=since, until=until)
+    finally:
+        conn.close()
+
+
 @router.post("/api/import/recruiting-csv")
 def import_recruiting_csv(payload: dict[str, Any]):
     """Spec 07C: validated CSV import boundary. preview by default — commit only explicit.
