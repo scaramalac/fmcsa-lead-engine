@@ -6546,7 +6546,7 @@ def list_replies(limit: int = 50):
                          AND NOT EXISTS (SELECT 1 FROM sent_messages sm99 WHERE sm99.dot_number=r.dot_number AND sm99.step_order=99 AND sm99.created_at > r.created_at)
                          THEN 1 ELSE 0 END) positive_unworked
             FROM replies r LEFT JOIN fmcsa.leads l ON l.dot_number=r.dot_number
-            ORDER BY r.id DESC LIMIT ?
+            ORDER BY positive_unworked DESC, r.id DESC LIMIT ?
             """,
             (limit,),
         )

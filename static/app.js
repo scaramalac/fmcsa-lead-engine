@@ -1522,7 +1522,8 @@ async function loadSesReplies() {
       return;
     }
     els.sesReplies.innerHTML = rows.map(r => `
-      <div class="reply-row" data-reply-id="${r.id}" data-classification="${esc(r.classification || "")}">
+      <div class="reply-row${r.positive_unworked ? ' reply-row-unworked' : ''}" data-reply-id="${r.id}" data-classification="${esc(r.classification || "")}">
+        ${r.positive_unworked ? '<div class="unworked-tag">⚠ positive — waiting for your response</div>' : ''}
         <div class="reply-meta">${esc(fmtCT(r.created_at, true) + ' CT')} · ${esc(r.sender)}${r.company_name ? ' · ' + esc(r.company_name) : ''}${r.classification ? ' · <strong>' + esc(r.classification) + '</strong>' : ''}</div>
         <div class="reply-context">${[r.lead_phone ? esc(fmtPhone(r.lead_phone)) : '', r.lead_cell ? 'cell ' + esc(fmtPhone(r.lead_cell)) : '', r.lead_trucks ? r.lead_trucks + ' truck' + (r.lead_trucks > 1 ? 's' : '') : '', r.lead_state || '', r.opens ? r.opens + ' open' + (r.opens > 1 ? 's' : '') + ' of ' + r.sends + ' sent' : r.sends ? r.sends + ' sent, no opens' : ''].filter(Boolean).join(' · ')}</div>
         <div class="reply-body">${esc(r.subject || '(no subject)')} — ${esc(r.snippet || '')}</div>

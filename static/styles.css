@@ -1083,3 +1083,6 @@ html.dark .settings-ro-notice{background:linear-gradient(90deg,rgba(217,119,6,.1
 .ops-banner .ob-item{white-space:nowrap}
 @media (max-width:700px){.ops-banner{font-size:11.5px;padding:6px 10px;gap:6px}}
 @media (prefers-color-scheme:dark){.ops-banner.ok{color:#6ee7b7}.ops-banner.warn{color:#fcd34d}.ops-banner.crit{color:#fca5a5}}
+
+.reply-row-unworked { border-left: 3px solid var(--danger, #c62828); background: color-mix(in srgb, var(--danger, #c62828) 5%, transparent); }
+.unworked-tag { font-size: 11px; font-weight: 700; color: var(--danger, #c62828); margin-bottom: 4px; text-transform: uppercase; letter-spacing: .3px; }
