@@ -1423,11 +1423,47 @@ async function loadSesAnalytics() {
     h += `<div class="ana-sec ana-foot">Totals: ${t.sent || 0} sent · ${t.opened || 0} opened · ${t.total_opens || 0} total opens · ${t.clicked || 0} clicked · ${t.replied || 0} replied · ${t.bounced || 0} bounced &nbsp;·&nbsp; Queue: ${q.pending || 0} pending · ${q.sent || 0} sent · ${q.cancelled || 0} cancelled · ${q.failed || 0} failed</div>`;
 
     els.sesAnalytics.innerHTML = h;
+    renderDomainHealthSection().catch(() => {});
     if ($('probeHistory')) loadProbeHistory(1).catch(() => {});
     loadOpenHeatmap().catch(() => {});
   } catch (e) {
     els.sesAnalytics.textContent = e.message;
   }
+}
+
+// spec phase 8: per-domain deliverability health dashboard section — auth (SPF/DKIM/
+// DMARC vs real SES selectors), bounce/complaint/unsub rates from real send events,
+// probe placement, confidence, concrete remediation. read-only diagnostics.
+async function renderDomainHealthSection() {
+  try {
+    if (!els.sesAnalytics) return;
+    const d = await fetchJson('/api/ses/domain-health');
+    const doms = (d && d.domains) || [];
+    if (!doms.length) return;
+    const ok = v => v === 'pass' ? '<span style="color:var(--success,#2e7d32)">✓</span>' : v ? '<span style="color:var(--danger,#c62828)" title="' + esc(String(v)) + '">✗</span>' : '<span class="muted">—</span>';
+    const rate = (v, thresh) => v == null ? '<span class="muted">—</span>' : `<span style="${v >= thresh ? 'color:var(--danger,#c62828);font-weight:600' : ''}">${v}%</span>`;
+    let rows = '';
+    doms.forEach(x => {
+      const probes = x.probe_total ? `${x.probe_inbox}/${x.probe_total} inbox` : '<span class="muted">—</span>';
+      const rem = (x.remediation || []).length ? `<div class="ana-note" style="text-align:left">⚠ ${esc(x.remediation.join(' · '))}</div>` : '';
+      rows += `<tr><td style="text-align:left">${esc(x.domain)}${rem}</td><td>${ok(x.spf)}</td><td>${ok(x.dkim)}</td><td>${ok(x.dmarc)}</td>`
+        + `<td>${x.sent_30d || 0}</td><td>${rate(x.bounce_rate, 3)}</td><td>${rate(x.complaint_rate, 0.1)}</td><td>${x.unsub_rate != null ? x.unsub_rate + '%' : '—'}</td>`
+        + `<td>${probes}</td><td class="ana-note">${x.monitoring_confidence || 'low'}</td></tr>`;
+    });
+    const sec = document.createElement('div');
+    sec.className = 'ana-sec';
+    sec.innerHTML = '<h4>Domain health — deliverability diagnostics</h4>'
+      + '<table class="ana-table"><thead><tr><th style="text-align:left">Domain</th><th>SPF</th><th>DKIM</th><th>DMARC</th><th>Sent 30d</th><th>Bounce</th><th>Complaint</th><th>Unsub</th><th>Probes</th><th>Confidence</th></tr></thead><tbody>'
+      + rows + '</tbody></table>'
+      + '<div class="ana-note">Auth statuses come from the daily check against the domains\' real SES DKIM selectors. Rates are computed from actual send events, trailing 30 days. Complaint threshold 0.1% (AWS "under review" level), bounce 3%. This is technical diagnostics — never marketing data.</div>';
+    // insert right after the probes section if present, else append
+    const probeSec = els.sesAnalytics.querySelector('#probeHistory');
+    if (probeSec && probeSec.closest('.ana-sec')) {
+      probeSec.closest('.ana-sec').after(sec);
+    } else {
+      els.sesAnalytics.appendChild(sec);
+    }
+  } catch (e) { /* additive */ }
 }
 
 async function loadSesDomains() {
