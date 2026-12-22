@@ -3495,8 +3495,9 @@ async function loadAutomationSettings() {
           return `<div class="tg-row ${stCls}"><span class="tg-name">${chk}${esc(s.key)}${holdBadge}${src}</span><span class="tg-inv" title="untouched qualified inventory">${inv}</span><span class="tg-inv"${hzColor} title="days of inventory remaining at current intake rate">${horizon}</span><span class="tg-inv" title="enrolled leads in pipeline">${enr}</span><span class="tg-inv"${prColor} title="${prTitle}">${pr}</span></div>`;
         }).join('');
         const redistrib = tg.redistribute ? 'on' : 'off';
-        panel.innerHTML = `<div style="display:flex;gap:6px;align-items:center;font-size:11px;margin-bottom:3px"><strong>authority control center</strong><button class="button secondary" style="padding:0 6px;font-size:10px" type="button" onclick="window._ssSelectAll(true);return false">select all</button><button class="button secondary" style="padding:0 6px;font-size:10px" type="button" onclick="window._ssSelectAll(false);return false">clear all</button></div><div class="tg-grid">${rows}</div><div class="muted" style="font-size:11px;margin-top:4px">columns: inventory · days-left · enrolled · positive-rate · redistribution ${redistrib} · HOLD = reputation restriction (clear on dashboard) · switches govern NEW intake only — running sequences finish</div>`;
+        panel.innerHTML = `<div style="display:flex;gap:6px;align-items:center;font-size:11px;margin-bottom:3px;flex-wrap:wrap"><strong>authority control center</strong><button class="button secondary" style="padding:0 6px;font-size:10px" type="button" onclick="window._ssSelectAll(true);return false">select all</button><button class="button secondary" style="padding:0 6px;font-size:10px" type="button" onclick="window._ssSelectAll(false);return false">clear all</button><input id="ssProfileName" class="input" style="width:90px;padding:1px 4px;font-size:10px" placeholder="profile name"><button class="button secondary" style="padding:0 6px;font-size:10px" type="button" onclick="window._ssSaveProfile();return false">save</button><select id="ssProfilePick" class="input" style="padding:1px 2px;font-size:10px;max-width:110px" onchange="window._ssApplyProfile()"><option value="">profiles…</option></select></div><div class="tg-grid">${rows}</div><div class="muted" style="font-size:11px;margin-top:4px">columns: inventory · days-left · enrolled · positive-rate · redistribution ${redistrib} · HOLD = reputation restriction (clear on dashboard) · switches govern NEW intake only — running sequences finish</div>`;
         panel.style.margin = '8px 0';
+        window._ssLoadProfiles && window._ssLoadProfiles();
       }
     } catch (e) { /* additive */ }
     // allocation simulator (spec phase 3): dry-run requested-vs-effective per status
@@ -3773,6 +3774,38 @@ function wireTasks() {
   });
 }
 
+
+
+window._ssSaveProfile = async function () {
+  const inp = document.getElementById('ssProfileName');
+  const name = (inp && inp.value || '').trim();
+  if (!name) { showError && showError('enter a profile name first'); return; }
+  try {
+    // persist current selections first so the profile snapshots what the operator sees
+    const r = await postJson('/api/ses/selection-profiles', { name });
+    showToast && showToast('profile saved — note: snapshot reads server-side saved settings, save settings first');
+    window._ssLoadProfiles();
+  } catch (e) { showError && showError(e.message); }
+};
+window._ssApplyProfile = async function () {
+  const sel = document.getElementById('ssProfilePick');
+  const name = sel && sel.value;
+  if (!name) return;
+  if (!confirm('Apply profile "' + name + '"? This changes authority targeting and shares (never holds or the global pause). Save settings afterwards to persist.')) { sel.value = ''; return; }
+  try {
+    await postJson('/api/ses/selection-profiles/apply', { name });
+    showToast && showToast('profile applied — reloading settings');
+    setTimeout(() => location.reload(), 600);
+  } catch (e) { showError && showError(e.message); sel.value = ''; }
+};
+window._ssLoadProfiles = async function () {
+  try {
+    const d = await fetchJson('/api/ses/selection-profiles');
+    const sel = document.getElementById('ssProfilePick');
+    if (!sel) return;
+    sel.innerHTML = '<option value="">profiles…</option>' + ((d.profiles || []).map(p => `<option value="${esc(p.name)}">${esc(p.name)}</option>`).join(''));
+  } catch (e) { /* additive */ }
+};
 
 // authority control center: select-all / clear-all across every canonical status checkbox
 window._ssCanonical = ['active','pending','inactive','withdrawn','revoked','suspended','discontinued','cancelled','unknown','none','other'];

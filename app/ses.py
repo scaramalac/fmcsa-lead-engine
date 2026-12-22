@@ -3066,6 +3066,116 @@ class DuplicateSubmissionRefused(Exception):
     pass
 
 
+SELECTION_PROFILE_KEYS = (
+    ["send_status_" + k for k in ("active", "pending", "inactive", "withdrawn", "revoked", "suspended",
+                                   "discontinued", "cancelled", "unknown", "none", "other")]
+    + ["aq_share_" + k for k in ("active", "pending", "inactive", "other", "withdrawn", "revoked", "suspended", "none")]
+    + ["aq_redistribute", "seq_for_status_" + "active"]
+)
+
+
+def _selection_snapshot(conn) -> dict:
+    """Current targeting selection as a portable dict — statuses, shares, redistribution,
+    sequence mappings. Deliberately EXCLUDES holds and the global pause: safety state is
+    never part of a selection profile."""
+    snap: dict = {}
+    keys = ["send_status_" + k for k in ("active", "pending", "inactive", "withdrawn", "revoked", "suspended",
+                                          "discontinued", "cancelled", "unknown", "none", "other")]
+    keys += ["aq_share_" + k for k in ("active", "pending", "inactive", "other", "withdrawn", "revoked", "suspended", "none")]
+    keys += ["aq_redistribute"]
+    keys += ["seq_for_status_" + k for k in ("active", "pending", "inactive", "withdrawn", "revoked", "none", "other")]
+    for k in keys:
+        try:
+            v = get_setting(conn, k)
+            if v not in (None, ""):
+                snap[k] = v
+        except Exception:
+            pass
+    return snap
+
+
+def save_selection_profile(conn, name: str) -> bool:
+    """Save the current targeting selection as a named profile."""
+    name = (name or "").strip()[:60]
+    if not name:
+        return False
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS selection_profiles(name TEXT PRIMARY KEY, snapshot TEXT, created_at TEXT, updated_at TEXT)"
+    )
+    ts = now_iso()
+    conn.execute(
+        "INSERT OR REPLACE INTO selection_profiles(name,snapshot,created_at,updated_at) VALUES(?,?,coalesce((SELECT created_at FROM selection_profiles WHERE name=?),?),?)",
+        (name, json.dumps(_selection_snapshot(conn)), name, ts, ts),
+    )
+    conn.commit()
+    return True
+
+
+def list_selection_profiles(conn) -> list:
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS selection_profiles(name TEXT PRIMARY KEY, snapshot TEXT, created_at TEXT, updated_at TEXT)"
+        )
+        return [dict(r) for r in conn.execute("SELECT name, created_at, updated_at FROM selection_profiles ORDER BY name").fetchall()]
+    except Exception:
+        return []
+
+
+def apply_selection_profile(conn, name: str) -> bool:
+    """Apply a saved profile to live targeting settings. NEVER touches holds, the global
+    pause, or any safety state — those are operator decisions independent of targeting."""
+    try:
+        row = conn.execute("SELECT snapshot FROM selection_profiles WHERE name=?", ((name or "").strip(),)).fetchone()
+    except Exception:
+        return False
+    if not row:
+        return False
+    try:
+        snap = json.loads(row["snapshot"] or "{}")
+    except Exception:
+        return False
+    ts = now_iso()
+    for k, v in snap.items():
+        if k.startswith("status_hold_") or k == "sending_paused":
+            continue  # belt-and-suspenders: safety keys never apply even if hand-edited in
+        conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES(?,?,?)", (k, str(v), ts))
+    conn.commit()
+    return True
+
+
+@router.get("/api/ses/selection-profiles")
+def list_profiles_api():
+    conn = connect()
+    try:
+        return {"profiles": list_selection_profiles(conn)}
+    finally:
+        conn.close()
+
+
+@router.post("/api/ses/selection-profiles")
+def save_profile_api(payload: dict[str, Any]):
+    conn = connect()
+    try:
+        ok = save_selection_profile(conn, (payload or {}).get("name", ""))
+        if not ok:
+            raise HTTPException(status_code=400, detail="name required")
+        return {"ok": True, "profiles": list_selection_profiles(conn)}
+    finally:
+        conn.close()
+
+
+@router.post("/api/ses/selection-profiles/apply")
+def apply_profile_api(payload: dict[str, Any]):
+    conn = connect()
+    try:
+        ok = apply_selection_profile(conn, (payload or {}).get("name", ""))
+        if not ok:
+            raise HTTPException(status_code=404, detail="profile not found")
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
 def submission_already_evidenced(conn: sqlite3.Connection, queue_id: int) -> bool:
     """Independent-audit P0: before ANY provider handoff, inspect attempt history. An accepted
     attempt — or an unfinished one (in-flight or crashed mid-handoff) — is proof a submission
