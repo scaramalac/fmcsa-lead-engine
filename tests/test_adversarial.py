@@ -696,17 +696,22 @@ def test_domain_validated_at_send_not_only_save():
 # ---------- crash-resume idempotency (spec C) ----------
 
 def test_stale_processing_rows_requeued():
+    # spec 02.2: recovery is owned solely by recover_orphaned_processing under a single
+    # 30-minute lease; the worker's former inline startup reset must NOT exist.
+    # behavioral proof: tests/test_allocation_redistribution.py::test_orphan_recovery_behavioral
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "ses.py")).read()
     i = src.find("def process_send_queue")
     seg = src[i:i + 2000]
-    assert "recovered after worker restart" in seg, "no orphan recovery — crash mid-send strands rows"
-    assert "clockts('-30 minutes')" in seg
+    assert "recovered after worker restart" not in seg, "competing inline reset must not exist"
+    j = src.find("def recover_orphaned_processing")
+    assert j > 0 and "timedelta(minutes=30)" in src[j:j + 2200], "single lease recovery missing"
+    assert "send_attempts" in src[j:j + 2600], "recovery must be attempt-aware (crash mid-handoff quarantines)"
 
 
 def test_send_recorded_only_after_provider_accept():
     """sent_messages insert must come AFTER the provider call — no phantom 'sent' rows for
     mail that never left. Residual risk documented: provider-accepted-but-response-lost
-    can duplicate on requeue (inherent to email)."""
+    no longer duplicates — uncertain handoffs quarantine for reconciliation (spec 02.3)."""
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "ses.py")).read()
     i = src.find("def process_send_queue")
     send_idx = src.find("message_id = send_email(", i)
