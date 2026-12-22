@@ -5757,6 +5757,22 @@ def observability_sweep(conn: sqlite3.Connection) -> dict:
             out["alerts"] += 1
     except Exception:
         pass
+
+    # 3. registry ingest staleness — the daily cron crashed silently for 16 days once
+    # (wrong python binary, no module httpx). intake quality degrades invisibly as
+    # carrier data ages, so staleness is a critical operational alert.
+    try:
+        import os as _os
+        db_path = str(globals().get("FMCSA_DB_PATH") or "")
+        if db_path and _os.path.exists(db_path):
+            age_h = (time.time() - _os.path.getmtime(db_path)) / 3600
+            if age_h > 48 and not _recently_alerted("ingest_stale", hours=24):
+                _al.fire_alert(conn, settings, "ingest_stale", "registry",
+                               f"FMCSA registry data is {round(age_h/24,1)} days stale — nightly ingest is failing. New carriers are not entering the intake pool.")
+                _mark("ingest_stale", f"{round(age_h/24,1)}d stale")
+                out["alerts"] += 1
+    except Exception:
+        pass
     return out
 
 

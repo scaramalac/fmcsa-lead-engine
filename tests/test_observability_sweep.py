@@ -1,5 +1,6 @@
 """Observability sweep — proactive operational alerts (spec phase 15)."""
 import sqlite3
+import pytest
 from datetime import datetime, timedelta
 from app.ses import observability_sweep, iso_z
 
@@ -14,6 +15,17 @@ def _conn():
     conn.execute("INSERT INTO settings VALUES('send_window_start','0')")
     conn.execute("INSERT INTO settings VALUES('send_window_end','23')")
     return conn
+
+
+@pytest.fixture(autouse=True)
+def _isolate_registry_path(monkeypatch, tmp_path):
+    # the ingest-staleness sweep reads the module-global registry path; tests must not
+    # depend on the dev machine's actual (old) registry file
+    import app.ses as ses
+    fresh = tmp_path / "fmcsa_leads.db"
+    fresh.touch()
+    monkeypatch.setattr(ses, "FMCSA_DB_PATH", fresh, raising=False)
+    yield
 
 
 def test_queue_stuck_fires_when_starved():
@@ -64,4 +76,22 @@ def test_dedupe_within_6h():
     conn.commit()
     out = observability_sweep(conn)
     assert out["alerts"] == 0  # already alerted recently — no spam
+    conn.close()
+
+
+def test_ingest_stale_fires(monkeypatch, tmp_path):
+    import app.ses as ses
+    import os, time
+    old = tmp_path / "fmcsa_leads.db"
+    old.touch()
+    old_ts = time.time() - 72 * 3600
+    os.utime(old, (old_ts, old_ts))
+    monkeypatch.setattr(ses, "FMCSA_DB_PATH", old, raising=False)
+    conn = _conn()
+    conn.execute("INSERT INTO sent_messages(status,created_at) VALUES('sent',?)", (iso_z(datetime.utcnow()),))
+    conn.commit()
+    out = observability_sweep(conn)
+    assert out["alerts"] >= 1
+    row = conn.execute("SELECT alert_type FROM alerts WHERE alert_type='ingest_stale'").fetchone()
+    assert row is not None, "ingest-stale alert must fire for a 72h-old registry"
     conn.close()
