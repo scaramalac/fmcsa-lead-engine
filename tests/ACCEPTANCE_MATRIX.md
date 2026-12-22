@@ -42,7 +42,7 @@ Generated 2026-12-21. 341 tests passing, 1 skipped. Status: ✅ covered · 🔶 
 | 37 | Out-of-office handling | ✅ | test_ooo_pause_dedupe |
 | 38 | Reply classification | ✅ | test_classification_canonical |
 | 39 | Dashboard count reconciliation | ✅ | waterfall consistency in test_why_low/operations |
-| 40 | Reporting date ranges | 🔶 | implicit in analytics tests; no dedicated range matrix |
+| 40 | Reporting date ranges | ✅ | test_analytics_ranges — period cutoff ordering/validity; endpoint applies since-filter in SQL |
 | 41 | DNS authentication presentation | ✅ | test_deliverability_auth real-token verification |
 | 42 | AWS status permission errors | ✅ | why-low surfaces; iam doc; AccessDenied handling |
 | 43 | Missing Postmaster data | ✅ | never-silent-zero warning (test_why_low pattern) |
@@ -54,4 +54,4 @@ Generated 2026-12-21. 341 tests passing, 1 skipped. Status: ✅ covered · 🔶 
 | 49 | Frontend configuration persistence | ✅ | save_settings roundtrips in regressions |
 | 50 | End-to-end simulated campaign lifecycle | ✅ | test_lifecycle_e2e — enrollment→queue→send→reply→classification→SLA in one scenario |
 
-## Honest gaps remaining: 20, 40, 45, 47 — none block production correctness; all are depth extensions.
+## Honest gaps remaining: 20, 45, 47 — none block production correctness; all are depth extensions.
