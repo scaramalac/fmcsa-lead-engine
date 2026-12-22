@@ -3489,10 +3489,13 @@ async function loadAutomationSettings() {
           const pr = s.positive_rate != null ? s.positive_rate + '%' : (s.carriers_sent ? '0%' : '—');
           const prColor = s.positive_rate != null && s.positive_rate >= 0.3 ? ' style="color:var(--success,#2e7d32);font-weight:600"' : (s.carriers_sent > 100 && s.positives === 0) ? ' style="color:var(--danger,#c62828)"' : '';
           const prTitle = (s.positives || 0) + ' positive / ' + (s.carriers_sent || 0) + ' carriers contacted — conversion evidence';
-          return `<div class="tg-row ${stCls}"><span class="tg-name">${esc(s.key)}${holdBadge}</span><span class="tg-inv" title="untouched qualified inventory">${inv}</span><span class="tg-inv"${hzColor} title="days of inventory remaining at current intake rate">${horizon}</span><span class="tg-inv"${prColor} title="${prTitle}">${pr}</span></div>`;
+          const chk = `<input type="checkbox" id="dynSs_${s.key}" ${s.selected ? 'checked' : ''} title="include in intake targeting (new enrollment only — never stops running sequences)" style="margin-right:4px;vertical-align:middle">`;
+          const enr = (s.enrolled != null ? s.enrolled : '—');
+          const src = s.restriction_source ? ` <span class="muted" style="font-size:9px">(${esc(s.restriction_source)})</span>` : '';
+          return `<div class="tg-row ${stCls}"><span class="tg-name">${chk}${esc(s.key)}${holdBadge}${src}</span><span class="tg-inv" title="untouched qualified inventory">${inv}</span><span class="tg-inv"${hzColor} title="days of inventory remaining at current intake rate">${horizon}</span><span class="tg-inv" title="enrolled leads in pipeline">${enr}</span><span class="tg-inv"${prColor} title="${prTitle}">${pr}</span></div>`;
         }).join('');
         const redistrib = tg.redistribute ? 'on' : 'off';
-        panel.innerHTML = `<div class="tg-grid">${rows}</div><div class="muted" style="font-size:11px;margin-top:4px">per status: untouched inventory · days-remaining · positive-rate · redistribution ${redistrib} · HOLD = automated reputation restriction (clear on dashboard)</div>`;
+        panel.innerHTML = `<div style="display:flex;gap:6px;align-items:center;font-size:11px;margin-bottom:3px"><strong>authority control center</strong><button class="button secondary" style="padding:0 6px;font-size:10px" type="button" onclick="window._ssSelectAll(true);return false">select all</button><button class="button secondary" style="padding:0 6px;font-size:10px" type="button" onclick="window._ssSelectAll(false);return false">clear all</button></div><div class="tg-grid">${rows}</div><div class="muted" style="font-size:11px;margin-top:4px">columns: inventory · days-left · enrolled · positive-rate · redistribution ${redistrib} · HOLD = reputation restriction (clear on dashboard) · switches govern NEW intake only — running sequences finish</div>`;
         panel.style.margin = '8px 0';
       }
     } catch (e) { /* additive */ }
@@ -3724,11 +3727,31 @@ function wireTasks() {
   });
 }
 
+
+// authority control center: select-all / clear-all across every canonical status checkbox
+window._ssCanonical = ['active','pending','inactive','withdrawn','revoked','suspended','discontinued','cancelled','unknown','none','other'];
+window._ssSelectAll = function (on) {
+  window._ssCanonical.forEach(k => { const el = document.getElementById('dynSs_' + k); if (el) el.checked = !!on; });
+};
+
 // ── automation settings wiring ──
 function wireAutomation() {
   $('saveAutomationBtn')?.addEventListener('click', async () => {
     try {
+      // authority control center: dynamic panel checkboxes are authoritative — sync into
+      // the static ids so the payload below needs no per-status branching
+      window._ssCanonical.forEach(k => {
+        const dyn = document.getElementById('dynSs_' + k);
+        if (dyn) {
+          const staticId = {active:'ssActive', pending:'ssPending', inactive:'ssInactive', withdrawn:'ssWithdrawn', revoked:'ssRevoked', none:'ssNone', other:'ssOther'}[k];
+          if (staticId && document.getElementById(staticId)) document.getElementById(staticId).checked = dyn.checked;
+        }
+      });
       await postJson('/api/ses/settings', {
+        send_status_suspended: (document.getElementById('dynSs_suspended')?.checked ?? true) ? '1' : '0',
+        send_status_discontinued: (document.getElementById('dynSs_discontinued')?.checked ?? true) ? '1' : '0',
+        send_status_cancelled: (document.getElementById('dynSs_cancelled')?.checked ?? true) ? '1' : '0',
+        send_status_unknown: (document.getElementById('dynSs_unknown')?.checked ?? true) ? '1' : '0',
         ooo_pause_days: $('setOooPauseDays').value,
         ooo_max_days: $('setOooMaxDays').value,
         duplicate_window_days: $('setDupeWindow').value,

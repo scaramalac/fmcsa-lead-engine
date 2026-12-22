@@ -8029,7 +8029,7 @@ def targeting_overview():
         except Exception:
             pass
         # untouched (never-contacted) inventory per normalized key — the real remaining pool
-        keys = ["active", "pending", "inactive", "withdrawn", "revoked", "suspended", "none", "other"]
+        keys = ["active", "pending", "inactive", "withdrawn", "revoked", "suspended", "discontinued", "cancelled", "unknown", "none", "other"]
         out_keys = []
         for key in keys:
             if key in ("active", "pending", "inactive", "withdrawn", "revoked", "suspended"):
@@ -8062,15 +8062,29 @@ def targeting_overview():
                        WHERE r.classification LIKE 'positive%' AND """ + stcond).fetchone()[0] or 0)
             except Exception:
                 pass
+            enrolled_n = 0
+            try:
+                enrolled_n = int(conn.execute(
+                    """SELECT count(*) FROM outreach_leads ol JOIN fmcsa.leads l ON l.dot_number=ol.dot_number
+                       WHERE """ + stcond.replace("l.authority_status", "l.authority_status") + """
+                       AND ol.status NOT IN ('do_not_contact','not_interested','closed')"""
+                ).fetchone()[0] or 0) if key in ("active", "pending", "inactive", "withdrawn", "revoked", "suspended", "none", "other") else 0
+            except Exception:
+                pass
+            seq_mapped = (get_setting(conn, "seq_for_status_" + key) or "").strip()
             out_keys.append({
                 "key": key,
                 "share_key": share_key,
                 "selected": get_setting(conn, "send_status_" + key, "1") in ("1", "true", "yes", "on"),
                 "hold": bool(hold_raw),
+                "hold_reason": hold_raw,
                 "inventory_untouched": inv,
+                "enrolled": enrolled_n,
                 "carriers_sent": conv_sent,
                 "positives": conv_pos,
                 "positive_rate": round(100.0 * conv_pos / conv_sent, 2) if conv_sent else None,
+                "sequence_mapped": seq_mapped or "(default)",
+                "restriction_source": "reputation_hold" if hold_raw else ("operator" if get_setting(conn, "send_status_" + key, "1") not in ("1", "true", "yes", "on") else ""),
                 "state": ("restricted" if hold_raw else ("selected" if get_setting(conn, "send_status_" + key, "1") in ("1", "true", "yes", "on") else "not_selected")),
             })
         shares = {k: int(get_setting(conn, "aq_share_" + k) or 0) for k in ("active", "pending", "inactive", "other")}
