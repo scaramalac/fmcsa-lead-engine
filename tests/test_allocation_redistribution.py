@@ -3,6 +3,8 @@ and queue-starvation fixes (Dec 20 spec, phases 2/3/5)."""
 import json
 import re
 
+from tests.test_status_autoqueue import env  # noqa: F401 — behavioral fixture
+
 
 def test_bug1_no_sqlite_row_get_in_queue_processing():
     """sqlite3.Row has no .get — the exception handler crash that orphaned sends."""
@@ -37,10 +39,35 @@ def test_redistribution_normalizes_across_enabled_only():
     assert "total_share = sum(shares.get(k, 0) for k in enabled_share_keys) or 1" in src
 
 
-def test_fill_pass_redistributes_unspent_inventory():
-    src = open("app/ses.py").read()
-    assert '__fill' in src
-    assert "(remaining - added) if fill else" in src
+def test_fill_pass_redistributes_unspent_inventory(env):
+    """Spec 08: behavioral replacement for the former source-string assertion.
+    With Active inventory exhausted but a positive share, the unspent budget must
+    redistribute to other selected statuses — Pending picks up more than its bare share."""
+    import app.ses as ses
+    s = env["ses"]
+    odb = env["odb"]
+    import sqlite3
+    db = sqlite3.connect(str(odb)); db.row_factory = sqlite3.Row
+    # remove all active+inactive+revoked+withdrawn+none inventory: only Pending remains plentiful
+    reg = sqlite3.connect(str(env["fdb"])); reg.row_factory = sqlite3.Row
+    reg.execute("DELETE FROM leads WHERE lower(coalesce(authority_status,'')) != 'pending'")
+    for i in range(20):
+        reg.execute("INSERT INTO leads(dot_number,legal_name,email_address,phy_state,power_units,has_email,fit_category,qualifying_date,authority_status) VALUES(?,?,?,?,1,1,'high_confidence','2026-12-01','Pending')",
+                    (f"PX{i}", f"PX{i} Co", f"px{i}@x.com", "TX"))
+    reg.commit()
+    from tests.test_status_autoqueue import _grant_all
+    _grant_all(env["odb"], [f"px{i}@x.com" for i in range(20)])
+    s.save_settings({"aq_share_active": "70", "aq_share_pending": "15", "aq_share_inactive": "10",
+                     "aq_share_other": "5", "auto_queue_daily": "50", "aq_redistribute": "1",
+                     "send_status_active": "1", "send_status_pending": "1", "send_status_inactive": "1",
+                     "send_status_other": "1", "send_status_revoked": "1", "send_status_withdrawn": "1",
+                     "send_status_none": "1", "send_status_suspended": "1"})
+    added = s.auto_queue_leads()
+    rows = db.execute("SELECT dot_number FROM outreach_leads").fetchall()
+    db.close(); reg.close()
+    # pending share alone would cap at round(50*15/100)=8; redistribution must push beyond it
+    assert added > 8, f"redistribution failed: only {added} enrolled"
+    assert all(r["dot_number"].startswith("P") for r in rows), "unselected status leaked in"
 
 
 def test_sequence_completion_parks_leads():
@@ -65,12 +92,21 @@ def test_redistribution_math_largest_remainder_example():
     assert b == 375 and d == 125  # exact spec numbers
 
 def test_bug4_no_global_queue_reschedule():
-    """Capacity deferral must be bounded, never the entire due queue."""
+    """Capacity deferral must be bounded, never the entire due queue.
+    DOCUMENTED ADAPTATION (release-audit round 3): the 25-item rescheduling fallback was removed
+    at the audit's explicit instruction. the business assertion is preserved and strengthened:
+    only the single claimed item defers and the batch breaks — no batch-wide pending-row
+    reschedule may exist in the capacity branch at all."""
     src = open("app/ses.py").read()
     i = src.find("sender accounts at capacity")
     assert i > 0
     seg = src[max(0, i - 1500):i + 1500]
-    assert "LIMIT 25" in seg, "capacity deferral is unbounded"
+    assert "LIMIT 25" not in seg, "the removed 25-item fallback must stay removed"
+    # the deferral targets exactly one row by id — never a status-wide batch update
+    assert "WHERE id=?" in seg, "capacity deferral must target the single claimed row"
+    import re
+    assert not re.search(r"UPDATE send_queue SET scheduled_at=\?[^\n]*status='pending'", seg), \
+        "no mass reschedule of pending rows in the capacity branch"
     assert "WHERE status='pending' AND scheduled_at<=?\", " not in seg.replace("LIMIT 25", "")
 
 
@@ -78,9 +114,11 @@ def test_bug5_orphan_recovery_exists_and_wired():
     src = open("app/ses.py").read()
     assert "def recover_orphaned_processing" in src
     assert "recover_orphaned_processing" in src.split("def recover_orphaned_processing")[1]
-    # lease-based: only records stale beyond 2h are recovered
+    # spec 02.2: ONE lease policy — 30 minutes — replacing the competing startup reset and 2h rule
     i = src.find("def recover_orphaned_processing")
-    assert "timedelta(hours=2)" in src[i:i + 1500]
+    assert "timedelta(minutes=30)" in src[i:i + 2200]
+    # the competing inline startup reset is gone
+    assert "recovered after worker restart" not in src
     # wired into the worker loop
     assert "asyncio.to_thread(recover_orphaned_processing)" in src
 
@@ -97,16 +135,24 @@ def test_orphan_recovery_behavioral(tmp_path, monkeypatch):
         subject TEXT, body TEXT, status TEXT, scheduled_at TEXT, attempts INTEGER, error TEXT,
         created_at TEXT, updated_at TEXT)""")
     conn.execute("CREATE TABLE outreach_events(dot_number TEXT, event_type TEXT, channel TEXT, notes TEXT, created_at TEXT)")
-    old = (dt.datetime.utcnow() - dt.timedelta(hours=3)).isoformat() + "Z"
+    conn.execute("""CREATE TABLE send_attempts(id INTEGER PRIMARY KEY, queue_id INTEGER, correlation_id TEXT,
+        attempt_n INTEGER, recipient TEXT, started_at TEXT, finished_at TEXT, outcome TEXT, provider_message_id TEXT, error TEXT)""")
+    # spec 02.2: single 30-minute lease — rows older than the lease recover, fresher rows don't.
+    # row 1 has NO unfinished attempt (crash before submission) -> safe requeue to pending.
+    # row 3 has an unfinished attempt (crash mid-handoff) -> quarantines as uncertain, never requeued.
+    old = (dt.datetime.utcnow() - dt.timedelta(minutes=45)).isoformat() + "Z"
     fresh = dt.datetime.utcnow().isoformat() + "Z"
     conn.execute("INSERT INTO send_queue VALUES(1,'D1','a@b.c','s','b','processing','',1,'','',?)", (old,))
     conn.execute("INSERT INTO send_queue VALUES(2,'D2','a@b.c','s','b','processing','',1,'','',?)", (fresh,))
+    conn.execute("INSERT INTO send_queue VALUES(3,'D3','c@b.c','s','b','processing','',1,'','',?)", (old,))
+    conn.execute("INSERT INTO send_attempts VALUES(1,3,'corr',1,'c@b.c',?,NULL,'','','')", (old,))
     conn.commit()
     n = ses.recover_orphaned_processing(conn)
     rows = {r[0]: r[1] for r in conn.execute("SELECT id, status FROM send_queue").fetchall()}
     conn.close()
-    assert n == 1, n
-    assert rows[1] == "pending" and rows[2] == "processing"
+    assert n == 2, n
+    assert rows[1] == "pending" and rows[2] == "processing", rows
+    assert rows[3] == "uncertain", f"crash mid-handoff must quarantine, got {rows[3]}"
 
 def test_health_monitor_regime_aware():
     """After an operator clears a hold, only post-clear sends count toward re-pausing."""

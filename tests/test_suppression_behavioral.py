@@ -68,6 +68,10 @@ def seed_send(env, recipient="carrier@example.com", dot="DOT1"):
     )
     conn.commit()
     conn.close()
+    from test_review import grant_synthetic_permission
+    conn2 = env["db"]()
+    grant_synthetic_permission(conn2, recipient)
+    conn2.close()
 
 
 def test_unsubscribe_suppresses_and_cancels_queue(env):
@@ -374,6 +378,10 @@ class TestQ20CrossLeadDedupe:
             )
         conn.commit()
         conn.close()
+        from test_review import grant_synthetic_permission
+        _c = env["db"]()
+        grant_synthetic_permission(_c, "same-human@gmail.com")
+        _c.close()
 
         calls = []
         class FakeSes:
@@ -383,6 +391,10 @@ class TestQ20CrossLeadDedupe:
         monkeypatch.setattr(env["ses"], "ses_client", lambda settings: FakeSes())
         monkeypatch.setattr(env["ses"], "hourly_send_budget", lambda *a, **k: 100)
         monkeypatch.setattr(env["ses"], "sends_this_hour", lambda conn: 0)
+        # spec 08: live SMTP verification is environment-dependent (blocked/allowed outbound
+        # port 25) and has its own dedicated tests — this test's intent is cross-lead dedupe,
+        # so verification is pinned valid to keep CI deterministic offline.
+        monkeypatch.setattr(env["ses"], "verify_mailbox", lambda *a, **k: "valid")
         env["ses"].process_send_queue(max_items=5)
 
         conn = env["db"]()

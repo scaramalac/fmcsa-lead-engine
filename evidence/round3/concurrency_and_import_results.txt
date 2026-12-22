@@ -1,0 +1,8 @@
+tests/test_logical_identity_concurrency.py::test_two_concurrent_consumers_one_handoff PASSED [ 12%]
+tests/test_logical_identity_concurrency.py::test_two_manual_requests_one_submission PASSED [ 25%]
+tests/test_logical_identity_concurrency.py::test_restart_with_unfinished_evidence_never_resends PASSED [ 37%]
+tests/test_logical_identity_concurrency.py::test_second_scheduler_cycle_no_duplicate_row PASSED [ 50%]
+tests/test_logical_identity_concurrency.py::test_positive_control_next_step_sends PASSED [ 62%]
+tests/test_permission_import.py::test_validation_requires_proof_and_valid_contact PASSED [ 75%]
+tests/test_permission_import.py::test_commit_inserts_with_provenance_and_audit_trail PASSED [ 87%]
+tests/test_permission_import.py::test_withdrawal_precedence_never_regranted_by_import PASSED [100%]

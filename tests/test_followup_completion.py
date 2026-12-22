@@ -4,11 +4,15 @@ conversations finish. The send-time gate may cancel only under automated reputat
 
 def test_sendtime_gate_keys_off_holds_not_switches():
     src = open("app/ses.py").read()
-    i = src.find("authority status reputation hold")
-    assert i > 0, "send-time hold gate missing"
-    region = src[max(0, i - 800):i + 400]
-    assert 'get_setting(conn, "status_hold_"' in region, "gate must consult status_hold_"
-    assert "status_targeting_enabled" not in region, "operator intake switches must not cancel follow-ups"
+    # architecture after spec 01: the worker's per-claim gate delegates to the unified
+    # dispatch_decision, whose authority rule consults status_hold_ only — operator intake
+    # switches must never cancel follow-ups (behavioral proof: test_review.py hold cases)
+    i = src.find("verdict = dispatch_decision(")
+    assert i > 0, "unified dispatch gate missing from worker"
+    j = src.find("def dispatch_decision")
+    body = src[j:j + 4200]
+    assert 'get_setting(conn, "status_hold_"' in body, "dispatcher must consult status_hold_"
+    assert "send_status_" not in body, "dispatcher must not consult operator intake switches"
 
 
 def test_intake_still_uses_full_eligibility():

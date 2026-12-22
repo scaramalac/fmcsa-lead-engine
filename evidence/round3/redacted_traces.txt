@@ -1,0 +1,17 @@
+TRACE-A manual-due-then-worker
+before: {'provider_calls': [], 'queue': [(1, 'pending', 1, '')], 'attempts': []}
+after-manual-due: {'provider_calls': ['a1@example.com'], 'queue': [(1, 'cancelled', 1, 'performed via manual-due path — retired')], 'attempts': [(0, 'accepted', 'fake-1', 'ls_3663f5edb3d390c1946bd22bb9d2')]}
+after-worker: {'provider_calls': ['a1@example.com'], 'queue': [(1, 'cancelled', 1, 'performed via manual-due path — retired')], 'attempts': [(0, 'accepted', 'fake-1', 'ls_3663f5edb3d390c1946bd22bb9d2')]}
+--
+.TRACE-B two-contact opt-out scope
+b1 blocked individually: True
+a1 blocked: False
+provider calls (a1 must still send): ['a1@example.com']
+.TRACE-C paused campaign
+campaign_id: 1 active: 0
+worker calls (must be empty): []
+manual-due calls (must be empty): []
+.TRACE-D zero-permission diagnostic sample
+qualified_leads: 7
+permission_eligible_affirmative: 0
+effective_daily_capacity: 500

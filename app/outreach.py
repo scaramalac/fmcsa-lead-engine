@@ -1260,6 +1260,7 @@ def api_send_lead_sms(payload: dict = Body(...)):
         raise HTTPException(status_code=400, detail="dot_number and body required")
     conn = connect()
     try:
+        from app.ses import ses_settings
         settings = ses_settings(conn)
         conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
         lead = conn.execute("SELECT phone, cell_phone FROM fmcsa.leads WHERE dot_number=?", (dot,)).fetchone()

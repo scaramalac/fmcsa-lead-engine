@@ -12,6 +12,24 @@ LEADS_DDL = """CREATE TABLE leads(
 )"""
 
 
+
+def _grant_all(db_path, emails):
+    """documented synthetic permission for seeded fixture leads — positive-path fixtures grant
+    before enrollment per the release-audit instruction."""
+    import sqlite3 as _sq
+    from datetime import datetime as _dt
+    conn = _sq.connect(str(db_path))
+    ts = _dt.utcnow().isoformat(timespec="seconds") + "Z"
+    for em in emails:
+        conn.execute(
+            """INSERT OR REPLACE INTO recipient_permissions
+            (contact, channel, purpose, status, source, proof_ref, effective_ts, created_at, updated_at)
+            VALUES (?, 'email', 'recruiting', 'affirmative', 'synthetic-test', 'offline-fixture', ?, ?, ?)""",
+            (em.lower(), ts, ts, ts),
+        )
+    conn.commit()
+    conn.close()
+
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
     odb = tmp_path / "outreach.db"
@@ -48,6 +66,7 @@ def env(tmp_path, monkeypatch):
                    (dot, dot + " Co", em, "TX", qd, st))
     fc.commit()
     fc.close()
+    _grant_all(odb, [em for _, em, _, _ in rows])
 
     import app.outreach as outreach
     import app.ses as ses

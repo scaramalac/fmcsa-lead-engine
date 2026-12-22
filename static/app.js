@@ -26,7 +26,7 @@ const els = {
   sesStatusCards: $('sesStatusCards'), sesProvider: $('sesProvider'), sesRegion: $('sesRegion'), sesDailyLimit: $('sesDailyLimit'), sesSenderName: $('sesSenderName'), sesSenderEmail: $('sesSenderEmail'), sesSmtpUsername: $('sesSmtpUsername'), sesReplyTo: $('sesReplyTo'), sesTestRecipient: $('sesTestRecipient'), sesPostalAddress: $('sesPostalAddress'),
   saveSesBtn: $('saveSesBtn'), sendSesTestBtn: $('sendSesTestBtn'), checkSesBtn: $('checkSesBtn'), dryRunSesBtn: $('dryRunSesBtn'), runSesBtn: $('runSesBtn'), pollSesBtn: $('pollSesBtn'), sesRunLimit: $('sesRunLimit'), sesRunOutput: $('sesRunOutput'), sesMessages: $('sesMessages'),
   sesWindowStart: $('sesWindowStart'), sesWindowEnd: $('sesWindowEnd'), sesWeekdaysOnly: $('sesWeekdaysOnly'),
-  senderAccountsList: $('senderAccountsList'), saLabel: $('saLabel'), saEmail: $('saEmail'), saName: $('saName'), saPassword: $('saPassword'), saDailyLimit: $('saDailyLimit'), saWarmup: $('saWarmup'), saProvider: $('saProvider'), sesDomainInput: $('sesDomainInput'), addSesDomainBtn: $('addSesDomainBtn'), sesDomainsList: $('sesDomainsList'), saSmtpHost: $('saSmtpHost'), saSmtpPort: $('saSmtpPort'), saImapHost: $('saImapHost'), saImapPort: $('saImapPort'), addSenderAccountBtn: $('addSenderAccountBtn'), pollInboxBtn: $('pollInboxBtn'), sesPaused: $('sesPaused'), sesSpintax: $('sesSpintax'), sesAutoQueue: $('sesAutoQueue'), sesAutoQueueDaily: $('sesAutoQueueDaily'), sesWebhookUrl: $('sesWebhookUrl'), sesAnalytics: $('sesAnalytics'), sesReplies: $('sesReplies'), blocklistInput: $('blocklistInput'), addBlocklistBtn: $('addBlocklistBtn'), blocklistStatus: $('blocklistStatus'),
+  senderAccountsList: $('senderAccountsList'), saLabel: $('saLabel'), saEmail: $('saEmail'), saName: $('saName'), saPassword: $('saPassword'), saDailyLimit: $('saDailyLimit'), saWarmup: $('saWarmup'), saProvider: $('saProvider'), sesDomainInput: $('sesDomainInput'), addSesDomainBtn: $('addSesDomainBtn'), sesDomainsList: $('sesDomainsList'), saSmtpHost: $('saSmtpHost'), saSmtpPort: $('saSmtpPort'), saImapHost: $('saImapHost'), saImapPort: $('saImapPort'), addSenderAccountBtn: $('addSenderAccountBtn'), pollInboxBtn: $('pollInboxBtn'), sesPaused: $('sesPaused'), sesHoldFirst: $('sesHoldFirst'), sesHoldFup: $('sesHoldFup'), sesSpintax: $('sesSpintax'), sesAutoQueue: $('sesAutoQueue'), sesAutoQueueDaily: $('sesAutoQueueDaily'), sesWebhookUrl: $('sesWebhookUrl'), sesAnalytics: $('sesAnalytics'), sesReplies: $('sesReplies'), blocklistInput: $('blocklistInput'), addBlocklistBtn: $('addBlocklistBtn'), blocklistStatus: $('blocklistStatus'),
 };
 
 function esc(value) {
@@ -1053,6 +1053,8 @@ function fillSesSettings(settings) {
   els.sesWindowEnd.value = settings.send_window_end || '18:00';
   els.sesWeekdaysOnly.value = settings.send_weekdays_only || '1';
   if (els.sesPaused) els.sesPaused.value = settings.sending_paused || '0';
+  if (els.sesHoldFirst) els.sesHoldFirst.value = settings.hold_first_touches || '0';
+  if (els.sesHoldFup) els.sesHoldFup.value = settings.hold_followups || '0';
   if (els.sesSpintax) els.sesSpintax.value = settings.spintax_enabled || '1';
   if (els.sesAutoQueue) els.sesAutoQueue.value = settings.auto_queue_enabled || '0';
   if (els.sesAutoQueueDaily) els.sesAutoQueueDaily.value = settings.auto_queue_daily || '50';
@@ -1102,6 +1104,8 @@ function sesPayload() {
     send_window_end: els.sesWindowEnd.value || '18:00',
     send_weekdays_only: els.sesWeekdaysOnly.value || '1',
     sending_paused: els.sesPaused ? els.sesPaused.value : '0',
+    hold_first_touches: els.sesHoldFirst ? els.sesHoldFirst.value : '0',
+    hold_followups: els.sesHoldFup ? els.sesHoldFup.value : '0',
     spintax_enabled: els.sesSpintax ? els.sesSpintax.value : '1',
     auto_queue_enabled: els.sesAutoQueue ? els.sesAutoQueue.value : '0',
     auto_queue_daily: els.sesAutoQueueDaily ? els.sesAutoQueueDaily.value : '50',
@@ -3485,11 +3489,15 @@ async function loadAutomationSettings() {
           const pr = s.positive_rate != null ? s.positive_rate + '%' : (s.carriers_sent ? '0%' : '—');
           const prColor = s.positive_rate != null && s.positive_rate >= 0.3 ? ' style="color:var(--success,#2e7d32);font-weight:600"' : (s.carriers_sent > 100 && s.positives === 0) ? ' style="color:var(--danger,#c62828)"' : '';
           const prTitle = (s.positives || 0) + ' positive / ' + (s.carriers_sent || 0) + ' carriers contacted — conversion evidence';
-          return `<div class="tg-row ${stCls}"><span class="tg-name">${esc(s.key)}${holdBadge}</span><span class="tg-inv" title="untouched qualified inventory">${inv}</span><span class="tg-inv"${hzColor} title="days of inventory remaining at current intake rate">${horizon}</span><span class="tg-inv"${prColor} title="${prTitle}">${pr}</span></div>`;
+          const chk = `<input type="checkbox" id="dynSs_${s.key}" ${s.selected ? 'checked' : ''} title="include in intake targeting (new enrollment only — never stops running sequences)" style="margin-right:4px;vertical-align:middle">`;
+          const enr = (s.enrolled != null ? s.enrolled : '—');
+          const src = s.restriction_source ? ` <span class="muted" style="font-size:9px">(${esc(s.restriction_source)})</span>` : '';
+          return `<div class="tg-row ${stCls}"><span class="tg-name">${chk}${esc(s.key)}${holdBadge}${src}</span><span class="tg-inv" title="untouched qualified inventory">${inv}</span><span class="tg-inv"${hzColor} title="days of inventory remaining at current intake rate">${horizon}</span><span class="tg-inv" title="enrolled leads in pipeline">${enr}</span><span class="tg-inv"${prColor} title="${prTitle}">${pr}</span></div>`;
         }).join('');
         const redistrib = tg.redistribute ? 'on' : 'off';
-        panel.innerHTML = `<div class="tg-grid">${rows}</div><div class="muted" style="font-size:11px;margin-top:4px">per status: untouched inventory · days-remaining · positive-rate · redistribution ${redistrib} · HOLD = automated reputation restriction (clear on dashboard)</div>`;
+        panel.innerHTML = `<div style="display:flex;gap:6px;align-items:center;font-size:11px;margin-bottom:3px;flex-wrap:wrap"><strong>authority control center</strong><button class="button secondary" style="padding:0 6px;font-size:10px" type="button" onclick="window._ssSelectAll(true);return false">select all</button><button class="button secondary" style="padding:0 6px;font-size:10px" type="button" onclick="window._ssSelectAll(false);return false">clear all</button><input id="ssProfileName" class="input" style="width:90px;padding:1px 4px;font-size:10px" placeholder="profile name"><button class="button secondary" style="padding:0 6px;font-size:10px" type="button" onclick="window._ssSaveProfile();return false">save</button><select id="ssProfilePick" class="input" style="padding:1px 2px;font-size:10px;max-width:110px" onchange="window._ssApplyProfile()"><option value="">profiles…</option></select></div><div class="tg-grid">${rows}</div><div class="muted" style="font-size:11px;margin-top:4px">columns: inventory · days-left · enrolled · positive-rate · redistribution ${redistrib} · HOLD = reputation restriction (clear on dashboard) · switches govern NEW intake only — running sequences finish</div>`;
         panel.style.margin = '8px 0';
+        window._ssLoadProfiles && window._ssLoadProfiles();
       }
     } catch (e) { /* additive */ }
     // allocation simulator (spec phase 3): dry-run requested-vs-effective per status
@@ -3518,6 +3526,28 @@ async function loadAutomationSettings() {
           + `<button class="button secondary" style="padding:1px 8px;font-size:11px" onclick="window._simWhatif()">simulate</button></div>`;
         // prefill with current shares
         (sim.keys||[]).forEach(k => { const inp = document.getElementById('sim_' + k.key); if (inp && !inp.value) inp.value = k.requested_pct; });
+      }
+    } catch (e) { /* additive */ }
+    // permission import console (release audit 3): operator-facing controlled workflow —
+    // paste JSON records, preview validation/dedupe, then commit. primary-admin only server-side.
+    try {
+      const panel = $('targetingPanel');
+      if (panel && !$('permImportPanel')) {
+        const d = document.createElement('div');
+        d.id = 'permImportPanel';
+        d.style.margin = '10px 0';
+        d.innerHTML = `<details><summary style="cursor:pointer;font-weight:600;font-size:12px">permission import — record verified affirmative consent <span class="muted" style="font-weight:400;font-size:10px">(strict intake requires affirmative records; nothing is ever inferred)</span></summary>
+          <div style="margin-top:6px">
+            <div class="muted" style="font-size:10px;margin-bottom:3px">paste JSON array — each record: {"contact","source","proof_ref","effective_ts","expiry_ts"?, "channel"?, "purpose"?} — proof reference is REQUIRED for every row</div>
+            <textarea id="permImportInput" class="input" style="width:100%;height:80px;font-family:monospace;font-size:10px" placeholder='[{"contact":"carrier@example.com","source":"phone-verification","proof_ref":"call-log-881","effective_ts":"2026-12-22T00:00:00Z"}]'></textarea>
+            <div style="display:flex;gap:6px;margin-top:4px">
+              <button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._permImportPreview()">preview</button>
+              <button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._permImportCommit()">commit</button>
+              <span id="permImportOut" class="muted" style="font-size:11px"></span>
+            </div>
+            <div id="permImportDetail" style="font-size:10px;margin-top:4px;font-family:monospace;white-space:pre-wrap;max-height:150px;overflow:auto"></div>
+          </div></details>`;
+        panel.appendChild(d);
       }
     } catch (e) { /* additive */ }
     if ($('aqShareActive')) $('aqShareActive').value = m.aq_share_active || 70;
@@ -3551,6 +3581,52 @@ async function loadAutomationSettings() {
     const el2 = $('emailCountsRebuilt');
     if (el2) el2.textContent = ec.rebuilt_at ? `Filing-agent index: ${ec.count.toLocaleString()} addresses, rebuilt ${ec.rebuilt_at}` : 'Filing-agent index: not built yet';
   } catch {}
+}
+
+
+// ── opportunity intelligence + profitability panels (spec 07) ──
+async function loadOpportunityPanel() {
+  const panel = $('oppPanel');
+  if (!panel) return;
+  try {
+    const d = await fetchJson('/api/opportunities?limit=30');
+    const evs = (d && d.events) || [];
+    if (!evs.length) { panel.innerHTML = '<div class="ana-note">No opportunity events yet — the daily scan records authority changes, reinstatements, fleet reductions and new single-truck carriers here. Intelligence only: nothing auto-enrolls.</div>'; return; }
+    const rows = evs.map(e => {
+      const worked = e.worked_at ? '<span class="muted">worked</span>' : `<button class="button secondary" style="padding:0 6px;font-size:10px" type="button" onclick="window._oppWork(${e.id})">mark worked</button>`;
+      const detail = e.prior_value ? esc(e.prior_value) + ' → ' + esc(e.current_value) : esc(e.current_value || '');
+      return `<tr><td style="text-align:left">${esc(e.event_kind)}</td><td>${esc(e.dot_number || '')}</td><td style="text-align:left">${detail}</td><td>${esc(e.confidence || '')}</td><td>${esc((e.event_date || e.observed_at || '').slice(0, 10))}</td><td>${worked}</td></tr>`;
+    }).join('');
+    panel.innerHTML = '<table class="ana-table"><thead><tr><th style="text-align:left">event</th><th>DOT</th><th style="text-align:left">detail</th><th>confidence</th><th>date</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>'
+      + '<div class="ana-note">Registry-diff intelligence — no event ever auto-enrolls a carrier.</div>';
+  } catch (e) { panel.innerHTML = '<div class="ana-note">unavailable</div>'; }
+}
+window._oppWork = async function (id) {
+  try { await postJson('/api/opportunities/' + id + '/work', {}); loadOpportunityPanel(); } catch (e) { showError(e.message); }
+};
+async function loadProfitPanel() {
+  const panel = $('profitPanel');
+  if (!panel) return;
+  try {
+    const d = await fetchJson('/api/profitability');
+    if (!d || d.error) { panel.innerHTML = '<div class="ana-note">unavailable</div>'; return; }
+    const money = v => v == null ? '<span class="muted">no data</span>' : '$' + Number(v).toLocaleString(undefined, {maximumFractionDigits: 0});
+    const num = v => (v == null ? '<span class="muted">—</span>' : Number(v).toLocaleString());
+    const notes = [d.attribution_note, d.forecast_note, d.cohort_maturity].filter(Boolean).join(' · ');
+    panel.innerHTML = '<table class="ana-table"><tbody>'
+      + `<tr><td style="text-align:left">eligible carriers</td><td>${num(d.eligible_carriers)}</td></tr>`
+      + `<tr><td style="text-align:left">applications</td><td>${num(d.applications)}</td></tr>`
+      + `<tr><td style="text-align:left">activated trucks</td><td>${num(d.activated)}</td></tr>`
+      + `<tr><td style="text-align:left">cost per application</td><td>${money(d.cost_per_application)}</td></tr>`
+      + `<tr><td style="text-align:left">cost per activated truck</td><td>${money(d.cost_per_activated_truck)}</td></tr>`
+      + `<tr><td style="text-align:left">median activation time</td><td>${d.median_activation_days == null ? '<span class="muted">no data</span>' : d.median_activation_days + ' days'}</td></tr>`
+      + `<tr><td style="text-align:left">ROI ratio</td><td>${d.roi_ratio == null ? '<span class="muted">no data</span>' : d.roi_ratio + '×'}</td></tr>`
+      + `<tr><td style="text-align:left">contribution per 1,000 eligible</td><td>${money(d.contribution_per_1000_eligible)}</td></tr>`
+      + `<tr><td style="text-align:left">contribution margin</td><td>${money(d.contribution_margin)}</td></tr>`
+      + '</tbody></table>'
+      + (notes ? '<div class="ana-note">' + esc(notes) + '</div>' : '')
+      + '<div class="ana-note">Import recruiter CSV exports (preview first) at POST /api/import/recruiting-csv. Immature cohorts are labeled, never silently averaged; missing data is null, never zero.</div>';
+  } catch (e) { panel.innerHTML = '<div class="ana-note">unavailable</div>'; }
 }
 
 // ── Global search ──
@@ -3720,11 +3796,85 @@ function wireTasks() {
   });
 }
 
+
+
+window._permImportPreview = async function() {
+  const out = $('permImportOut'), det = $('permImportDetail');
+  try {
+    const records = JSON.parse($('permImportInput').value || '[]');
+    const r = await postJson('/api/permission-import-preview', { records });
+    if (r.error) { out.textContent = r.error; return; }
+    out.textContent = `valid ${r.valid_count} · would insert ${r.would_insert} · rejected ${(r.rejected||[]).length}`;
+    det.textContent = JSON.stringify({dedupe: r.dedupe_summary, rejected: r.rejected, sample: (r.records||[]).slice(0,5)}, null, 1);
+  } catch (e) { out.textContent = 'invalid JSON or request failed: ' + (e.message || e); }
+};
+window._permImportCommit = async function() {
+  const out = $('permImportOut'), det = $('permImportDetail');
+  if (!confirm('Commit the permission import? Only rows classed as NEW will be inserted — withdrawn contacts are never re-granted.')) return;
+  try {
+    const records = JSON.parse($('permImportInput').value || '[]');
+    const r = await postJson('/api/permission-import-commit', { records });
+    if (r.error || r.detail) { out.textContent = r.error || r.detail; return; }
+    out.textContent = `inserted ${r.inserted} · skipped duplicates ${r.skipped_duplicates} · blocked-withdrawn ${(r.blocked_withdrawn||[]).length} · batch ${r.batch}`;
+    det.textContent = JSON.stringify({blocked: r.blocked_withdrawn, rejected: r.rejected}, null, 1);
+  } catch (e) { out.textContent = 'commit failed: ' + (e.message || e); }
+};
+
+window._ssSaveProfile = async function () {
+  const inp = document.getElementById('ssProfileName');
+  const name = (inp && inp.value || '').trim();
+  if (!name) { showError && showError('enter a profile name first'); return; }
+  try {
+    // persist current selections first so the profile snapshots what the operator sees
+    const r = await postJson('/api/ses/selection-profiles', { name });
+    showToast && showToast('profile saved — note: snapshot reads server-side saved settings, save settings first');
+    window._ssLoadProfiles();
+  } catch (e) { showError && showError(e.message); }
+};
+window._ssApplyProfile = async function () {
+  const sel = document.getElementById('ssProfilePick');
+  const name = sel && sel.value;
+  if (!name) return;
+  if (!confirm('Apply profile "' + name + '"? This changes authority targeting and shares (never holds or the global pause). Save settings afterwards to persist.')) { sel.value = ''; return; }
+  try {
+    await postJson('/api/ses/selection-profiles/apply', { name });
+    showToast && showToast('profile applied — reloading settings');
+    setTimeout(() => location.reload(), 600);
+  } catch (e) { showError && showError(e.message); sel.value = ''; }
+};
+window._ssLoadProfiles = async function () {
+  try {
+    const d = await fetchJson('/api/ses/selection-profiles');
+    const sel = document.getElementById('ssProfilePick');
+    if (!sel) return;
+    sel.innerHTML = '<option value="">profiles…</option>' + ((d.profiles || []).map(p => `<option value="${esc(p.name)}">${esc(p.name)}</option>`).join(''));
+  } catch (e) { /* additive */ }
+};
+
+// authority control center: select-all / clear-all across every canonical status checkbox
+window._ssCanonical = ['active','pending','inactive','withdrawn','revoked','suspended','discontinued','cancelled','unknown','none','other'];
+window._ssSelectAll = function (on) {
+  window._ssCanonical.forEach(k => { const el = document.getElementById('dynSs_' + k); if (el) el.checked = !!on; });
+};
+
 // ── automation settings wiring ──
 function wireAutomation() {
   $('saveAutomationBtn')?.addEventListener('click', async () => {
     try {
+      // authority control center: dynamic panel checkboxes are authoritative — sync into
+      // the static ids so the payload below needs no per-status branching
+      window._ssCanonical.forEach(k => {
+        const dyn = document.getElementById('dynSs_' + k);
+        if (dyn) {
+          const staticId = {active:'ssActive', pending:'ssPending', inactive:'ssInactive', withdrawn:'ssWithdrawn', revoked:'ssRevoked', none:'ssNone', other:'ssOther'}[k];
+          if (staticId && document.getElementById(staticId)) document.getElementById(staticId).checked = dyn.checked;
+        }
+      });
       await postJson('/api/ses/settings', {
+        send_status_suspended: (document.getElementById('dynSs_suspended')?.checked ?? true) ? '1' : '0',
+        send_status_discontinued: (document.getElementById('dynSs_discontinued')?.checked ?? true) ? '1' : '0',
+        send_status_cancelled: (document.getElementById('dynSs_cancelled')?.checked ?? true) ? '1' : '0',
+        send_status_unknown: (document.getElementById('dynSs_unknown')?.checked ?? true) ? '1' : '0',
         ooo_pause_days: $('setOooPauseDays').value,
         ooo_max_days: $('setOooMaxDays').value,
         duplicate_window_days: $('setDupeWindow').value,
@@ -3766,6 +3916,11 @@ function wireAutomation() {
   });
   $('anaPeriod')?.addEventListener('change', () => { loadSesAnalytics(); loadStatusAnalytics(); });
   loadStatusAnalytics();
+  loadOpportunityPanel();
+  loadProfitPanel();
+  $('oppScanBtn')?.addEventListener('click', async () => {
+    try { await postJson('/api/opportunities/scan', {}); loadOpportunityPanel(); } catch (e) { showError(e.message); }
+  });
 }
 
 wireGlobalSearch();
