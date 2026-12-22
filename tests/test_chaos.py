@@ -67,6 +67,8 @@ def chaos(env, monkeypatch):
     s.enqueue_due_funnel_steps(50)
     db.execute("update send_queue set scheduled_at='2001-01-01T00:00:00Z'")
     db.commit()
+    from test_review import grant_all_queued_synthetic
+    grant_all_queued_synthetic(db)
     yield SimpleNamespace(s=s, db=db, reg=registry, calls=calls, provider=provider, enrolled=n)
     registry.close()
     db.close()

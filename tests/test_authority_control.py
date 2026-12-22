@@ -49,6 +49,8 @@ def test_intake_only_semantics_in_dispatch(acc):
     conn, s = acc["db"], acc["s"]
     conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES(?,?,datetime('now'))", ("send_status_inactive","0"))
     conn.commit()
+    from test_review import grant_synthetic_permission
+    grant_synthetic_permission(conn, "fup@x.com")
     # follow-up to an inactive carrier: dispatcher must NOT block on the intake switch
     dec = s.dispatch_decision(conn, recipient="fup@x.com", dot_number="D1", is_first_touch=False)
     assert dec["allow"] is True, f"follow-up blocked by intake-only switch: {dec['rule']}"

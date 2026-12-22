@@ -68,6 +68,10 @@ def seed_send(env, recipient="carrier@example.com", dot="DOT1"):
     )
     conn.commit()
     conn.close()
+    from test_review import grant_synthetic_permission
+    conn2 = env["db"]()
+    grant_synthetic_permission(conn2, recipient)
+    conn2.close()
 
 
 def test_unsubscribe_suppresses_and_cancels_queue(env):

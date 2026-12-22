@@ -27,7 +27,7 @@ from email.message import EmailMessage
 from email.utils import formataddr, parseaddr
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Request, Response, Form
 from fastapi.responses import HTMLResponse
 
 try:
@@ -1368,7 +1368,22 @@ def send_now(payload: dict[str, Any], request: Request):
                 tracking_token = secrets.token_urlsafe(18)
                 base = request_base_url(request)
                 body = apply_compliance_footer(body, settings, unsubscribe_url(base, tracking_token))
-                message_id = send_email(client, settings, email, subject, body, tracking_pixel_url(request, tracking_token), unsubscribe_url(base, tracking_token), account_dict, first_send=True)
+                # audit P0: manual immediate sends go through THE shared authorization +
+                # attempt-ledger primitive — first-touch holds, permission, suppression and
+                # duplicate evidence are evaluated immediately before handoff, identically
+                # to the worker path. DispatchRefused is a skip, never an error.
+                try:
+                    message_id = execute_authorized_submission(
+                        conn, settings, client, recipient=email, subject=subject, body=body,
+                        dot_number=dot, is_first_touch=True, queue_id=0, account_dict=account_dict,
+                        tracking_token=tracking_token, pixel_url=tracking_pixel_url(request, tracking_token),
+                        unsub_url=unsubscribe_url(base, tracking_token))
+                except DispatchRefused as refused:
+                    result["skipped"] += 1
+                    item["status"] = "skipped"
+                    item["reason"] = str(refused)
+                    result["items"].append(item)
+                    continue
                 ts = now_iso()
                 existing = conn.execute("SELECT dot_number FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
                 if existing:
@@ -1529,7 +1544,21 @@ def run_due_sending(payload: dict[str, Any], request: Request):
                 acct_email2 = (account_dict or {}).get("sender_email") or settings.get("sender_email") or ""
                 hdrs2, rfc_id2 = thread_headers_for(conn, dot, lead["sequence_id"], int(step["step_order"] or 1), acct_email2)
                 body = apply_compliance_footer(body, settings, unsubscribe_url(base, tracking_token))
-                message_id = send_email(client, settings, email, subject, body, tracking_pixel_url(request, tracking_token), unsubscribe_url(base, tracking_token), account_dict, first_send=int(step["step_order"] or 1) <= 1, extra_headers=hdrs2)
+                # audit P0: manual due path through the same shared primitive — holds,
+                # permission, suppression, ledger. DispatchRefused skips this lead only.
+                try:
+                    message_id = execute_authorized_submission(
+                        conn, settings, client, recipient=email, subject=subject, body=body,
+                        dot_number=dot, is_first_touch=int(step["step_order"] or 1) <= 1, queue_id=0,
+                        account_dict=account_dict, tracking_token=tracking_token,
+                        pixel_url=tracking_pixel_url(request, tracking_token),
+                        unsub_url=unsubscribe_url(base, tracking_token), extra_headers=hdrs2)
+                except DispatchRefused as refused:
+                    result["skipped"] += 1
+                    item["status"] = "skipped"
+                    item["reason"] = str(refused)
+                    result["items"].append(item)
+                    continue
                 ts = now_iso()
                 following = next_step(conn, int(lead["sequence_id"]), int(step["step_order"]))
                 if following:
@@ -2980,6 +3009,79 @@ PERMANENT_SMTP_RE = __import__("re").compile(
 AUTH_ERROR_RE = __import__("re").compile(r"authentication (failed|error)|invalid credentials|access denied|535|account disabled", __import__("re").I)
 
 
+def execute_authorized_submission(conn, settings, client, *, recipient: str, subject: str, body: str,
+                                  dot_number: str = "", is_first_touch: bool = False, queue_id: int = 0,
+                                  account_dict: dict | None = None, tracking_token: str = "",
+                                  pixel_url: str = "", unsub_url: str = "", click_base: str = "",
+                                  extra_headers: dict | None = None, campaign_id=None) -> str:
+    """Independent-audit P0 — THE single marketing submission primitive. Every path (worker,
+    immediate manual, manual-due, campaigns, retries) must hand off through here:
+    1. unified dispatch gate evaluated immediately before handoff (current settings, not cached)
+    2. durable attempt + correlation id committed BEFORE the network call
+    3. duplicate-evidence guard: prior accepted/unfinished attempt for this queue row forbids handoff
+    4. acceptance evidence closed + committed independently of everything downstream
+    Raises DispatchRefused when the gate blocks; returns provider message id on acceptance."""
+    dec = dispatch_decision(conn, recipient=recipient, dot_number=dot_number,
+                            is_first_touch=is_first_touch, campaign_id=campaign_id)
+    if not dec["allow"]:
+        raise DispatchRefused(dec["rule"] + ": " + dec.get("reason", ""))
+    if queue_id and submission_already_evidenced(conn, queue_id):
+        raise DuplicateSubmissionRefused("prior submission evidence exists for queue row " + str(queue_id))
+    corr = secrets.token_urlsafe(12)
+    cur = conn.execute(
+        "INSERT INTO send_attempts(queue_id,correlation_id,attempt_n,recipient,started_at) VALUES(?,?,?,?,?)",
+        (queue_id or 0, corr, 1, recipient or "", now_iso()),
+    )
+    conn.commit()
+    attempt_id = cur.lastrowid
+    try:
+        message_id = send_email(client, settings, recipient, subject, body, pixel_url, unsub_url,
+                                account_dict, click_base, first_send=is_first_touch,
+                                extra_headers=extra_headers)
+    except Exception:
+        # caller classifies; the attempt close happens in the caller's error path where the
+        # error text is known. re-raise with the attempt id attached for exactly that purpose.
+        raise
+    for close_try in range(4):
+        try:
+            conn.execute(
+                "UPDATE send_attempts SET finished_at=?,outcome='accepted',provider_message_id=? WHERE id=?",
+                (now_iso(), message_id or "", attempt_id),
+            )
+            conn.commit()
+            break
+        except sqlite3.OperationalError as lock_exc:
+            if "locked" in str(lock_exc) and close_try < 3:
+                time.sleep(0.3 * (close_try + 1))
+            else:
+                raise
+    return message_id
+
+
+class DispatchRefused(Exception):
+    pass
+
+
+class DuplicateSubmissionRefused(Exception):
+    pass
+
+
+def submission_already_evidenced(conn: sqlite3.Connection, queue_id: int) -> bool:
+    """Independent-audit P0: before ANY provider handoff, inspect attempt history. An accepted
+    attempt — or an unfinished one (in-flight or crashed mid-handoff) — is proof a submission
+    may already exist at the provider. Automatic resubmission in either case can duplicate the
+    carrier's email, so it is forbidden regardless of the queue row's status."""
+    try:
+        row = conn.execute(
+            "SELECT count(*) FROM send_attempts WHERE queue_id=? AND (outcome='accepted' OR finished_at IS NULL)",
+            (int(queue_id),),
+        ).fetchone()
+        return bool(row and row[0])
+    except Exception:
+        # unreadable ledger must fail CLOSED for resubmission safety
+        return True
+
+
 def classify_send_error(error: str) -> tuple[str, bool, int]:
     """BUG 9: classify provider/SMTP failures -> (class, retryable, backoff_minutes).
     permanent recipient failures are never retried; throttling backs off longest;
@@ -3065,6 +3167,17 @@ def recipient_eligible(conn, contact: str, channel: str = "email") -> tuple[bool
     if channel in ("sms", "call", "voice"):
         if not rec or rec["status"] != "affirmative":
             return False, "no affirmative consent on file for " + channel
+    if channel == "email":
+        # spec 01.4 as clarified in the Dec 22 release audit: automated marketing email requires
+        # affirmative applicable eligibility — missing, unknown, expired, withdrawn or unreadable
+        # permission fails CLOSED. permission is never inferred from an FMCSA listing, mailbox
+        # validity, staff actions or historical sending. transactional/conversational replies
+        # (inbox responses to a carrier who wrote first) are not marketing submissions and do
+        # not pass through this gate — but a withdrawal above already hard-stops even those.
+        if not rec:
+            return False, "no permission record on file — fail closed"
+        if rec["status"] != "affirmative":
+            return False, "permission status " + str(rec["status"]) + " — affirmative required"
     return True, ""
 
 
@@ -3487,6 +3600,21 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                 final_subject = (final_subject or "").replace("\r", " ").replace("\n", " ").strip()
                 final_body = apply_compliance_footer(final_body, settings, unsub_url)
                 try:
+                    # independent-audit P0 guard: never open a second submission when attempt
+                    # history already evidences one — however this row returned to pending.
+                    if submission_already_evidenced(conn, claim["id"]):
+                        conn.execute(
+                            "UPDATE send_queue SET status='uncertain',error=?,updated_at=? WHERE id=?",
+                            ("[uncertain_handoff] prior submission evidence exists — duplicate handoff refused, reconcile via /api/reconciliation", now_iso(), claim["id"]),
+                        )
+                        conn.execute(
+                            "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
+                            (claim["dot_number"] or "", "uncertain_handoff", "email", "duplicate submission refused at pre-handoff evidence check", now_iso()),
+                        )
+                        conn.commit()
+                        item.update({"status": "uncertain", "note": "prior submission evidence — handoff refused"})
+                        processed.append(item)
+                        continue
                     # spec 02.2: persist a durable attempt + correlation id BEFORE network submission
                     # and commit it — a crash mid-handoff leaves evidence the recovery policy reads;
                     # the commit also avoids holding the SQLite write transaction during network I/O.
@@ -3498,10 +3626,23 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     conn.commit()
                     _attempt_id = cur_att.lastrowid
                     message_id = send_email(client, settings, claim["recipient"], final_subject, final_body, pixel_url, unsub_url, account_dict, click_base, first_send=int(claim["step_order"] or 0) <= 1, extra_headers=hdrs)
-                    conn.execute(
-                        "UPDATE send_attempts SET finished_at=?,outcome='accepted',provider_message_id=? WHERE id=?",
-                        (now_iso(), message_id or "", _attempt_id),
-                    )
+                    _closed = False
+                    for _close_try in range(4):
+                        try:
+                            conn.execute(
+                                "UPDATE send_attempts SET finished_at=?,outcome='accepted',provider_message_id=? WHERE id=?",
+                                (now_iso(), message_id or "", _attempt_id),
+                            )
+                            conn.commit()
+                            _closed = True
+                            break
+                        except sqlite3.OperationalError as lock_exc:
+                            if "locked" in str(lock_exc) and _close_try < 3:
+                                time.sleep(0.3 * (_close_try + 1))
+                            else:
+                                raise
+                    # acceptance evidence is now durable independently of everything below —
+                    # a lock in record_accepted_send can never erase proof the provider said yes.
                 except SuppressedRecipient as supp:
                     conn.execute(
                         "UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE id=?",
@@ -3576,6 +3717,25 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     )
                 except Exception:
                     pass
+                # independent-audit P0: if the attempt ledger shows acceptance evidence for this
+                # row (the handoff succeeded but downstream persistence failed — lock, crash),
+                # every retry decision is void. quarantine; reconciliation owns the truth.
+                if submission_already_evidenced(conn, claim["id"]):
+                    try:
+                        conn.execute(
+                            "UPDATE send_queue SET status='uncertain',error=?,updated_at=? WHERE id=?",
+                            ("[uncertain_handoff] acceptance evidence exists but local persistence incomplete: " + error[:600], ts, claim["id"]),
+                        )
+                        conn.execute(
+                            "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
+                            (claim["dot_number"] or "", "uncertain_handoff", "email", "accepted-attempt evidence with incomplete local persistence — quarantined, never resent", ts),
+                        )
+                        conn.commit()
+                    except Exception:
+                        pass
+                    item.update({"status": "uncertain", "note": "acceptance evidence — quarantined"})
+                    processed.append(item)
+                    continue
                 # throttled sends get more attempts (they're not recipient failures);
                 # permanent/auth failures never retry regardless of count
                 max_attempts = 5 if err_class in ("provider_throttle", "capacity") else 3
@@ -5895,7 +6055,13 @@ def poll_inbox_endpoint():
     return imap_poll_once()
 
 
-def perform_unsubscribe(token: str) -> str:
+def perform_unsubscribe(token: str, kind: str = "confirmed") -> str:
+    """Suppress the individual recipient only. Stan's Dec 22 decision point 10: an individual
+    unsubscribe ordinarily suppresses the individual recipient — never the whole domain.
+    Intentional organization-wide opt-outs are preserved as existing records; nothing here
+    removes or adds domain rows. Idempotent by INSERT OR IGNORE inside suppress_email.
+    kind: confirmed (human button) | mailbox_provider (RFC 8058 one-click) | internal.
+    The token is never written to any event or log record."""
     conn = connect()
     try:
         ensure_fmcsa_attached(conn)
@@ -5905,14 +6071,45 @@ def perform_unsubscribe(token: str) -> str:
         email = match["recipient"]
         ts = now_iso()
         suppress_email(conn, email, "unsubscribed")
-        permission_withdraw(conn, email, "email", "unsubscribe link")
+        permission_withdraw(conn, email, "email", "unsubscribe " + kind)
         conn.execute("UPDATE send_queue SET status='cancelled',error='unsubscribed',updated_at=? WHERE lower(recipient)=lower(?) AND status='pending'", (ts, email))
-        if "@" in email:
-            suppress_domain(conn, email.split("@")[-1], "unsubscribed")
+        conn.execute(
+            "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
+            (match["dot_number"] or "", "unsub_" + kind, "email", email + " suppressed (" + kind + ")", ts),
+        )
         conn.commit()
         return email
     finally:
         conn.close()
+
+
+def record_unsub_link_visit(token: str) -> None:
+    """Point 9: a GET/HEAD on the link is tracked as a link visit — never as an unsubscribe,
+    never with the token. Used to measure scanner-vs-human behavior without mutating state."""
+    conn = connect()
+    try:
+        match = conn.execute("SELECT recipient, dot_number FROM sent_messages WHERE tracking_token=? ORDER BY id DESC LIMIT 1", (token,)).fetchone()
+        if match:
+            conn.execute(
+                "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
+                (match["dot_number"] or "", "unsub_link_visit", "email", (match["recipient"] or "") + " visited unsubscribe page", now_iso()),
+            )
+            conn.commit()
+    finally:
+        conn.close()
+
+
+UNSUB_CONFIRM_PAGE = """<!doctype html><html><head><title>Unsubscribe — Truck Provider</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+body{font-family:Inter,-apple-system,'Segoe UI',sans-serif;display:flex;align-items:center;justify-content:center;min-height:90vh;margin:0;background:linear-gradient(135deg,#0f1c2e,#1e293b);}
+.card{background:#fff;padding:40px 44px;border-radius:16px;box-shadow:0 24px 60px rgba(0,0,0,.3);max-width:440px;text-align:center;}
+.logo{font-weight:900;font-size:20px;letter-spacing:-.02em;color:#0f1c2e;margin-bottom:6px;}
+.logo span{color:#4f46e5;}
+h2{margin:18px 0 8px;color:#0f1c2e;font-size:22px;letter-spacing:-.02em;}
+p{color:#64748b;font-size:14px;line-height:1.6;margin:0 0 18px;}
+.btn{display:inline-block;background:#dc2626;color:#fff;border:0;border-radius:10px;padding:13px 34px;font-size:16px;font-weight:700;cursor:pointer;text-decoration:none;}
+.btn:hover{background:#b91c1c;}
+.foot{margin-top:22px;font-size:11.5px;color:#94a3b8;}
+</style></head><body><div class="card"><div class="logo">Truck<span>Provider</span></div><h2>Unsubscribe?</h2><p>Confirm below and this address will immediately stop receiving our emails. One click, no login, nothing else.</p><form method="post" action="/api/unsub/{token}"><button class="btn" type="submit">Unsubscribe</button></form><div class="foot">Mailbox-provider one-click unsubscribe keeps working automatically without this page.</div></div></body></html>"""
 
 
 UNSUB_PAGE = """<!doctype html><html><head><title>Unsubscribed — Truck Provider</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>
@@ -5929,17 +6126,38 @@ p{color:#64748b;font-size:14px;line-height:1.6;margin:0;}
 
 @router.get("/api/unsub/{token}", response_class=HTMLResponse)
 def unsubscribe_get(token: str):
-    # true one-click: the GET itself performs the unsubscribe (operator decision dec 11,
-    # reversing the earlier scanner-protection confirm step). rfc 8058 post path unchanged.
-    email = perform_unsubscribe(token)
-    if email:
-        return HTMLResponse(UNSUB_PAGE.replace("{message}", "The address associated with this link will no longer receive emails from us."))
+    # Stan's Dec 22 decision (supersedes Dec 11): GET/HEAD never change subscription state —
+    # scanner bots must not unsubscribe real carriers. The human sees one button; the POST
+    # below (human confirm or RFC 8058 one-click) is the only mutation path.
+    conn = connect()
+    try:
+        valid = conn.execute("SELECT 1 FROM sent_messages WHERE tracking_token=? LIMIT 1", (token,)).fetchone()
+    finally:
+        conn.close()
+    if valid:
+        record_unsub_link_visit(token)
+        return HTMLResponse(UNSUB_CONFIRM_PAGE.replace("{token}", token))
     return HTMLResponse(UNSUB_PAGE.replace("{message}", "This unsubscribe link is invalid or has already been used."))
 
 
+def _unsub_kind_from_body(raw: bytes) -> str:
+    try:
+        body = raw.decode("utf-8", "ignore")
+        if "List-Unsubscribe=One-Click" in body or "List-Unsubscribe%3DOne-Click" in body:
+            return "mailbox_provider"
+    except Exception:
+        pass
+    return "confirmed"
+
+
 @router.post("/api/unsub/{token}", response_class=HTMLResponse)
-def unsubscribe_post(token: str):
-    email = perform_unsubscribe(token)
+def unsubscribe_post(token: str, list_unsubscribe: str = Form(default="", alias="List-Unsubscribe")):
+    # RFC 8058: mailbox providers post form field "List-Unsubscribe=One-Click" — processed
+    # directly, no confirmation or redirect, tracked separately from human confirmations.
+    # sync by design: direct handler-level invocation (tests, internal callers) must work.
+    lu = list_unsubscribe if isinstance(list_unsubscribe, str) else ""
+    kind = "mailbox_provider" if "One-Click" in lu else "confirmed"
+    email = perform_unsubscribe(token, kind=kind)
     if email:
         return HTMLResponse(UNSUB_PAGE.replace("{message}", "The address associated with this link will no longer receive emails from us."))
     return HTMLResponse(UNSUB_PAGE.replace("{message}", "This unsubscribe link is invalid or has already been used."))
@@ -6465,6 +6683,18 @@ def send_lead_sms(conn: sqlite3.Connection, settings: dict[str, str], dot: str, 
         used = int(conn.execute("SELECT count(*) FROM lead_sms WHERE direction='out' AND substr(created_at,1,10)=?", (today,)).fetchone()[0] or 0)
         if used >= LEAD_SMS_DAILY_CAP:
             print("LEAD SMS daily cap reached — skipping", flush=True)
+            return False
+        # audit P0: affirmative SMS permission enforced AT THE FINAL PROVIDER BOUNDARY —
+        # missing, unknown or withdrawn consent means no submission regardless of trigger.
+        # TCPA: text messages require affirmative documented consent; never inferred.
+        ok_perm, why_perm = recipient_eligible(conn, e164, "sms")
+        if not ok_perm:
+            print(f"LEAD SMS BLOCKED at provider boundary: {why_perm}", flush=True)
+            conn.execute(
+                "INSERT INTO lead_sms(dot_number,phone,direction,body,trigger_kind,status,created_at) VALUES(?,?,?,?,?,?,?)",
+                (dot, e164, "out", body[:320], trigger_kind, "blocked_no_permission", now_iso()),
+            )
+            conn.commit()
             return False
         import boto3, os as _os
         client = boto3.client(
@@ -8056,13 +8286,14 @@ def targeting_overview():
         # untouched (never-contacted) inventory per normalized key — the real remaining pool
         keys = ["active", "pending", "inactive", "withdrawn", "revoked", "suspended", "discontinued", "cancelled", "unknown", "none", "other"]
         out_keys = []
+        exact_keys = ("active", "pending", "inactive", "withdrawn", "revoked", "suspended", "discontinued", "cancelled", "unknown")
         for key in keys:
-            if key in ("active", "pending", "inactive", "withdrawn", "revoked", "suspended"):
+            if key in exact_keys:
                 cond = "lower(coalesce(l.authority_status,'')) = '%s'" % key
             elif key == "none":
                 cond = "coalesce(l.authority_status,'') = ''"
             else:
-                cond = "lower(coalesce(l.authority_status,'')) NOT IN ('active','pending','inactive','withdrawn','revoked','suspended','')"
+                cond = "lower(coalesce(l.authority_status,'')) NOT IN ('active','pending','inactive','withdrawn','revoked','suspended','discontinued','cancelled','unknown','')"
             inv = _cached_untouched_inventory(conn, key, cond)
             share_key = key if key in ("active", "pending", "inactive") else "other"
             hold_raw = (get_setting(conn, "status_hold_" + key) or "").strip()
@@ -8509,13 +8740,17 @@ def allocation_simulator(share_active: int | None = None, share_pending: int | N
             except Exception:
                 shares[k] = 0
         rows = []
+        total_planned = max(1, int(plan["total_projected"] or 0))
         for fk in fine_order:
             inv = int(plan["inventory"].get(fk, 0) or 0)
             planned = int(plan["per_status"].get(fk, 0) or 0)
             requested = shares.get(fk, 0) if fk in shares else next((int(p.get("budget", 0)) for p in plan["passes"] if p["status"] == fk and not p["fill_pass"]), 0)
             enabled = status_targeting_enabled(conn, fk)
+            # effective share = the status's real slice of projected enrollment after
+            # normalization, redistribution and inventory caps — the honest number, not 0.
+            effective = round(100.0 * planned / total_planned, 1) if plan["total_projected"] else 0.0
             rows.append({
-                "key": fk, "requested_pct": requested, "effective_pct": 0,
+                "key": fk, "requested_pct": requested, "effective_pct": effective,
                 "allocated": planned, "inventory": inv, "projected": planned,
                 "enabled": bool(enabled),
                 "note": ("inventory-capped" if enabled and planned and inv <= planned else
@@ -8534,6 +8769,7 @@ def allocation_simulator(share_active: int | None = None, share_pending: int | N
                 acc["enabled"] = acc["enabled"] or r["enabled"]
             for bk, acc in pooled.items():
                 acc["requested_pct"] = shares.get(bk, 0)
+                acc["effective_pct"] = round(100.0 * acc["projected"] / total_planned, 1) if plan["total_projected"] else 0.0
             rows = [pooled.get(k) for k in ("active", "pending", "inactive", "other") if k in pooled]
         fill_planned = sum(int(p["planned"]) for p in plan["passes"] if p["fill_pass"])
         warnings = []

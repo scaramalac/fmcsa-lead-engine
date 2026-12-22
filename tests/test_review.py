@@ -13,6 +13,32 @@ from fastapi import Request
 from test_lifecycle_e2e import env  # reuse the repository's temporary DB fixture
 
 
+
+def grant_synthetic_permission(db, contact: str, channel: str = "email") -> None:
+    """Documented synthetic permission for positive-path tests (release acceptance criteria:
+    'Positive-path tests use documented synthetic permission'). Source is honestly labeled —
+    this never pretends to be recipient consent in production data."""
+    from app.ses import now_iso
+    ts = now_iso()
+    db.execute(
+        """INSERT OR REPLACE INTO recipient_permissions
+        (contact, channel, purpose, status, source, proof_ref, effective_ts, created_at, updated_at)
+        VALUES (?, ?, 'recruiting', 'affirmative', 'synthetic-test', 'offline-fixture', ?, ?, ?)""",
+        (contact.lower(), channel, ts, ts, ts),
+    )
+    db.commit()
+
+
+def grant_all_queued_synthetic(db) -> int:
+    """Grant documented synthetic permission to every recipient currently in the send queue —
+    the fixture-level precondition for positive-path send tests."""
+    n = 0
+    for row in db.execute("SELECT DISTINCT recipient FROM send_queue WHERE recipient != ''").fetchall():
+        grant_synthetic_permission(db, row[0])
+        n += 1
+    return n
+
+
 @pytest.fixture()
 def audit(env, monkeypatch):
     s = env["ses"]
@@ -58,6 +84,7 @@ def audit(env, monkeypatch):
         assert s.enqueue_due_funnel_steps(6) == 1
         db.execute("update send_queue set scheduled_at='2001-01-01T00:00:00Z'")
         db.commit()
+        grant_all_queued_synthetic(db)
 
     yield SimpleNamespace(s=s, db=db, reg=registry, calls=calls, req=req, prepare=prepare)
     registry.close()

@@ -51,6 +51,8 @@ def _queue_first_touch(ctl):
     assert ctl.s.enqueue_due_funnel_steps(6) == 1
     ctl.db.execute("update send_queue set scheduled_at='2001-01-01T00:00:00Z'")
     ctl.db.commit()
+    from test_review import grant_all_queued_synthetic
+    grant_all_queued_synthetic(ctl.db)
 
 
 def test_hold_first_touches_blocks_only_first_touches(ctl):

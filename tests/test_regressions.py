@@ -156,16 +156,18 @@ def test_suppression_rechecked_at_send_time():
 
 # ---------- link-scanner protection ----------
 
-def test_unsub_get_is_true_one_click():
-    """Dec 11 operator decision: GET performs the unsubscribe immediately (no confirm
-    step). Supersedes the earlier scanner-protection design — operator accepted the
-    scanner risk explicitly."""
+def test_unsub_get_never_mutates_dec22():
+    """Dec 22 operator decision (supersedes Dec 11, explicit written approval): GET/HEAD
+    never change subscription state — the confirmation page shows one button; POST is the
+    only mutation path; RFC 8058 one-click stays intact. Behavioral coverage:
+    tests/test_unsubscribe_flow.py."""
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "ses.py")).read()
     i = src.find("def unsubscribe_get")
     j = src.find("\ndef ", i + 10)
     seg = src[i:j]
-    assert "perform_unsubscribe" in seg, "GET must perform unsubscribe in one click"
-    assert "Confirm unsubscribe" not in seg, "confirm step must be gone"
+    assert "perform_unsubscribe(" not in seg.replace("record_unsub_link_visit", ""), \
+        "GET must never perform the unsubscribe — scanner bots were false-unsubscribing carriers"
+    assert "UNSUB_CONFIRM_PAGE" in seg, "GET must render the confirmation page"
 
 
 # ---------- click redirect requires valid token ----------
