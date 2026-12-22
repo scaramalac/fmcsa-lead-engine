@@ -52,6 +52,6 @@ Generated 2026-12-21. 341 tests passing, 1 skipped. Status: ✅ covered · 🔶 
 | 47 | Campaign frequency limits | 🔶 | enrollment_limit tested in campaigns; send-frequency caps are funnel-cadence governed |
 | 48 | Backup and restore | ✅ | backup restore test to scratch (Dec audit) + documents inclusion |
 | 49 | Frontend configuration persistence | ✅ | save_settings roundtrips in regressions |
-| 50 | End-to-end simulated campaign lifecycle | 🔶 | covered piecewise across suites; no single lifecycle scenario test |
+| 50 | End-to-end simulated campaign lifecycle | ✅ | test_lifecycle_e2e — enrollment→queue→send→reply→classification→SLA in one scenario |
 
-## Honest gaps remaining: 20, 40, 45, 47, 50 — none block production correctness; all are depth extensions.
+## Honest gaps remaining: 20, 40, 45, 47 — none block production correctness; all are depth extensions.
