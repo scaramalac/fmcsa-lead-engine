@@ -47,6 +47,9 @@ def ctl(env, monkeypatch):
 def _queue_first_touch(ctl):
     ctl.reg.execute("delete from leads where dot_number!='A1'")
     ctl.reg.commit()
+    from test_review import grant_synthetic_permission
+    for r in ctl.reg.execute("select email_address from leads where email_address != ''").fetchall():
+        grant_synthetic_permission(ctl.db, r[0])
     assert ctl.s.auto_queue_leads() == 1
     assert ctl.s.enqueue_due_funnel_steps(6) == 1
     ctl.db.execute("update send_queue set scheduled_at='2001-01-01T00:00:00Z'")

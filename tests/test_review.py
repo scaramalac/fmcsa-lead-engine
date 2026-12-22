@@ -48,6 +48,18 @@ def audit(env, monkeypatch):
     registry.row_factory = sqlite3.Row
     registry.execute("update leads set email_address=lower(dot_number)||'@example.com'")
     registry.commit()
+    # documented synthetic permission for every fixture lead — upstream of ALL enrollment,
+    # per the release-audit instruction (positive fixtures grant before enrollment). negative
+    # fixtures delete or mutate these rows explicitly, which keeps them isolated.
+    _ts = s.now_iso() if hasattr(s, "now_iso") else "2026-01-01T00:00:00Z"
+    for _r in registry.execute("select email_address from leads where email_address != ''").fetchall():
+        db.execute(
+            """INSERT OR REPLACE INTO recipient_permissions
+            (contact, channel, purpose, status, source, proof_ref, effective_ts, created_at, updated_at)
+            VALUES (?, 'email', 'recruiting', 'affirmative', 'synthetic-test', 'offline-fixture', ?, ?, ?)""",
+            (_r[0].lower(), _ts, _ts, _ts),
+        )
+    db.commit()
     calls = []
 
     class Provider:
@@ -80,6 +92,10 @@ def audit(env, monkeypatch):
     def prepare():
         registry.execute("delete from leads where dot_number!='A1'")
         registry.commit()
+        # audit instruction: positive fixtures grant documented synthetic permission BEFORE
+        # enrollment — strict intake checks need the positive case present upstream
+        for r in registry.execute("select email_address from leads where email_address != ''").fetchall():
+            grant_synthetic_permission(db, r[0])
         assert s.auto_queue_leads() == 1
         assert s.enqueue_due_funnel_steps(6) == 1
         db.execute("update send_queue set scheduled_at='2001-01-01T00:00:00Z'")
@@ -196,6 +212,9 @@ def test_queue_skips_unusable_first_24(audit):
                     next_follow_up,created_at,updated_at) values(?,'queued',999,0,'2001-01-01','x','x')""", (dot,))
     a.reg.commit()
     a.db.commit()
+    for i in range(24):
+        grant_synthetic_permission(a.db, f"BAD{i}@example.com".lower())
+    grant_synthetic_permission(a.db, "a1@example.com")
     attempts = [a.s.enqueue_due_funnel_steps(6) for _ in range(3)]
     print("enqueued per pass", attempts)
     assert a.db.execute("select count(*) from send_queue where dot_number='A1'").fetchone()[0] == 1
@@ -306,6 +325,9 @@ def test_control_original_allocation_regression(audit):
             values(?,?,?,'TX',1,1,'qualified','2026-12-01',?)""",
             [(st+str(i),st+str(i),st+str(i)+"@example.com",st) for i in range(100)])
     a.reg.commit()
+    for st in ("Pending","Withdrawn"):
+        for i in range(100):
+            grant_synthetic_permission(a.db, (st+str(i)+"@example.com").lower())
     a.s.save_settings({"send_status_active":"0", "send_status_inactive":"0",
                        "aq_share_active":"70", "aq_share_pending":"15",
                        "aq_share_inactive":"10", "aq_share_other":"5",

@@ -62,7 +62,11 @@ def chaos(env, monkeypatch):
                          public_base_url="https://example.org", daily_limit="500",
                          sched_we_first_touch="1", sched_wd_first_touch="1",
                          sched_we_followup="1", sched_wd_followup="1"))
-    # enroll everything and force-due
+    # enroll everything and force-due — grant synthetic permission BEFORE enrollment
+    # (audit instruction: positive fixtures grant upstream of strict intake checks)
+    from test_review import grant_synthetic_permission
+    for r in registry.execute("select email_address from leads where email_address != ''").fetchall():
+        grant_synthetic_permission(db, r[0])
     n = s.auto_queue_leads()
     s.enqueue_due_funnel_steps(50)
     db.execute("update send_queue set scheduled_at='2001-01-01T00:00:00Z'")
