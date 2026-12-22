@@ -3953,8 +3953,36 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
         _fine_to_share = {"active": "active", "pending": "pending", "inactive": "inactive",
                           "withdrawn": "other", "revoked": "other", "suspended": "other",
                           "none": "other", "other": "other"}
-        enabled_share_keys = {_fine_to_share[fk] for fk in _fine_to_share if status_targeting_enabled(conn, fk)}
-        total_share = sum(shares.get(k, 0) for k in enabled_share_keys) or 1
+        # fine-grained mode: if the operator sets aq_share_<fine> for any pooled status
+        # (withdrawn/revoked/suspended/none/other), allocation switches to per-status shares
+        # and the pooled 'other' bucket no longer applies. conversion evidence justifies
+        # weighting e.g. withdrawn heavily while starving zero-converting 'none'.
+        fine_shares = {}
+        fine_mode = False
+        # trigger keys exclude 'other' itself: aq_share_other is a pooled-bucket setting
+        # with a shipped default — its mere presence must not flip allocation into fine mode
+        for fk in ("withdrawn", "revoked", "suspended", "none"):
+            raw = (get_setting(conn, "aq_share_" + fk) or "").strip()
+            if raw:
+                fine_mode = True
+            try:
+                fine_shares[fk] = max(0, int(raw or 0))
+            except Exception:
+                fine_shares[fk] = 0
+        try:
+            fine_shares["other"] = max(0, int((get_setting(conn, "aq_share_other") or "").strip() or 0)) if fine_mode else fine_shares.get("other", 0)
+        except Exception:
+            pass
+        if fine_mode:
+            def share_of(fk):
+                return shares.get(fk, 0) if fk in ("active", "pending", "inactive") else fine_shares.get(fk, 0)
+            enabled_share_keys = {fk for fk in _fine_to_share if status_targeting_enabled(conn, fk) and share_of(fk) >= 0}
+            total_share = sum(share_of(fk) for fk in enabled_share_keys if status_targeting_enabled(conn, fk)) or 1
+        else:
+            def share_of(fk):
+                return shares.get(_fine_to_share[fk], 0)
+            enabled_share_keys = {_fine_to_share[fk] for fk in _fine_to_share if status_targeting_enabled(conn, fk)}
+            total_share = sum(shares.get(k, 0) for k in enabled_share_keys) or 1
         seq_cache: dict[str, int] = {}
 
         def seq_for(key: str) -> int:
@@ -3974,12 +4002,13 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
             return status_targeting_enabled(conn, key)
 
         ts = now_iso()
-        consumed = {"active": 0, "pending": 0, "inactive": 0, "other": 0}
+        consumed = {"active": 0, "pending": 0, "inactive": 0, "other": 0,
+                    "withdrawn": 0, "revoked": 0, "suspended": 0, "none": 0}
         fine_keys = ["active", "pending", "inactive", "withdrawn", "revoked", "suspended", "none", "other"]
         # fill pass redistributes unspent budget across SELECTED categories only (share > 0) —
     # a 0% share means the operator did not select that category at all. toggleable.
         redistrib = get_setting(conn, "aq_redistribute", "1") in ("1", "true", "yes", "on")
-        fill_keys = [f for f in fine_keys if shares.get(f if f in ("active", "pending", "inactive") else "other", 0) > 0] if redistrib else []
+        fill_keys = [f for f in fine_keys if share_of(f) > 0] if redistrib else []
         for fine_raw in fine_keys + [f + "__fill" for f in fill_keys]:
             fill = fine_raw.endswith("__fill")
             fine = fine_raw[:-6] if fill else fine_raw
@@ -3987,8 +4016,8 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
                 break
             if not enabled(fine):
                 continue
-            share_key = fine if fine in ("active", "pending", "inactive") else "other"
-            budget = (remaining - added) if fill else (round(remaining * shares.get(share_key, 0) / total_share) - consumed[share_key])
+            share_key = fine if fine_mode else (fine if fine in ("active", "pending", "inactive") else "other")
+            budget = (remaining - added) if fill else (round(remaining * share_of(fine) / total_share) - consumed[share_key])
             if budget <= 0:
                 continue
             if fine in ("active", "pending", "inactive", "withdrawn", "revoked", "suspended"):
@@ -4038,7 +4067,7 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
                 (excl_params + [shared_threshold, budget * 3]) if excl_params else (shared_threshold, budget * 3),
             )
             for lead in candidates:
-                if added >= remaining or (not fill and consumed[share_key] >= round(remaining * shares.get(share_key, 0) / total_share)):
+                if added >= remaining or (not fill and consumed[share_key] >= round(remaining * share_of(fine) / total_share)):
                     break
                 dot = lead["dot_number"]
                 em = (lead["email_address"] or "").strip()
