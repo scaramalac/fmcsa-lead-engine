@@ -1,0 +1,347 @@
+"""Offline acceptance checks for scaramalac/fmcsa-lead-engine, master 0f10fe5.
+Put this file in tests/ beside test_lifecycle_e2e.py. In a disposable checkout:
+TZ=UTC AWS_EC2_METADATA_DISABLED=true python -m pytest -q tests/test_review.py -s
+The assertions describe desired behavior. Red results expose gaps in the audited baseline.
+No production database or live mail provider is required.
+"""
+import sqlite3
+from datetime import datetime
+from types import SimpleNamespace
+
+import pytest
+from fastapi import Request
+from test_lifecycle_e2e import env  # reuse the repository's temporary DB fixture
+
+
+@pytest.fixture()
+def audit(env, monkeypatch):
+    s = env["ses"]
+    db = s.connect()
+    assert str(env["odb"]) == db.execute("pragma database_list").fetchone()[2]
+    registry = sqlite3.connect(env["fdb"])
+    registry.row_factory = sqlite3.Row
+    registry.execute("update leads set email_address=lower(dot_number)||'@example.com'")
+    registry.commit()
+    calls = []
+
+    class Provider:
+        def send_email(self, **kw):
+            calls.append(kw["Destination"]["ToAddresses"][0])
+            return {"MessageId": f"fake-{len(calls)}"}
+
+    def forbid(*a, **kw):
+        pytest.fail("Real mail transport forbidden in offline audit")
+
+    monkeypatch.setattr(s.smtplib, "SMTP", forbid)
+    monkeypatch.setattr(s.smtplib, "SMTP_SSL", forbid)
+    monkeypatch.setattr(s, "ses_client", lambda *a, **kw: Provider())
+    monkeypatch.setattr(s, "mail_client", lambda *a, **kw: Provider())
+    monkeypatch.setattr(s, "send_notification", lambda *a, **kw: True)
+    monkeypatch.setattr(s, "recipient_valid", lambda *a: True)
+    monkeypatch.setattr(s, "validate_domain_for_sending", lambda *a: (True, "ok"))
+    monkeypatch.setattr(s, "domain_dead_no_mx", lambda *a: False)
+    monkeypatch.setattr(s, "verify_mailbox", lambda *a: "valid")
+    monkeypatch.setattr(s, "recipient_window", lambda *a: (True, None))
+    db.execute("update sender_accounts set provider='ses',sender_email='test@example.org'")
+    db.commit()
+    s.save_settings(dict(sender_email="test@example.org", provider="ses",
+                         postal_address="Test address", send_weekdays_only="0",
+                         public_base_url="https://example.org", daily_limit="500",
+                         sched_we_first_touch="1", sched_wd_first_touch="1"))
+    req = Request({"type":"http","method":"POST","path":"/","scheme":"https",
+                   "headers":[(b"host",b"example.org")],"server":("example.org",443),
+                   "query_string":b""})
+    def prepare():
+        registry.execute("delete from leads where dot_number!='A1'")
+        registry.commit()
+        assert s.auto_queue_leads() == 1
+        assert s.enqueue_due_funnel_steps(6) == 1
+        db.execute("update send_queue set scheduled_at='2001-01-01T00:00:00Z'")
+        db.commit()
+
+    yield SimpleNamespace(s=s, db=db, reg=registry, calls=calls, req=req, prepare=prepare)
+    registry.close()
+    db.close()
+
+
+def test_control_automatic_queue_to_fake_ses(audit):
+    a = audit
+    a.prepare()
+    out = a.s.process_send_queue(1)
+    assert a.calls == ["a1@example.com"], out
+    assert a.db.execute("select status from send_queue").fetchone()[0] == "sent"
+
+
+def test_control_worker_obeys_pause(audit):
+    a = audit
+    a.prepare()
+    a.s.save_settings({"sending_paused":"1"})
+    a.s.process_send_queue(1)
+    assert not a.calls
+
+
+@pytest.mark.parametrize("path", ["immediate", "manual_due"])
+def test_global_pause_all_marketing_paths(audit, path):
+    a = audit
+    a.prepare()
+    a.s.save_settings({"sending_paused":"1"})
+    if path == "immediate":
+        tid = a.db.execute("select template_id from send_queue").fetchone()[0]
+        # A normal individual send has no existing pending duplicate.
+        a.db.execute("delete from send_queue")
+        a.db.commit()
+        out = a.s.send_now({"dot_numbers":["A1"], "template_id":tid, "dry_run":False}, a.req)
+    else:
+        out = a.s.run_due_sending({"limit":1, "dry_run":False}, a.req)
+    print(path, "submissions", len(a.calls), "reported sent", out.get("sent"))
+    assert not a.calls
+
+
+def test_pause_enrolled_campaign_before_dispatch(audit):
+    a = audit
+    a.s.ensure_campaigns_schema(a.db)
+    a.db.execute("insert into campaigns(name,active,statuses_include) values('Test',1,'active')")
+    a.db.commit()
+    a.prepare()
+    cid = a.db.execute("select campaign_id from outreach_leads where dot_number='A1'").fetchone()[0]
+    assert cid
+    a.db.execute("update campaigns set active=0 where id=?", (cid,))
+    a.db.commit()
+    a.s.process_send_queue(1)
+    assert not a.calls
+
+
+def test_changed_day_policy_rechecked_at_dispatch(audit):
+    a = audit
+    a.prepare()
+    a.s.save_settings({"sched_we_first_touch":"0","sched_wd_first_touch":"0"})
+    assert not a.s.sending_policy(a.db)["first_touch"]
+    a.s.process_send_queue(1)
+    assert not a.calls
+
+
+def test_suspended_preference_persists(audit):
+    a = audit
+    a.s.save_settings({"send_status_suspended":"0"})
+    assert not a.s.status_targeting_enabled(a.db, "suspended")
+
+
+def test_preview_and_actual_withdrawn_only(audit):
+    a = audit
+    a.s.save_settings(dict(aq_share_active="0", aq_share_pending="0",
+                           aq_share_inactive="0", aq_share_other="0", aq_share_withdrawn="100"))
+    sim = a.s.allocation_simulator()
+    added = a.s.auto_queue_leads()
+    print("projected", sim["total_projected"], "actual", added)
+    assert sim["total_projected"] == added == 1
+
+
+def test_failed_autoqueue_does_not_close_day(audit, monkeypatch):
+    a = audit
+    class Afternoon(datetime):
+        @classmethod
+        def utcnow(cls):
+            return datetime.now().replace(hour=15)
+    monkeypatch.setattr(a.s, "datetime", Afternoon)
+    a.reg.execute("alter table leads rename to temporarily_unavailable")
+    a.reg.commit()
+    # Only isolate the unrelated post-enrollment housekeeping (tested separately).
+    monkeypatch.setattr(a.s, "reengagement_sweep", lambda: 0)
+    monkeypatch.setattr(a.s, "positive_escalation", lambda: 0)
+    a.s.maybe_auto_queue()
+    state = a.db.execute("select state from enrollment_runs order by id desc limit 1").fetchone()[0]
+    guard = a.s.get_setting(a.db, "last_auto_queue_date")
+    print("run", state, "last_auto_queue_date", guard)
+    assert state == "FAILED"
+    assert not guard
+
+
+def test_queue_skips_unusable_first_24(audit):
+    a = audit
+    a.reg.execute("delete from leads where dot_number!='A1'")
+    a.reg.commit()
+    assert a.s.auto_queue_leads() == 1
+    a.db.execute("update outreach_leads set next_follow_up='2001-01-02'")
+    for i in range(24):
+        dot = f"BAD{i}"
+        a.reg.execute("insert into leads(dot_number,email_address) values(?,?)", (dot, dot+"@example.com"))
+        a.db.execute("""insert into outreach_leads(dot_number,status,sequence_id,current_step,
+                    next_follow_up,created_at,updated_at) values(?,'queued',999,0,'2001-01-01','x','x')""", (dot,))
+    a.reg.commit()
+    a.db.commit()
+    attempts = [a.s.enqueue_due_funnel_steps(6) for _ in range(3)]
+    print("enqueued per pass", attempts)
+    assert a.db.execute("select count(*) from send_queue where dot_number='A1'").fetchone()[0] == 1
+
+
+def test_qualify_with_full_registry_fields(audit):
+    a = audit
+    a.reg.execute("delete from leads where dot_number!='A1'")
+    for column, value in dict(freight_tags='["cargo_flatbed_strong"]',
+                              carrier_operation="Interstate", total_drivers="1",
+                              authority_age_days="35", has_phone="1", contact_score="5").items():
+        a.reg.execute(f"alter table leads add column {column} text")
+        a.reg.execute(f"update leads set {column}=?", (value,))
+    a.reg.commit()
+    full = a.reg.execute("select * from leads").fetchone()
+    score = a.s.qualification_score(a.db, full)["score"]
+    assert score > 80
+    a.s.save_settings({"qual_min_score":"80"})
+    added = a.s.auto_queue_leads()
+    print("full score", score, "minimum 80", "enrolled", added)
+    assert added == 1
+
+
+def test_retry_after_provider_acceptance_uncertain(audit, monkeypatch):
+    a = audit
+    a.prepare()
+    original = a.s.send_email
+    def lost_response(*args, **kwargs):
+        original(*args, **kwargs)
+        raise TimeoutError("connection timeout after simulated acceptance")
+    monkeypatch.setattr(a.s, "send_email", lost_response)
+    a.s.process_send_queue(1)
+    assert len(a.calls) == 1
+    monkeypatch.setattr(a.s, "send_email", original)
+    # Only accelerate an existing automatic retry, never change job state.
+    a.db.execute("update send_queue set scheduled_at='2001-01-01T00:00:00Z' where status='pending'")
+    a.db.commit()
+    a.s.process_send_queue(1)
+    print("simulated provider acceptances for one queue item", len(a.calls))
+    assert len(a.calls) == 1
+
+
+def test_provider_acceptance_matches_manual_due_record(audit):
+    a = audit
+    a.prepare()
+    a.db.execute("delete from send_queue")
+    a.db.commit()
+    out = a.s.run_due_sending({"limit":1, "dry_run":False}, a.req)
+    print("manual due", len(a.calls), "accepted,", out["sent"], "sent,", out["failed"], "failed",
+          out["items"][0].get("error", ""))
+    assert out["sent"] == len(a.calls) == 1
+    assert a.db.execute("select provider_message_id from sent_messages where status='sent'").fetchone()[0] == "fake-1"
+
+
+@pytest.mark.parametrize("name", ["reengagement_sweep", "positive_escalation"])
+def test_daily_tasks_without_supplied_connection(audit, name):
+    assert getattr(audit.s, name)() == 0
+
+
+def test_reply_webhook_reaches_fake_transport(audit, monkeypatch):
+    import urllib.request
+    posted = []
+    def fake(req, **kwargs):
+        posted.append(req.full_url)
+        return SimpleNamespace(read=lambda: b"ok")
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    audit.s.fire_webhook({"webhook_url":"https://example.org/events"}, "reply_received", {})
+    assert posted == ["https://example.org/events"]
+
+
+def test_weekly_limit_rechecked_at_dispatch(audit):
+    a = audit
+    a.prepare()
+    a.s.save_settings({"max_weekly_per_lead":"1"})
+    a.db.execute("""insert into sent_messages(dot_number,recipient,subject,body,status,created_at)
+                  values('A1','a1@example.com','Earlier','Example','sent',?)""", (a.s.now_iso(),))
+    a.db.commit()
+    a.s.process_send_queue(1)
+    assert not a.calls
+
+
+def test_synthetic_bad_address_stays_blocked(audit):
+    a = audit
+    a.prepare()
+    a.db.execute("insert into blocklist(value,kind,reason,created_at) values('a1@example.com','email','unsubscribe',?)", (a.s.now_iso(),))
+    a.db.commit()
+    a.s.process_send_queue(1)
+    assert not a.calls
+    assert a.db.execute("select status from send_queue").fetchone()[0] == "cancelled"
+
+
+def test_preview_honors_daily_enrollment_ceiling(audit):
+    a = audit
+    a.s.save_settings({"auto_queue_daily":"1"})
+    preview = a.s.allocation_simulator()
+    actual = a.s.auto_queue_leads()
+    print("daily limit 1, preview", preview["total_projected"], "actual", actual)
+    assert preview["total_projected"] == actual == 1
+
+
+def test_control_original_allocation_regression(audit):
+    """Original 70/15/10/5 case, 100 synthetic slots with sufficient inventory."""
+    a = audit
+    a.reg.execute("delete from leads")
+    for st in ("Pending","Withdrawn"):
+        a.reg.executemany("""insert into leads(dot_number,legal_name,email_address,phy_state,
+            power_units,has_email,fit_category,qualifying_date,authority_status)
+            values(?,?,?,'TX',1,1,'qualified','2026-12-01',?)""",
+            [(st+str(i),st+str(i),st+str(i)+"@example.com",st) for i in range(100)])
+    a.reg.commit()
+    a.s.save_settings({"send_status_active":"0", "send_status_inactive":"0",
+                       "aq_share_active":"70", "aq_share_pending":"15",
+                       "aq_share_inactive":"10", "aq_share_other":"5",
+                       "auto_queue_daily":"100", "aq_redistribute":"1"})
+    a.s.auto_queue_leads()
+    allocation = dict(a.db.execute("select substr(dot_number,1,1), count(*) from outreach_leads group by 1"))
+    print("allocation by initial", allocation)
+    assert allocation == {"P":75, "W":25}
+
+
+def test_control_reputation_hold_blocks_selected_status(audit):
+    a = audit
+    a.s.save_settings({"send_status_active":"1", "status_hold_active":"synthetic hold"})
+    a.s.auto_queue_leads()
+    assert a.s.get_setting(a.db,"send_status_active") == "1"
+    assert not a.db.execute("select count(*) from outreach_leads where dot_number in ('A1','A2')").fetchone()[0]
+
+
+def test_control_transient_error_records_retry(audit, monkeypatch):
+    a = audit
+    a.prepare()
+    def temporary(*args, **kw):
+        raise RuntimeError("421 temporary unavailability")
+    monkeypatch.setattr(a.s, "send_email", temporary)
+    a.s.process_send_queue(1)
+    rec = a.db.execute("select status, error, scheduled_at from send_queue").fetchone()
+    assert rec["status"] == "pending" and rec["error"] and rec["scheduled_at"] > a.s.now_iso()
+    assert not a.calls
+
+
+def test_campaign_selected_sequence_honored(audit):
+    a = audit
+    a.s.ensure_campaigns_schema(a.db)
+    a.db.execute("insert into sequences(id,name,active,created_at,updated_at) values(888,'Alternate',1,'x','x')")
+    a.db.execute("""insert into sequence_steps(sequence_id,step_order,channel,template_id)
+                select 888,1,'email',id from templates where channel='email' and active=1 limit 1""")
+    a.db.execute("insert into campaigns(name,active,statuses_include,sequence_id) values('Alternate',1,'active',888)")
+    a.db.commit()
+    a.s.auto_queue_leads()
+    r = a.db.execute("select campaign_id,sequence_id from outreach_leads where dot_number='A1'").fetchone()
+    assert r["campaign_id"]
+    assert r["sequence_id"] == 888
+
+
+def test_sms_handler_resolves_settings(audit,monkeypatch):
+    from app import outreach
+    a = audit
+    a.reg.execute("alter table leads add column phone text")
+    a.reg.execute("alter table leads add column cell_phone text")
+    a.reg.execute("update leads set cell_phone='2025550100' where dot_number='A1'")
+    a.reg.commit()
+    monkeypatch.setattr(a.s, "send_lead_sms", lambda *args, **kwargs: True)
+    result = outreach.api_send_lead_sms({"dot_number":"A1", "body":"Synthetic test"})
+    assert result["ok"]
+
+
+@pytest.mark.parametrize("status", ["active","suspended"])
+def test_hold_after_enrollment_must_stop_submission(audit, status):
+    a = audit
+    a.reg.execute("update leads set authority_status=? where dot_number='A1'", (status.title(),))
+    a.reg.commit()
+    a.prepare()
+    a.s.save_settings({"status_hold_"+status:"review"})
+    out = a.s.process_send_queue(1)
+    print(status, "held after enrollment", "sent to provider", len(a.calls))
+    assert not a.calls, out
