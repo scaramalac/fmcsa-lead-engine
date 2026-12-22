@@ -4839,6 +4839,10 @@ def profitability_api(since: str = "", until: str = "", campaign_id: int = 0, re
 def list_opportunities(kind: str = "", limit: int = 100, unworked: int = 0):
     conn = connect()
     try:
+        try:
+            ensure_fmcsa_attached(conn)
+        except Exception:
+            pass
         where = "WHERE 1=1"
         params: list = []
         if kind:

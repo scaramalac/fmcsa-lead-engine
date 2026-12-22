@@ -3560,6 +3560,52 @@ async function loadAutomationSettings() {
   } catch {}
 }
 
+
+// ── opportunity intelligence + profitability panels (spec 07) ──
+async function loadOpportunityPanel() {
+  const panel = $('oppPanel');
+  if (!panel) return;
+  try {
+    const d = await fetchJson('/api/opportunities?limit=30');
+    const evs = (d && d.events) || [];
+    if (!evs.length) { panel.innerHTML = '<div class="ana-note">No opportunity events yet — the daily scan records authority changes, reinstatements, fleet reductions and new single-truck carriers here. Intelligence only: nothing auto-enrolls.</div>'; return; }
+    const rows = evs.map(e => {
+      const worked = e.worked_at ? '<span class="muted">worked</span>' : `<button class="button secondary" style="padding:0 6px;font-size:10px" type="button" onclick="window._oppWork(${e.id})">mark worked</button>`;
+      const detail = e.prior_value ? esc(e.prior_value) + ' → ' + esc(e.current_value) : esc(e.current_value || '');
+      return `<tr><td style="text-align:left">${esc(e.event_kind)}</td><td>${esc(e.dot_number || '')}</td><td style="text-align:left">${detail}</td><td>${esc(e.confidence || '')}</td><td>${esc((e.event_date || e.observed_at || '').slice(0, 10))}</td><td>${worked}</td></tr>`;
+    }).join('');
+    panel.innerHTML = '<table class="ana-table"><thead><tr><th style="text-align:left">event</th><th>DOT</th><th style="text-align:left">detail</th><th>confidence</th><th>date</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>'
+      + '<div class="ana-note">Registry-diff intelligence — no event ever auto-enrolls a carrier.</div>';
+  } catch (e) { panel.innerHTML = '<div class="ana-note">unavailable</div>'; }
+}
+window._oppWork = async function (id) {
+  try { await postJson('/api/opportunities/' + id + '/work', {}); loadOpportunityPanel(); } catch (e) { showError(e.message); }
+};
+async function loadProfitPanel() {
+  const panel = $('profitPanel');
+  if (!panel) return;
+  try {
+    const d = await fetchJson('/api/profitability');
+    if (!d || d.error) { panel.innerHTML = '<div class="ana-note">unavailable</div>'; return; }
+    const money = v => v == null ? '<span class="muted">no data</span>' : '$' + Number(v).toLocaleString(undefined, {maximumFractionDigits: 0});
+    const num = v => (v == null ? '<span class="muted">—</span>' : Number(v).toLocaleString());
+    const notes = [d.attribution_note, d.forecast_note, d.cohort_maturity].filter(Boolean).join(' · ');
+    panel.innerHTML = '<table class="ana-table"><tbody>'
+      + `<tr><td style="text-align:left">eligible carriers</td><td>${num(d.eligible_carriers)}</td></tr>`
+      + `<tr><td style="text-align:left">applications</td><td>${num(d.applications)}</td></tr>`
+      + `<tr><td style="text-align:left">activated trucks</td><td>${num(d.activated)}</td></tr>`
+      + `<tr><td style="text-align:left">cost per application</td><td>${money(d.cost_per_application)}</td></tr>`
+      + `<tr><td style="text-align:left">cost per activated truck</td><td>${money(d.cost_per_activated_truck)}</td></tr>`
+      + `<tr><td style="text-align:left">median activation time</td><td>${d.median_activation_days == null ? '<span class="muted">no data</span>' : d.median_activation_days + ' days'}</td></tr>`
+      + `<tr><td style="text-align:left">ROI ratio</td><td>${d.roi_ratio == null ? '<span class="muted">no data</span>' : d.roi_ratio + '×'}</td></tr>`
+      + `<tr><td style="text-align:left">contribution per 1,000 eligible</td><td>${money(d.contribution_per_1000_eligible)}</td></tr>`
+      + `<tr><td style="text-align:left">contribution margin</td><td>${money(d.contribution_margin)}</td></tr>`
+      + '</tbody></table>'
+      + (notes ? '<div class="ana-note">' + esc(notes) + '</div>' : '')
+      + '<div class="ana-note">Import recruiter CSV exports (preview first) at POST /api/import/recruiting-csv. Immature cohorts are labeled, never silently averaged; missing data is null, never zero.</div>';
+  } catch (e) { panel.innerHTML = '<div class="ana-note">unavailable</div>'; }
+}
+
 // ── Global search ──
 function wireGlobalSearch() {
   const inp = $('globalSearch');
@@ -3793,6 +3839,11 @@ function wireAutomation() {
   });
   $('anaPeriod')?.addEventListener('change', () => { loadSesAnalytics(); loadStatusAnalytics(); });
   loadStatusAnalytics();
+  loadOpportunityPanel();
+  loadProfitPanel();
+  $('oppScanBtn')?.addEventListener('click', async () => {
+    try { await postJson('/api/opportunities/scan', {}); loadOpportunityPanel(); } catch (e) { showError(e.message); }
+  });
 }
 
 wireGlobalSearch();
