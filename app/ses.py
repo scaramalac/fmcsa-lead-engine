@@ -2072,6 +2072,7 @@ def ooo_resume_dt(conn: sqlite3.Connection, text: str) -> datetime:
 def _ensure_schema(conn: sqlite3.Connection) -> None:
     for stmt in (
         "ALTER TABLE outreach_leads ADD COLUMN paused_until TEXT",
+        "ALTER TABLE sent_messages ADD COLUMN bounce_detail TEXT NOT NULL DEFAULT ''",
         "CREATE TABLE IF NOT EXISTS campaigns(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, objective TEXT, statuses_include TEXT, statuses_exclude TEXT, min_fit TEXT, sequence_id INTEGER, enrollment_limit INTEGER, send_schedule TEXT, owner TEXT, active INTEGER DEFAULT 1, version INTEGER DEFAULT 1, created_at TEXT, updated_at TEXT)",
         "ALTER TABLE outreach_leads ADD COLUMN campaign_id INTEGER",
         "ALTER TABLE replies ADD COLUMN responded_at TEXT",
@@ -5659,10 +5660,15 @@ def process_ses_payload(conn: sqlite3.Connection, payload: dict[str, Any]) -> di
     notification_type = message.get("notificationType") or message.get("eventType")
     recipients: list[str] = []
     permanent = False
+    bounce_details: dict[str, str] = {}
     if notification_type == "Bounce":
         bounce = message.get("bounce", {})
         permanent = bounce.get("bounceType") == "Permanent"
+        subtype = bounce.get("bounceSubType") or ""
         recipients = [r.get("emailAddress", "") for r in (bounce.get("bouncedRecipients") or bounce.get("recipients") or [])]
+        for r in (bounce.get("bouncedRecipients") or []):
+            if r.get("emailAddress"):
+                bounce_details[r["emailAddress"].lower()] = (subtype + "|" + (r.get("diagnosticCode") or ""))[:400]
     elif notification_type == "Complaint":
         recipients = [r.get("emailAddress", "") for r in message.get("complaint", {}).get("complainedRecipients", [])]
         permanent = True
@@ -5673,7 +5679,7 @@ def process_ses_payload(conn: sqlite3.Connection, payload: dict[str, Any]) -> di
                 suppressed += suppress_email(conn, email, f"SES {notification_type} suppression")
                 ts_evt = now_iso()
                 conn.execute("UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE lower(recipient)=lower(?) AND status='pending'", (f"SES {notification_type}", ts_evt, email))
-                conn.execute("UPDATE sent_messages SET bounced_at=? WHERE lower(recipient)=lower(?) AND status='sent' AND bounced_at IS NULL", (ts_evt, email))
+                conn.execute("UPDATE sent_messages SET bounced_at=?, bounce_detail=? WHERE lower(recipient)=lower(?) AND status='sent' AND bounced_at IS NULL", (ts_evt, bounce_details.get(email.lower(), ""), email))
     paused_domains = enforce_domain_health(conn)
     paused_statuses = enforce_status_health(conn) if permanent else []
     return {
@@ -6281,7 +6287,7 @@ async def receive_ses_events(request: Request):
                         suppressed += suppress_email(conn, email, f"SES {notification_type} suppression")
                         ts_evt = now_iso()
                         conn.execute("UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE lower(recipient)=lower(?) AND status='pending'", (f"SES {notification_type}", ts_evt, email))
-                        conn.execute("UPDATE sent_messages SET bounced_at=? WHERE lower(recipient)=lower(?) AND status='sent' AND bounced_at IS NULL", (ts_evt, email))
+                        conn.execute("UPDATE sent_messages SET bounced_at=?, bounce_detail=? WHERE lower(recipient)=lower(?) AND status='sent' AND bounced_at IS NULL", (ts_evt, bounce_details.get(email.lower(), ""), email))
         conn.commit()
         return {"ok": True, "event_type": event_type, "suppressed": suppressed, **detail}
     finally:
@@ -7276,6 +7282,15 @@ def operations_overview():
                 "SELECT count(*) c, min(created_at) oldest FROM replies WHERE classification LIKE 'positive%' AND responded_at IS NULL"
             ).fetchone()
             kpi["positive_unworked"] = int(pos_unworked["c"] or 0)
+            try:
+                reasons: dict[str, int] = {}
+                cutoff30 = (datetime.utcnow() - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%S")
+                for br in conn.execute("SELECT bounce_detail FROM sent_messages WHERE bounced_at IS NOT NULL AND bounced_at >= ? AND coalesce(bounce_detail,'') != ''", (cutoff30,)).fetchall():
+                    key = (br["bounce_detail"].split("|", 1)[0] or "unknown").strip() or "unknown"
+                    reasons[key] = reasons.get(key, 0) + 1
+                kpi["bounce_reasons_30d"] = reasons
+            except Exception:
+                kpi["bounce_reasons_30d"] = {}
             if pos_unworked["oldest"]:
                 try:
                     from datetime import datetime as _dt

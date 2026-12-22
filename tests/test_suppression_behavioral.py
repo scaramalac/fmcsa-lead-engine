@@ -392,3 +392,22 @@ class TestQ20CrossLeadDedupe:
         conn.close()
         assert sent == 1, f"exactly one copy must send, got sent={sent} rows={[(r['status'], r['error']) for r in rows]}"
         assert cancelled_dupes == 1, f"the other lead's copy must cancel as duplicate, got {cancelled_dupes}"
+
+
+def test_bounce_subtype_and_diagnostic_captured(env):
+    """spec: bounce-reason mining — subtype+diagnostic persist for deliverability analytics."""
+    seed_send(env)
+    conn = env["db"]()
+    conn.execute("ATTACH DATABASE ? AS fmcsa", (str(env["odb"]).replace("outreach.db", "fmcsa.db"),))
+    payload = {
+        "notificationType": "Bounce",
+        "bounce": {"bounceType": "Permanent", "bounceSubType": "NoEmail",
+                   "bouncedRecipients": [{"emailAddress": "carrier@example.com", "diagnosticCode": "550 5.1.1 user unknown"}]},
+        "mail": {"messageId": "x", "headers": []},
+    }
+    env["ses"].process_ses_payload(conn, payload)
+    conn.commit()
+    sm = conn.execute("SELECT bounce_detail FROM sent_messages WHERE dot_number='DOT1'").fetchone()
+    conn.close()
+    assert sm["bounce_detail"].startswith("NoEmail|"), f"subtype missing: {sm['bounce_detail']}"
+    assert "5.1.1" in sm["bounce_detail"], f"diagnostic missing: {sm['bounce_detail']}"

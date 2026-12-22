@@ -2862,6 +2862,10 @@ window.loadPostmaster = loadPostmaster;
           + (med != null ? ' · <span style="color:var(--text-secondary,#888)">median response ' + med + 'h</span>' : '')
           + '</div>';
       }
+      if (k.bounce_reasons_30d && Object.keys(k.bounce_reasons_30d).length) {
+        const parts = Object.entries(k.bounce_reasons_30d).sort((a,b) => b[1]-a[1]).map(([r, n]) => r + ' ×' + n);
+        slaHtml += '<div style="font-size:12px;margin-top:4px"><span style="font-weight:600">bounce reasons (30d):</span> <span style="color:var(--text-secondary,#888)">' + parts.join(' · ') + '</span></div>';
+      }
       if (k.cost_per_positive != null || k.cost_per_send != null) {
         slaHtml += '<div style="font-size:12px;margin-top:4px">'
           + '<span style="font-weight:600">unit economics:</span> '
