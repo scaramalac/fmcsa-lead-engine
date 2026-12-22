@@ -4271,10 +4271,32 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
                 )
                 if conn.execute("SELECT changes()").fetchone()[0] == 0:
                     continue
-                assign_campaign(conn, dot, skey)
+                camp_id = assign_campaign(conn, dot, skey)
+                # spec 03: sequence resolution order — a valid explicit campaign sequence wins,
+                # then the permitted status mapping, then the approved default. an invalid explicit
+                # sequence never silently falls back: it produces a reviewable error event instead.
+                final_seq = seq_for(skey)
+                seq_source = "status mapping"
+                if camp_id:
+                    try:
+                        crow = conn.execute("SELECT sequence_id FROM campaigns WHERE id=?", (camp_id,)).fetchone()
+                        explicit = int(crow["sequence_id"] or 0) if crow else 0
+                    except Exception:
+                        explicit = 0
+                    if explicit:
+                        valid = conn.execute("SELECT 1 FROM sequences WHERE id=? AND active=1", (explicit,)).fetchone()
+                        if valid:
+                            final_seq = explicit
+                            seq_source = f"campaign {camp_id} explicit"
+                        else:
+                            conn.execute(
+                                "INSERT INTO outreach_events(dot_number,event_type,channel,sequence_id,notes,created_at) VALUES(?,?,?,?,?,?)",
+                                (dot, "campaign_sequence_invalid", "email", explicit, f"campaign {camp_id} references missing/inactive sequence {explicit} — fell back to {final_seq}, needs operator review", ts),
+                            )
+                conn.execute("UPDATE outreach_leads SET sequence_id=? WHERE dot_number=?", (final_seq, dot))
                 conn.execute(
                     "INSERT INTO outreach_events(dot_number,event_type,channel,sequence_id,notes,created_at) VALUES(?,?,?,?,?,?)",
-                    (dot, "auto_queued", "email", seq_for(skey), f"auto-pipeline replenishment ({skey})", ts),
+                    (dot, "auto_queued", "email", final_seq, f"auto-pipeline replenishment ({skey}) via {seq_source}", ts),
                 )
                 added += 1
                 consumed[share_key] += 1
@@ -4289,6 +4311,13 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
             conn.commit()
         except Exception:
             pass
+        # spec 05: a failed run must leave the day open. propagate so the scheduler does NOT
+        # stamp last_auto_queue_date and the next check retries instead of skipping the day.
+        try:
+            conn.close()
+        except Exception:
+            pass
+        raise
     finally:
         try:
             if _run_id:
@@ -4463,9 +4492,15 @@ def maybe_auto_queue() -> None:
             return
     finally:
         conn.close()
-    added = auto_queue_leads()
-    # write the date guard only after the run completes — writing it first meant a
-    # failure silently skipped the whole day with zero retries (happened Dec 8).
+    try:
+        added = auto_queue_leads()
+    except Exception as exc:
+        # spec 05: a FAILED run leaves the day open — no guard stamp, so the next scheduler
+        # check retries. the failure is already recorded in enrollment_runs with the error.
+        print(f"AUTOQUEUE FAILED — day left open for retry: {exc}", flush=True)
+        return
+    # write the date guard only after a successful run — writing it unconditionally meant a
+    # failure silently consumed the whole day with zero retries.
     conn2 = connect()
     try:
         conn2.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('last_auto_queue_date',?,clockts())", (today,))
