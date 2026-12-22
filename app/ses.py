@@ -63,6 +63,8 @@ SETTING_KEYS = {
     "send_weekdays_only",
     "imap_enabled",
     "sending_paused",
+    "hold_first_touches",
+    "hold_followups",
     "spintax_enabled",
     "auto_queue_enabled",
     "auto_queue_daily",
@@ -3054,6 +3056,11 @@ def dispatch_decision(conn, recipient: str = "", dot_number: str = "", is_first_
                 return {"allow": False, "rule": "authority_hold", "reason": f"authority status {ast_key} under reputation hold", "next_eligible": None}
         except Exception:
             pass
+    # 4b. scoped operator holds (spec 01.3): hold unsent first touches / hold pending follow-ups —
+    # deliberately separate from intake-only targeting switches and the global emergency stop.
+    ft_key = "hold_first_touches" if is_first_touch else "hold_followups"
+    if (get_setting(conn, ft_key) or "").strip() in ("1", "true", "yes", "on"):
+        return {"allow": False, "rule": ft_key, "reason": ("first touches held by operator" if is_first_touch else "follow-ups held by operator"), "next_eligible": "when the hold is lifted"}
     # 5. per-day sending policy — first touches vs follow-ups, rechecked at dispatch time
     try:
         pol = sending_policy(conn, when)
@@ -3328,7 +3335,7 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     if not verdict["allow"]:
                         ts_ar = now_iso()
                         # hard stops (pause/hold/suppression/campaign) cancel; policy windows defer
-                        deferrable = verdict["rule"] in ("day_policy_first_touch", "day_policy_followup", "weekly_limit")
+                        deferrable = verdict["rule"] in ("day_policy_first_touch", "day_policy_followup", "weekly_limit", "hold_first_touches", "hold_followups")
                         if deferrable:
                             conn.execute("UPDATE send_queue SET status='pending',scheduled_at=substr(clockts('+1 day'),1,11)||'13:00:00Z',error=?,updated_at=? WHERE id=?", (verdict["rule"], ts_ar, claim["id"]))
                             conn.execute("UPDATE outreach_leads SET next_follow_up=substr(clockts('+1 day'),1,10),updated_at=? WHERE dot_number=? AND status IN ('queued','follow_up')", (ts_ar, claim["dot_number"]))
