@@ -2010,7 +2010,7 @@ function switchView(viewId, skipHash) {
   } else if (viewId === 'sendingView' || viewId === 'settingsView') {
     loadSesStatus(false).catch(() => {});
     loadSenderAccounts();
-    loadPostmaster().catch(() => {});
+    (window.loadPostmaster || function(){return Promise.resolve();})().catch(() => {});
     loadSesDomains();
     loadAutomationSettings().catch(() => {});
     applySettingsRole().catch(() => {});
