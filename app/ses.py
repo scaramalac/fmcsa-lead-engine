@@ -1416,7 +1416,8 @@ def send_now(payload: dict[str, Any], request: Request):
                         conn, settings, client, recipient=email, subject=subject, body=body,
                         dot_number=dot, is_first_touch=True, queue_id=0, account_dict=account_dict,
                         tracking_token=tracking_token, pixel_url=tracking_pixel_url(request, tracking_token),
-                        unsub_url=unsubscribe_url(base, tracking_token))
+                        unsub_url=unsubscribe_url(base, tracking_token),
+                        logical_id=logical_step_id(dot, lead.get("sequence_id") or 0, 0))
                 except DispatchRefused as refused:
                     result["skipped"] += 1
                     item["status"] = "skipped"
