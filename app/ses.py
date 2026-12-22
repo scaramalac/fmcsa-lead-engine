@@ -427,6 +427,8 @@ ROLE_ADDRESSES = {
     "safety", "compliance", "accounting", "recruiting", "operations", "team", "inbox",
     "infos", "inquiries", "customerservice", "customer-service", "customersupport", "main",
     "central", "reception", "frontdesk", "front-desk", "corporate", "general",
+    "fulfillment", "fulfillmentteam", "traffic", "terminal", "warehouse", "fleet",
+    "ftl", "ltl", "loads", "load", "freight", "shipping",
 }
 
 
