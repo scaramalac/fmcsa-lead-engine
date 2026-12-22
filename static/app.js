@@ -2749,6 +2749,9 @@ window.loadPostmaster = loadPostmaster;
   }
   window.renderCampaigns = renderCampaigns;
   window._toggleCampaign = async function(id) {
+    // spec phase 17: confirmation for consequential changes — pausing a campaign
+    // stops its audience from receiving new enrollments immediately.
+    if (!confirm('Pause/resume this campaign? New enrollment assignment changes immediately; leads already in flight are unaffected.')) return;
     try { await fetchJson('/api/ses/campaigns/' + id + '/toggle', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' }); renderCampaigns(); }
     catch (e) { showToast(e.message); }
   };
