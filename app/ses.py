@@ -4950,6 +4950,70 @@ def scan_opportunities(conn, scan_date: str | None = None) -> dict:
     return stats
 
 
+@router.get("/api/permission-impact-preview")
+def permission_impact_preview():
+    """Release-audit requirement before any production activation of fail-closed permission:
+    how the affirmative-eligibility rules affect eligible inventory and projected volume.
+    Read-only; never activates anything."""
+    conn = connect()
+    try:
+        ensure_fmcsa_attached(conn)
+        rows_out = []
+        total_qualified = total_eligible = 0
+        for r in conn.execute(
+            """SELECT lower(coalesce(l.authority_status,'')) st, count(*) total,
+                      sum(case when EXISTS (SELECT 1 FROM recipient_permissions rp
+                              WHERE lower(rp.contact)=lower(l.email_address) AND rp.channel='email'
+                                AND rp.purpose='recruiting' AND rp.status='affirmative') then 1 else 0 end) eligible
+               FROM fmcsa.leads l
+               WHERE l.has_email=1 AND l.power_units=1 AND l.fit_category IN ('high_confidence','qualified')
+               GROUP BY st ORDER BY total DESC"""
+        ).fetchall():
+            total = int(r["total"] or 0)
+            elig = int(r["eligible"] or 0)
+            total_qualified += total
+            total_eligible += elig
+            rows_out.append({
+                "status": r["st"] or "none", "qualified": total, "permission_eligible": elig,
+                "pct_eligible": round(100.0 * elig / total, 2) if total else 0.0,
+            })
+        projected_daily = 0
+        try:
+            projected_daily = int(get_setting(conn, "auto_queue_daily") or 0)
+        except Exception:
+            pass
+        days_of_inventory = round(total_eligible / projected_daily, 1) if projected_daily else None
+        return {
+            "by_status": rows_out,
+            "total_qualified": total_qualified,
+            "total_permission_eligible": total_eligible,
+            "projected_daily_intake": projected_daily,
+            "days_of_eligible_inventory": days_of_inventory,
+            "impact_summary": (f"{total_eligible:,} of {total_qualified:,} qualified carriers hold affirmative permission "
+                               f"({round(100.0*total_eligible/total_qualified,2) if total_qualified else 0}%). "
+                               "Under fail-closed rules, enrollment draws only from the eligible pool."),
+            "activation_warning": ("deploying this branch to production WITHOUT existing permission records "
+                                   "halts all marketing sends until records exist — this preview is the "
+                                   "evidence for the operator's activation decision"),
+            "read_only": True,
+        }
+    finally:
+        conn.close()
+
+
+@router.get("/api/volume-diagnostic")
+def volume_diagnostic_api(days: int = 7):
+    """P1 release-audit diagnostic: read-only volume root-cause report, 7/30/90-day windows."""
+    from app.volume_diagnostic import volume_diagnostic
+    conn = connect()
+    try:
+        ensure_fmcsa_attached(conn)
+        days = days if days in (7, 30, 90) else 7
+        return volume_diagnostic(conn, days=days)
+    finally:
+        conn.close()
+
+
 @router.get("/api/reconciliation")
 def reconciliation_api(since: str = "", until: str = ""):
     """Spec 06: operator exceptions view — last 24 hours by default, selectable windows."""
