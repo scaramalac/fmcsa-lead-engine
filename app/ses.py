@@ -1458,9 +1458,15 @@ def send_now(payload: dict[str, Any], request: Request):
                 ts = now_iso()
                 dot = candidate["dot"]
                 lead = candidate["lead"]
+                _ensure_logical_id_columns(conn)
+                _lid_ds = logical_step_id(dot, lead.get("sequence_id") or 0, 0)
                 conn.execute(
-                    "INSERT INTO send_queue(dot_number,template_id,sequence_id,step_order,recipient,subject,body,status,scheduled_at,attempts,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (dot, template_id, lead.get("sequence_id"), 0, candidate["email"], candidate["subject"], candidate["body"], "pending", iso_z(scheduled_dt), 0, "", ts, ts),
+                    """INSERT INTO send_queue(dot_number,template_id,sequence_id,step_order,recipient,subject,body,status,scheduled_at,attempts,error,created_at,updated_at,logical_id)
+                       SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?
+                       WHERE NOT EXISTS (SELECT 1 FROM send_queue sq WHERE sq.logical_id=? AND sq.status IN ('pending','processing','uncertain'))
+                         AND NOT EXISTS (SELECT 1 FROM send_attempts sa WHERE sa.logical_id=? AND (sa.outcome='accepted' OR sa.finished_at IS NULL))""",
+                    (dot, template_id, lead.get("sequence_id"), 0, candidate["email"], candidate["subject"], candidate["body"], "pending", iso_z(scheduled_dt), 0, "", ts, ts, _lid_ds,
+                     _lid_ds, _lid_ds),
                 )
                 existing = conn.execute("SELECT dot_number FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
                 if not existing:
@@ -6554,8 +6560,10 @@ def start_staggered_sender(app) -> None:
         return
     conn = connect()
     try:
-        conn.execute("UPDATE send_queue SET status='pending',updated_at=? WHERE status='processing'", (now_iso(),))
-        conn.commit()
+        # release audit 1: startup recovery uses the SAME policy as lease-expiry recovery —
+        # rows with unfinished attempt evidence quarantine as uncertain instead of requeueing
+        # into a possible duplicate handoff.
+        recover_orphaned_processing(conn)
     finally:
         conn.close()
     app.state.staggered_sender_task = asyncio.create_task(staggered_sender_loop())
