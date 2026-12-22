@@ -2884,7 +2884,13 @@ def classify_send_error(error: str) -> tuple[str, bool, int]:
         return "provider_throttle", True, 60
     if "remaining daily capacity" in e:
         return "capacity", True, 45
-    if any(t in e for t in ("timeout", "timed out", "connection", "refused", "reset", "unreachable", "try again", "temporar", "421", "450", "452")):
+    # spec 02.3: errors AFTER bytes may have reached the provider are UNCERTAIN handoffs —
+    # a timeout/reset mid-conversation can mean the provider accepted and the ack died.
+    # these are never automatically resubmitted: they quarantine for reconciliation.
+    if any(t in e for t in ("timeout", "timed out", "connection reset", "reset by peer", "broken pipe", "eof", "incomplete")):
+        return "uncertain_handoff", False, 0
+    # provably pre-submission failures (nothing reached the wire) are safe retryables
+    if any(t in e for t in ("refused", "unreachable", "try again", "temporar", "421", "450", "452", "name or service", "dns")):
         return "temporary", True, 15
     if "database" in e or "sqlite" in e or "locked" in e:
         return "database", True, 5
@@ -3407,6 +3413,22 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     processed.append(item)
                     break
                 _log.error("send failed qid=%s rcpt=%s retry=%s: %s", claim["id"] if claim is not None else "?", claim["recipient"] if claim is not None else "?", retry, error[:300])
+                if err_class == "uncertain_handoff":
+                    # spec 02.3: the provider may have accepted before the response died — automatic
+                    # resubmission would duplicate the carrier's email. quarantine for reconciliation;
+                    # only operator review or a matched provider event resolves these.
+                    conn.execute(
+                        "UPDATE send_queue SET status='uncertain',error=?,updated_at=? WHERE id=?",
+                        ("[uncertain_handoff] " + error[:900], ts, claim["id"]),
+                    )
+                    conn.execute(
+                        "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
+                        (claim["dot_number"], "uncertain_handoff", "email", "timeout/reset after possible provider acceptance — quarantined for reconciliation, never auto-retried", ts),
+                    )
+                    conn.commit()
+                    item.update({"status": "uncertain", "reason": "uncertain handoff — quarantined for reconciliation"})
+                    processed.append(item)
+                    continue
                 if retry:
                     # bounded exponential backoff: base by error class, doubling per attempt, capped 4h
                     backoff = min(240, backoff_min * (2 ** max(0, attempts - 1)))
