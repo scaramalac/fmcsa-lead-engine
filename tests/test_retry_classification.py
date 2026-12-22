@@ -22,7 +22,13 @@ def test_auth_errors_not_retryable():
 
 
 def test_temporary_network_retries():
-    for err in ["connection timed out", "temporary failure"]:
+    # spec 02.3: timeouts are UNCERTAIN handoffs — bytes may have reached the provider —
+    # so they quarantine for reconciliation rather than auto-retrying into duplicates.
+    # behavioral proof: tests/test_review.py::test_retry_after_provider_acceptance_uncertain
+    cls, retryable, backoff = ses.classify_send_error("connection timed out")
+    assert cls == "uncertain_handoff" and not retryable, ("timeout must quarantine", cls)
+    # provably pre-submission temporary failures remain retryable with backoff
+    for err in ["temporary failure", "connection refused", "host unreachable"]:
         cls, retryable, backoff = ses.classify_send_error(err)
         assert cls == "temporary" and retryable, (err, cls)
     # 450/421 soft failures are retryable regardless of transient vs throttle labeling

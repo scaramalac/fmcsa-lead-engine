@@ -3,6 +3,8 @@ and queue-starvation fixes (Dec 20 spec, phases 2/3/5)."""
 import json
 import re
 
+from tests.test_status_autoqueue import env  # noqa: F401 — behavioral fixture
+
 
 def test_bug1_no_sqlite_row_get_in_queue_processing():
     """sqlite3.Row has no .get — the exception handler crash that orphaned sends."""
@@ -37,10 +39,33 @@ def test_redistribution_normalizes_across_enabled_only():
     assert "total_share = sum(shares.get(k, 0) for k in enabled_share_keys) or 1" in src
 
 
-def test_fill_pass_redistributes_unspent_inventory():
-    src = open("app/ses.py").read()
-    assert '__fill' in src
-    assert "(remaining - added) if fill else" in src
+def test_fill_pass_redistributes_unspent_inventory(env):
+    """Spec 08: behavioral replacement for the former source-string assertion.
+    With Active inventory exhausted but a positive share, the unspent budget must
+    redistribute to other selected statuses — Pending picks up more than its bare share."""
+    import app.ses as ses
+    s = env["ses"]
+    odb = env["odb"]
+    import sqlite3
+    db = sqlite3.connect(str(odb)); db.row_factory = sqlite3.Row
+    # remove all active+inactive+revoked+withdrawn+none inventory: only Pending remains plentiful
+    reg = sqlite3.connect(str(env["fdb"])); reg.row_factory = sqlite3.Row
+    reg.execute("DELETE FROM leads WHERE lower(coalesce(authority_status,'')) != 'pending'")
+    for i in range(20):
+        reg.execute("INSERT INTO leads(dot_number,legal_name,email_address,phy_state,power_units,has_email,fit_category,qualifying_date,authority_status) VALUES(?,?,?,?,1,1,'high_confidence','2026-12-01','Pending')",
+                    (f"PX{i}", f"PX{i} Co", f"px{i}@x.com", "TX"))
+    reg.commit()
+    s.save_settings({"aq_share_active": "70", "aq_share_pending": "15", "aq_share_inactive": "10",
+                     "aq_share_other": "5", "auto_queue_daily": "50", "aq_redistribute": "1",
+                     "send_status_active": "1", "send_status_pending": "1", "send_status_inactive": "1",
+                     "send_status_other": "1", "send_status_revoked": "1", "send_status_withdrawn": "1",
+                     "send_status_none": "1", "send_status_suspended": "1"})
+    added = s.auto_queue_leads()
+    rows = db.execute("SELECT dot_number FROM outreach_leads").fetchall()
+    db.close(); reg.close()
+    # pending share alone would cap at round(50*15/100)=8; redistribution must push beyond it
+    assert added > 8, f"redistribution failed: only {added} enrolled"
+    assert all(r["dot_number"].startswith("P") for r in rows), "unselected status leaked in"
 
 
 def test_sequence_completion_parks_leads():

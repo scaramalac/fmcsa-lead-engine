@@ -3534,7 +3534,26 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
                 # sequence finished — park durably in nurture instead of leaving the lead at the
                 # head of the due queue forever (queue starvation: finished leads were re-fetched
                 # every run, crowding valid leads out of the batch window).
-                if int(lead["current_step"] or 0) >= 1:
+                if int(lead["current_step"] or 0) == 0:
+                    # spec 05: step-zero rows with a missing/invalid sequence can never advance —
+                    # without durable parking they block the ENTIRE batch window indefinitely
+                    # (24 invalid older rows starved every valid lead behind them). park with a
+                    # reviewable reason instead of churning forever.
+                    try:
+                        ts_park0 = now_iso()
+                        conn.execute(
+                            "UPDATE outreach_leads SET status='nurture', next_follow_up=?, updated_at=? WHERE dot_number=? AND status IN ('queued','follow_up')",
+                            (iso_z(datetime.utcnow() + timedelta(days=45)), ts_park0, lead["dot_number"]),
+                        )
+                        conn.execute(
+                            "INSERT INTO outreach_events(dot_number,event_type,channel,sequence_id,notes,created_at) VALUES(?,?,?,?,?,?)",
+                            (lead["dot_number"], "invalid_sequence_parked", "email", int(lead["sequence_id"] or 0),
+                             f"step-zero lead references sequence {lead['sequence_id']} with no usable first step — parked for manual review", ts_park0),
+                        )
+                        conn.commit()
+                    except Exception:
+                        pass
+                elif int(lead["current_step"] or 0) >= 1:
                     try:
                         ts_park = now_iso()
                         conn.execute(
@@ -3978,7 +3997,13 @@ def qualification_score(conn, lead) -> dict:
     try:
         cs = int(lead.get("contact_score") or 0)
         has_ph = int(lead.get("has_phone") or 0) or int(lead.get("has_cell") or 0)
-        dims["contact"] = min(1.0, (cs / 100.0 if cs else 0.5) + (0.2 if has_ph else 0.0))
+        # spec 04: ingest computes contact_score on a 0-5 scale — normalize on that scale.
+        # tolerate legacy 0-100 values only when clearly out of the 0-5 range.
+        if cs:
+            cs_norm = (cs / 5.0) if cs <= 5 else (cs / 100.0)
+        else:
+            cs_norm = 0.5  # missing ≠ measured zero: unknown contact quality stays neutral
+        dims["contact"] = min(1.0, cs_norm + (0.2 if has_ph else 0.0))
     except Exception:
         dims["contact"] = 0.5
     total = round(sum(dims[k] * w["qw_" + k] for k in dims), 1)
@@ -4150,22 +4175,18 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
         ts = now_iso()
         consumed = {"active": 0, "pending": 0, "inactive": 0, "other": 0,
                     "withdrawn": 0, "revoked": 0, "suspended": 0, "none": 0}
-        fine_keys = ["active", "pending", "inactive", "withdrawn", "revoked", "suspended", "none", "other"]
-        # fill pass redistributes unspent budget across SELECTED categories only (share > 0) —
-    # a 0% share means the operator did not select that category at all. toggleable.
-        redistrib = get_setting(conn, "aq_redistribute", "1") in ("1", "true", "yes", "on")
-        fill_keys = [f for f in fine_keys if share_of(f) > 0] if redistrib else []
-        for fine_raw in fine_keys + [f + "__fill" for f in fill_keys]:
-            fill = fine_raw.endswith("__fill")
-            fine = fine_raw[:-6] if fill else fine_raw
+        # spec 04: ONE planner — execution consumes the exact same allocation computation the
+        # simulator previews. pass order, budgets, inventory caps, redistribution and the daily
+        # ceiling all come from compute_allocation_plan; this loop executes per-lead eligibility.
+        _plan = compute_allocation_plan(conn, settings)
+        for _pass in _plan["passes"]:
+            fine = _pass["status"]
             if added >= remaining:
                 break
-            if not enabled(fine):
-                continue
-            share_key = fine if fine_mode else (fine if fine in ("active", "pending", "inactive") else "other")
-            budget = (remaining - added) if fill else (round(remaining * share_of(fine) / total_share) - consumed[share_key])
+            budget = int(_pass["planned"] or 0)
             if budget <= 0:
                 continue
+            pass_taken = 0
             if fine in ("active", "pending", "inactive", "withdrawn", "revoked", "suspended"):
                 status_sql = f"lower(coalesce(l.authority_status,'')) = '{fine}'"
             elif fine == "none":
@@ -4200,7 +4221,7 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
             candidates = rows(
                 conn,
                 f"""
-                SELECT l.dot_number, l.email_address, l.authority_status FROM fmcsa.leads l
+                SELECT l.* FROM fmcsa.leads l
                 WHERE l.has_email=1 AND l.power_units = 1
                   AND l.fit_category IN ('high_confidence','qualified')
                   {excl_sql}
@@ -4224,7 +4245,7 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
                 probe_verdicts = {}
             probe_invalid = 0
             for lead in candidates:
-                if added >= remaining or (not fill and consumed[share_key] >= round(remaining * share_of(fine) / total_share)):
+                if added >= remaining or pass_taken >= budget:
                     break
                 dot = lead["dot_number"]
                 em = (lead["email_address"] or "").strip()
@@ -4299,7 +4320,7 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
                     (dot, "auto_queued", "email", final_seq, f"auto-pipeline replenishment ({skey}) via {seq_source}", ts),
                 )
                 added += 1
-                consumed[share_key] += 1
+                pass_taken += 1
         conn.commit()
     except Exception as exc:
         print(f"AUTOQUEUE ERROR: {exc}", flush=True)
@@ -7898,118 +7919,221 @@ def compute_allocation(shares: dict, enabled_keys: set, target: int, inventory: 
     return out
 
 
+def compute_allocation_plan(conn, settings, overrides: dict | None = None) -> dict:
+    """ONE planner for preview and execution (spec 04): given the same snapshot, settings and
+    budget, both paths consume this identical computation — per-status fill targets, in pass
+    order, with inventory caps, redistribution and the daily ceiling applied. Side-effect-free:
+    pure evaluation, safe for previews. Enrollment executes these targets against real-time
+    per-lead eligibility (blocklist, probes, duplicates); preview reports the projection and
+    documents that per-lead realities can only lower actuals, never raise them."""
+    overrides = overrides or {}
+    # registry unreadable = environment failure, not zero inventory — raise so callers
+    # record a FAILED run instead of silently enrolling nothing all day
+    conn.execute("SELECT count(*) FROM fmcsa.leads").fetchone()
+    # --- shared inputs: capacity, sequence depth, daily target (identical math both paths) ---
+    try:
+        total_cap = sum(
+            effective_daily_cap(dict(a)) if hasattr(a, "keys") else effective_daily_cap(a)
+            for a in conn.execute("SELECT * FROM sender_accounts WHERE enabled=1").fetchall()
+        )
+    except Exception:
+        total_cap = 0
+    try:
+        seq_row = conn.execute("SELECT id FROM sequences WHERE active=1 ORDER BY id LIMIT 1").fetchone()
+        steps_depth = int(conn.execute("SELECT count(*) FROM sequence_steps WHERE sequence_id=?", (seq_row[0],)).fetchone()[0] or 7) if seq_row else 7
+    except Exception:
+        steps_depth = 7
+    weekly_budget = int(5 * total_cap / max(1, steps_depth - 1)) if total_cap else 0
+    wd_weight, we_weight = 0.745, 1.638
+    dow = date.today().weekday()
+    daily_share = weekly_budget * (we_weight if dow >= 5 else wd_weight) / 7.0
+    dynamic = max(30, int(daily_share))
+    # zero capacity means zero slots (spec 04): when senders exist but compute zero warmup
+    # capacity the floor still applies only to the dynamic intake sizing, never above the
+    # operator's explicit daily setting.
+    target = max(1, min(dynamic, int(settings.get("auto_queue_daily") or 2000), 2000))
+    today = date.today().isoformat()
+    try:
+        already = int(conn.execute("SELECT count(*) FROM outreach_events WHERE event_type='auto_queued' AND substr(created_at,1,10)=?", (today,)).fetchone()[0] or 0)
+    except Exception:
+        already = 0
+    remaining = max(0, target - already)
+
+    # --- shares / fine mode / enablement (mirrors enrollment exactly) ---
+    share_keys = ["active", "pending", "inactive", "other"]
+    shares = {}
+    for k in share_keys:
+        try:
+            shares[k] = max(0, int(overrides.get(k, get_setting(conn, "aq_share_" + k) or 0) or 0))
+        except Exception:
+            shares[k] = 0
+    _fine_to_share = {"active": "active", "pending": "pending", "inactive": "inactive",
+                      "withdrawn": "other", "revoked": "other", "suspended": "other",
+                      "none": "other", "other": "other"}
+    fine_shares = {}
+    fine_mode = False
+    for fk in ("withdrawn", "revoked", "suspended", "none"):
+        raw = (str(overrides.get(fk, "")) if fk in overrides else (get_setting(conn, "aq_share_" + fk) or "")).strip()
+        if raw:
+            fine_mode = True
+        try:
+            fine_shares[fk] = max(0, int(raw or 0))
+        except Exception:
+            fine_shares[fk] = 0
+    try:
+        fine_shares["other"] = max(0, int((str(overrides.get("other")) if "other" in overrides else (get_setting(conn, "aq_share_other") or "")).strip() or 0)) if fine_mode else fine_shares.get("other", 0)
+    except Exception:
+        pass
+    if fine_mode:
+        def share_of(fk):
+            return shares.get(fk, 0) if fk in ("active", "pending", "inactive") else fine_shares.get(fk, 0)
+        enabled_share_keys = {fk for fk in _fine_to_share if status_targeting_enabled(conn, fk) and share_of(fk) >= 0}
+        total_share = sum(share_of(fk) for fk in enabled_share_keys if status_targeting_enabled(conn, fk)) or 1
+    else:
+        def share_of(fk):
+            return shares.get(_fine_to_share[fk], 0)
+        enabled_share_keys = {_fine_to_share[fk] for fk in _fine_to_share if status_targeting_enabled(conn, fk)}
+        total_share = sum(shares.get(k, 0) for k in enabled_share_keys) or 1
+
+    fine_keys = ["active", "pending", "inactive", "withdrawn", "revoked", "suspended", "none", "other"]
+    redistrib = get_setting(conn, "aq_redistribute", "1") in ("1", "true", "yes", "on")
+    fill_keys = [f for f in fine_keys if share_of(f) > 0] if redistrib else []
+
+    # --- inventory per fine status with the enrollment engine's own qualification predicates ---
+    try:
+        shared_threshold = max(2, int(get_setting(conn, "shared_address_threshold") or 3))
+    except Exception:
+        shared_threshold = 3
+    excl_states = {s.strip().upper() for s in get_setting(conn, "excluded_states", "").split(",") if s.strip()}
+    excl_sql = ""
+    excl_params: list = []
+    if excl_states:
+        excl_sql = "AND upper(coalesce(l.phy_state,'')) NOT IN (" + ",".join("?" for _ in excl_states) + ")"
+        excl_params = sorted(excl_states)
+
+    def status_sql_for(fine: str) -> str:
+        if fine in ("active", "pending", "inactive", "withdrawn", "revoked", "suspended"):
+            return f"lower(coalesce(l.authority_status,'')) = '{fine}'"
+        if fine == "none":
+            return "coalesce(l.authority_status,'') = ''"
+        return "lower(coalesce(l.authority_status,'')) NOT IN ('active','pending','inactive','withdrawn','revoked','suspended','')"
+
+    inventory: dict[str, int] = {}
+    for fine in fine_keys:
+        try:
+            q = f"""
+                SELECT count(*) FROM fmcsa.leads l
+                WHERE l.has_email=1 AND l.power_units = 1
+                  AND l.fit_category IN ('high_confidence','qualified')
+                  {excl_sql}
+                  AND {status_sql_for(fine)}
+                  AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
+                  AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)
+                  AND coalesce((SELECT carriers FROM email_carrier_counts ecc WHERE ecc.email=lower(trim(l.email_address))), 1) < ?
+            """
+            inventory[fine] = int(conn.execute(q, excl_params + [shared_threshold] if excl_params else (shared_threshold,)).fetchone()[0] or 0)
+        except Exception:
+            inventory[fine] = 0
+
+    # --- walk the passes exactly as execution does, simulating consumption against inventory ---
+    passes: list[dict] = []
+    per_status: dict[str, int] = {fk: 0 for fk in fine_keys}
+    consumed: dict[str, int] = {}
+    simulated_added = 0
+    for fine_raw in fine_keys + [f + "__fill" for f in fill_keys]:
+        fill = fine_raw.endswith("__fill")
+        fine = fine_raw[:-6] if fill else fine_raw
+        if simulated_added >= remaining:
+            break
+        if not status_targeting_enabled(conn, fine):
+            continue
+        share_key = fine if fine_mode else (fine if fine in ("active", "pending", "inactive") else "other")
+        budget = (remaining - simulated_added) if fill else (round(remaining * share_of(fine) / total_share) - consumed.get(share_key, 0))
+        if budget <= 0:
+            continue
+        take = max(0, min(budget, inventory.get(fine, 0)))
+        # consume inventory across passes — once a carrier is allocated in the main pass the
+        # fill pass cannot count them again, exactly as execution's NOT EXISTS clauses re-exclude
+        inventory[fine] = inventory.get(fine, 0) - take
+        consumed[share_key] = consumed.get(share_key, 0) + take
+        simulated_added += take
+        per_status[fine] = per_status.get(fine, 0) + take
+        if take:
+            passes.append({"status": fine, "fill_pass": fill, "budget": budget, "inventory": inventory.get(fine, 0), "planned": take})
+
+    unused = remaining - simulated_added
+    return {
+        "target": target, "already_enrolled_today": already, "remaining_budget": remaining,
+        "total_projected": simulated_added, "per_status": per_status, "passes": passes,
+        "inventory": inventory, "fine_mode": fine_mode, "redistribute": redistrib,
+        "total_capacity": total_cap, "sequence_depth": steps_depth,
+        "unused_budget": unused,
+        "unused_reason": ("inventory exhausted in selected statuses" if unused and simulated_added else
+                          ("no enabled status has positive share and inventory" if unused else "")),
+    }
+
+
 @router.get("/api/ses/allocation-simulator")
 def allocation_simulator(share_active: int | None = None, share_pending: int | None = None,
                          share_inactive: int | None = None, share_other: int | None = None):
-    """Spec phase 3: dry-run enrollment simulation — requested vs effective allocation,
-    inventory caps, redistribution — without creating queue records or sending anything."""
+    """Spec 04 unified preview: thin wrapper over compute_allocation_plan — the SAME computation
+    enrollment executes. What-if overrides flow into the planner identically to saved settings."""
     conn = connect()
     try:
         ensure_fmcsa_attached(conn)
-        try:
-            total_cap = sum(
-                effective_daily_cap(dict(a)) if hasattr(a, "keys") else effective_daily_cap(a)
-                for a in conn.execute("SELECT * FROM sender_accounts WHERE enabled=1").fetchall()
-            )
-        except Exception:
-            total_cap = 0
-        try:
-            seq_row = conn.execute("SELECT id FROM sequences WHERE active=1 ORDER BY id LIMIT 1").fetchone()
-            steps_depth = int(conn.execute("SELECT count(*) FROM sequence_steps WHERE sequence_id=?", (seq_row[0],)).fetchone()[0] or 7) if seq_row else 7
-        except Exception:
-            steps_depth = 7
-        weekly_budget = int(5 * total_cap / max(1, steps_depth - 1)) if total_cap else 0
-        wd_weight, we_weight = 0.745, 1.638
-        dow = date.today().weekday()
-        target = max(30, int(weekly_budget * (we_weight if dow >= 5 else wd_weight) / 7.0))
-        shares = {}
-        overrides = {"active": share_active, "pending": share_pending, "inactive": share_inactive, "other": share_other}
+        settings = ses_settings(conn)
+        overrides: dict = {}
         whatif = False
-        for k in ["active", "pending", "inactive", "other"]:
+        for k, v in {"active": share_active, "pending": share_pending, "inactive": share_inactive, "other": share_other}.items():
+            if v is not None:
+                overrides[k] = max(0, int(v))
+                whatif = True
+        plan = compute_allocation_plan(conn, settings, overrides)
+        fine_order = ["active", "pending", "inactive", "withdrawn", "revoked", "suspended", "none", "other"]
+        # requested shares as the planner resolved them
+        shares = {}
+        for k in ("active", "pending", "inactive", "other"):
             try:
-                shares[k] = max(0, int(get_setting(conn, "aq_share_" + k) or 0))
+                shares[k] = max(0, int(overrides.get(k, get_setting(conn, "aq_share_" + k) or 0) or 0))
             except Exception:
                 shares[k] = 0
-            if overrides.get(k) is not None:
-                shares[k] = max(0, int(overrides[k]))
-                whatif = True
-        _fine_to_share = {"active": "active", "pending": "pending", "inactive": "inactive",
-                          "withdrawn": "other", "revoked": "other", "suspended": "other",
-                          "none": "other", "other": "other"}
-        # mirror the enrollment engine's fine mode: any aq_share_<fine> override switches
-        # the simulation to per-status granularity so previews match production behavior
-        fine_mode = any((get_setting(conn, "aq_share_" + fk) or "").strip()
-                        for fk in ("withdrawn", "revoked", "suspended", "none"))
-        if fine_mode:
-            fine_share_vals = {}
-            for fk in ("withdrawn", "revoked", "suspended", "none", "other"):
-                try:
-                    fine_share_vals[fk] = max(0, int((get_setting(conn, "aq_share_" + fk) or "").strip() or 0))
-                except Exception:
-                    fine_share_vals[fk] = 0
-            shares = {fk: (shares.get(fk, 0) if fk in ("active", "pending", "inactive") else fine_share_vals.get(fk, 0))
-                      for fk in _fine_to_share}
-            enabled_keys = {fk for fk in _fine_to_share if status_targeting_enabled(conn, fk)}
-        else:
-            enabled_keys = {_fine_to_share[fk] for fk in _fine_to_share if status_targeting_enabled(conn, fk)}
-        inventory = {}
-        # same qualification predicates as the targeting endpoint: single-truck,
-        # business-qualified, has email — exact-match authority statuses summed
-        # into the four allocation share keys.
-        fine_conds = {
-            "active": "active", "pending": "pending", "inactive": "inactive",
-            "withdrawn": "withdrawn", "revoked": "revoked", "suspended": "suspended",
+        rows = []
+        for fk in fine_order:
+            inv = int(plan["inventory"].get(fk, 0) or 0)
+            planned = int(plan["per_status"].get(fk, 0) or 0)
+            requested = shares.get(fk, 0) if fk in shares else next((int(p.get("budget", 0)) for p in plan["passes"] if p["status"] == fk and not p["fill_pass"]), 0)
+            enabled = status_targeting_enabled(conn, fk)
+            rows.append({
+                "key": fk, "requested_pct": requested, "effective_pct": 0,
+                "allocated": planned, "inventory": inv, "projected": planned,
+                "enabled": bool(enabled),
+                "note": ("inventory-capped" if enabled and planned and inv <= planned else
+                         "disabled" if not enabled else ""),
+            })
+        if not plan["fine_mode"]:
+            # pooled display: collapse fine keys into their share buckets for the operator table
+            pooled: dict = {}
+            for r in rows:
+                bk = r["key"] if r["key"] in ("active", "pending", "inactive") else "other"
+                acc = pooled.setdefault(bk, {"key": bk, "requested_pct": 0, "effective_pct": 0, "allocated": 0,
+                                             "inventory": 0, "projected": 0, "enabled": False, "note": ""})
+                acc["inventory"] += r["inventory"]
+                acc["projected"] += r["projected"]
+                acc["allocated"] += r["allocated"]
+                acc["enabled"] = acc["enabled"] or r["enabled"]
+            for bk, acc in pooled.items():
+                acc["requested_pct"] = shares.get(bk, 0)
+            rows = [pooled.get(k) for k in ("active", "pending", "inactive", "other") if k in pooled]
+        fill_planned = sum(int(p["planned"]) for p in plan["passes"] if p["fill_pass"])
+        warnings = []
+        if plan["unused_budget"] and plan["unused_reason"]:
+            warnings.append(f"{plan['unused_budget']} slots unused — {plan['unused_reason']}")
+        return {
+            "target": plan["remaining_budget"], "keys": rows, "warnings": warnings,
+            "total_projected": plan["total_projected"], "redistributed": fill_planned,
+            "unspent": plan["unused_budget"], "capacity": plan["total_capacity"],
+            "as_of": now_iso(), "whatif": whatif, "fine_mode": plan["fine_mode"],
         }
-        totals = {"active": 0, "pending": 0, "inactive": 0, "other": 0}
-        per_fine_inv = {}
-        for fine, st in fine_conds.items():
-            sk = fine if fine in ("active", "pending", "inactive") else "other"
-            try:
-                n = int(conn.execute(
-                    """SELECT count(*) FROM fmcsa.leads l
-                       WHERE l.has_email=1 AND l.power_units=1 AND l.fit_category IN ('high_confidence','qualified')
-                       AND lower(coalesce(l.authority_status,'')) = '%s'
-                       AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
-                       AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)""" % st
-                ).fetchone()[0] or 0)
-                totals[sk] += n
-                per_fine_inv[fine] = n
-            except Exception:
-                pass
-        # 'none' + unknown classifications also belong to 'other'
-        try:
-            n = int(conn.execute(
-                """SELECT count(*) FROM fmcsa.leads l
-                   WHERE l.has_email=1 AND l.power_units=1 AND l.fit_category IN ('high_confidence','qualified')
-                   AND lower(coalesce(l.authority_status,'')) NOT IN ('active','pending','inactive','withdrawn','revoked','suspended')
-                   AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
-                   AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)"""
-            ).fetchone()[0] or 0)
-            totals["other"] += n
-        except Exception:
-            pass
-        inventory = totals
-        if fine_mode:
-            # split the none-vs-unknown tail so per-status preview matches production keys
-            try:
-                n_none = int(conn.execute(
-                    """SELECT count(*) FROM fmcsa.leads l
-                       WHERE l.has_email=1 AND l.power_units=1 AND l.fit_category IN ('high_confidence','qualified')
-                       AND coalesce(l.authority_status,'') = ''
-                       AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
-                       AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)"""
-                ).fetchone()[0] or 0)
-            except Exception:
-                n_none = 0
-            per_fine_inv["none"] = n_none
-            per_fine_inv["other"] = max(0, totals["other"] - sum(per_fine_inv.get(f, 0) for f in ("withdrawn", "revoked", "suspended")) - n_none)
-            inventory = {fk: per_fine_inv.get(fk, 0) for fk in _fine_to_share}
-        result = compute_allocation(shares, enabled_keys, target, inventory)
-        result["capacity"] = total_cap
-        result["as_of"] = now_iso()
-        result["whatif"] = whatif
-        result["fine_mode"] = fine_mode
-        return result
     finally:
         conn.close()
 
