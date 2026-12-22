@@ -6261,40 +6261,16 @@ async def receive_ses_events(request: Request):
                 return {"ok": True, "event_type": event_type, "suppressed": 0, "deduplicated": True}
             conn.execute("INSERT INTO sns_dedupe(message_id,created_at) VALUES(?,?)", (msg_id, now_iso()))
             conn.execute("DELETE FROM sns_dedupe WHERE created_at < clockts('-7 days')")
-        raw = json.dumps(payload)[:20000]
-        conn.execute("INSERT INTO ses_events(event_type,payload,created_at) VALUES(?,?,?)", (event_type, raw, now_iso()))
-        if payload.get("Type") == "SubscriptionConfirmation":
-            detail["subscribe_url"] = payload.get("SubscribeURL")
-        elif payload.get("Type") == "Notification":
-            try:
-                message = json.loads(payload.get("Message") or "{}")
-            except Exception:
-                message = {}
-            notification_type = message.get("notificationType") or message.get("eventType")
-            recipients: list[str] = []
-            permanent = False
-            bounce_details: dict[str, str] = {}
-            if notification_type == "Bounce":
-                bounce = message.get("bounce", {})
-                permanent = bounce.get("bounceType") == "Permanent"
-                subtype = bounce.get("bounceSubType") or ""
-                recipients = [r.get("emailAddress", "") for r in (bounce.get("bouncedRecipients") or bounce.get("recipients") or [])]
-                for r in (bounce.get("bouncedRecipients") or []):
-                    if r.get("emailAddress"):
-                        bounce_details[r["emailAddress"].lower()] = (subtype + "|" + (r.get("diagnosticCode") or ""))[:400]
-            elif notification_type == "Complaint":
-                recipients = [r.get("emailAddress", "") for r in message.get("complaint", {}).get("complainedRecipients", [])]
-                permanent = True
-            detail = {"notification_type": notification_type, "recipients": recipients, "permanent": permanent}
-            if permanent:
-                for email in recipients:
-                    if email:
-                        suppressed += suppress_email(conn, email, f"SES {notification_type} suppression")
-                        ts_evt = now_iso()
-                        conn.execute("UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE lower(recipient)=lower(?) AND status='pending'", (f"SES {notification_type}", ts_evt, email))
-                        conn.execute("UPDATE sent_messages SET bounced_at=?, bounce_detail=? WHERE lower(recipient)=lower(?) AND status='sent' AND bounced_at IS NULL", (ts_evt, bounce_details.get(email.lower(), ""), email))
+        # single implementation: the webhook delegates all notification processing to
+        # process_ses_payload — a second inline copy here diverged once already (NameError
+        # on live bounces) because tests exercise only the helper. dedupe stays here.
+        detail = process_ses_payload(conn, payload)
+        suppressed = int(detail.get("suppressed", 0) or 0)
         conn.commit()
-        return {"ok": True, "event_type": event_type, "suppressed": suppressed, **detail}
+        return {"ok": True, "event_type": event_type, "suppressed": suppressed,
+                "notification_type": detail.get("notification_type"),
+                "recipients": detail.get("recipients", []), "permanent": detail.get("permanent", False),
+                "subscribe_url": detail.get("subscribe_url")}
     finally:
         conn.close()
 
