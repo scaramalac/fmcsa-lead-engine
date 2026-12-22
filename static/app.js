@@ -3405,6 +3405,29 @@ async function loadAutomationSettings() {
         panel.style.margin = '8px 0';
       }
     } catch (e) { /* additive */ }
+    // allocation simulator (spec phase 3): dry-run requested-vs-effective per status
+    try {
+      const sim = await fetchJson('/api/ses/allocation-simulator');
+      const panel = $('targetingPanel');
+      if (panel && sim && sim.keys) {
+        let simDiv = $('allocSim');
+        if (!simDiv) {
+          simDiv = document.createElement('div');
+          simDiv.id = 'allocSim';
+          panel.appendChild(simDiv);
+        }
+        const rows = sim.keys.map(k => {
+          const note = k.note ? ` <span class="muted" style="font-size:10px">${k.note}</span>` : '';
+          const effColor = k.effective_pct !== k.requested_pct && k.enabled ? ' style="color:var(--warning,#e65100)"' : '';
+          return `<div class="tg-row"><span class="tg-name">${esc(k.key)}${note}</span><span class="tg-inv" title="requested share">${k.requested_pct}%</span><span class="tg-inv"${effColor} title="effective share after normalization">${k.effective_pct}%</span><span class="tg-inv" title="projected enrollment tomorrow">${k.projected}</span></div>`;
+        }).join('');
+        const warns = (sim.warnings || []).map(w => `<div style="color:var(--danger,#c62828);font-size:11px">⚠ ${esc(w)}</div>`).join('');
+        simDiv.innerHTML = `<div style="font-weight:600;font-size:12px;margin:8px 0 3px">Dry-run allocation — tomorrow's target ~${sim.target} first-touches <span class="muted" style="font-weight:400;font-size:10px">(simulation — nothing queued)</span></div>`
+          + `<div class="tg-row muted" style="font-size:10px"><span class="tg-name">status</span><span class="tg-inv">requested</span><span class="tg-inv">effective</span><span class="tg-inv">projected</span></div>`
+          + rows + warns
+          + `<div class="muted" style="font-size:10px;margin-top:3px">total projected ${sim.total_projected} · redistributed ${sim.redistributed} · unspent ${sim.unspent}</div>`;
+      }
+    } catch (e) { /* additive */ }
     if ($('aqShareActive')) $('aqShareActive').value = m.aq_share_active || 70;
     if ($('aqSharePending')) $('aqSharePending').value = m.aq_share_pending || 15;
     if ($('aqShareInactive')) $('aqShareInactive').value = m.aq_share_inactive || 10;

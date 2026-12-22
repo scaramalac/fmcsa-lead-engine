@@ -7476,6 +7476,126 @@ def campaign_versions_api(campaign_id: int):
         conn.close()
 
 
+def compute_allocation(shares: dict, enabled_keys: set, target: int, inventory: dict) -> dict:
+    """Spec phase 3 dry-run simulator core: pure math, no db writes.
+    shares: {share_key: configured percent}; enabled_keys: share keys whose fine
+    statuses are currently enabled; target: daily intake target; inventory:
+    {share_key: untouched inventory count}.
+    Returns requested vs effective percentages and projected enrollment per key.
+    Handles: nothing selected, zero shares, empty categories, insufficient inventory."""
+    keys = ["active", "pending", "inactive", "other"]
+    out = {"target": target, "keys": [], "warnings": []}
+    if not any(shares.get(k, 0) > 0 for k in keys):
+        out["warnings"].append("no categories selected — all shares are zero")
+    enabled_selected = {k for k in keys if k in enabled_keys and shares.get(k, 0) > 0}
+    if not enabled_selected:
+        out["warnings"].append("no enabled categories with a configured share — nothing would enroll")
+    total_share = sum(shares.get(k, 0) for k in enabled_selected) or 1
+    rows = []
+    unspent = 0
+    for k in keys:
+        requested = shares.get(k, 0)
+        enabled = k in enabled_keys and requested > 0
+        norm_pct = round(100.0 * requested / total_share, 1) if enabled else 0.0
+        alloc = int(target * requested / total_share) if enabled else 0
+        inv = int(inventory.get(k, 0) or 0)
+        projected = min(alloc, inv) if enabled else 0
+        unspent += max(0, alloc - projected) if enabled else (int(target * requested / total_share) if k in enabled_keys else 0)
+        rows.append({
+            "key": k, "requested_pct": requested, "effective_pct": norm_pct,
+            "allocated": alloc if enabled else 0, "inventory": inv,
+            "projected": projected, "enabled": bool(enabled),
+            "note": ("inventory-capped" if enabled and inv < alloc else
+                     "disabled" if k not in enabled_keys else
+                     "not selected" if requested == 0 else ""),
+        })
+    # redistribution pass: unspent budget flows to enabled categories with remaining inventory
+    redistributed = 0
+    if unspent > 0:
+        for r in rows:
+            if not r["enabled"] or unspent <= 0:
+                continue
+            headroom = r["inventory"] - r["projected"]
+            if headroom <= 0:
+                continue
+            extra = min(headroom, unspent)
+            r["projected"] += extra
+            redistributed += extra
+            unspent -= extra
+    out["keys"] = rows
+    out["total_projected"] = sum(r["projected"] for r in rows)
+    out["redistributed"] = redistributed
+    out["unspent"] = max(0, unspent)
+    return out
+
+
+@router.get("/api/ses/allocation-simulator")
+def allocation_simulator():
+    """Spec phase 3: dry-run enrollment simulation — requested vs effective allocation,
+    inventory caps, redistribution — without creating queue records or sending anything."""
+    conn = connect()
+    try:
+        ensure_fmcsa_attached(conn)
+        try:
+            total_cap = sum(
+                effective_daily_cap(dict(a)) if hasattr(a, "keys") else effective_daily_cap(a)
+                for a in conn.execute("SELECT * FROM sender_accounts WHERE enabled=1").fetchall()
+            )
+        except Exception:
+            total_cap = 0
+        try:
+            seq_row = conn.execute("SELECT id FROM sequences WHERE active=1 ORDER BY id LIMIT 1").fetchone()
+            steps_depth = int(conn.execute("SELECT count(*) FROM sequence_steps WHERE sequence_id=?", (seq_row[0],)).fetchone()[0] or 7) if seq_row else 7
+        except Exception:
+            steps_depth = 7
+        weekly_budget = int(5 * total_cap / max(1, steps_depth - 1)) if total_cap else 0
+        wd_weight, we_weight = 0.745, 1.638
+        dow = date.today().weekday()
+        target = max(30, int(weekly_budget * (we_weight if dow >= 5 else wd_weight) / 7.0))
+        shares = {}
+        for k in ["active", "pending", "inactive", "other"]:
+            try:
+                shares[k] = max(0, int(get_setting(conn, "aq_share_" + k) or 0))
+            except Exception:
+                shares[k] = 0
+        _fine_to_share = {"active": "active", "pending": "pending", "inactive": "inactive",
+                          "withdrawn": "other", "revoked": "other", "suspended": "other",
+                          "none": "other", "other": "other"}
+        enabled_keys = {_fine_to_share[fk] for fk in _fine_to_share if status_targeting_enabled(conn, fk)}
+        inventory = {}
+        conds = {
+            "active": "lower(coalesce(l.authority_status,'')) LIKE '%active%' AND lower(coalesce(l.authority_status,'')) NOT LIKE '%inactive%'",
+            "pending": "lower(coalesce(l.authority_status,'')) LIKE '%pending%' OR lower(coalesce(l.authority_status,'')) LIKE '%grant%'",
+            "inactive": "lower(coalesce(l.authority_status,'')) LIKE '%inactive%'",
+            "other": "1=1",
+        }
+        # 'other' inventory counts everything not in the three named buckets
+        for k in ["active", "pending", "inactive"]:
+            try:
+                inventory[k] = int(conn.execute(
+                    """SELECT count(*) FROM fmcsa.leads l
+                       WHERE """ + conds[k] + """ AND coalesce(l.email,'') != ''
+                       AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
+                       AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)""").fetchone()[0] or 0)
+            except Exception:
+                inventory[k] = 0
+        try:
+            total_untouched = int(conn.execute(
+                """SELECT count(*) FROM fmcsa.leads l
+                   WHERE coalesce(l.email,'') != ''
+                   AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
+                   AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)""").fetchone()[0] or 0)
+            inventory["other"] = max(0, total_untouched - sum(inventory.values()))
+        except Exception:
+            inventory["other"] = 0
+        result = compute_allocation(shares, enabled_keys, target, inventory)
+        result["capacity"] = total_cap
+        result["as_of"] = now_iso()
+        return result
+    finally:
+        conn.close()
+
+
 @router.get("/api/ses/enrollment-runs")
 def enrollment_runs_api(limit: int = 30):
     """Enrollment run history — every automatic replenishment is auditable."""
