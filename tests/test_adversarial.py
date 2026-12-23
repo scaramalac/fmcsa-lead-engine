@@ -1642,9 +1642,14 @@ def test_positive_escalation_structure():
     assert "positive_escalated" in seg and "send_sms" in seg and "clockts('-2 hours')" in seg
     # business-hours guard present
     assert "hour_pt < 7 or hour_pt >= 19" in seg
-    # wired into scheduler loop
+    # wired into scheduler loop — measure the full loop body, not a fixed-size window
+    # (the window version broke textually when unrelated warming logic was inserted above
+    # the call site; the business assertion is wiring, not proximity)
     j = src.find("async def staggered_sender_loop")
-    lseg = src[j:j + 3200]
+    k = src.find("\nasync def ", j + 10)
+    if k == -1:
+        k = src.find("\ndef ", j + 10)
+    lseg = src[j:k if k != -1 else j + 20000]
     assert "_escalate" in lseg
 
 
