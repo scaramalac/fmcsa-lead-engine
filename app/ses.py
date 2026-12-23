@@ -5380,6 +5380,9 @@ def permission_import_validate(rows_in: list[dict]) -> dict:
     valid, rejected = [], []
     required = ("contact", "source", "proof_ref", "effective_ts")
     for i, r in enumerate(rows_in or []):
+        if not isinstance(r, dict):
+            rejected.append({"row": i, "contact": str(r)[:80], "reason": "row must be an object with contact/source/proof_ref/effective_ts"})
+            continue
         missing = [k for k in required if not (r.get(k) or "").strip()]
         if missing:
             rejected.append({"row": i, "contact": r.get("contact", ""), "reason": "missing required: " + ",".join(missing)})
