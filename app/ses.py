@@ -9263,28 +9263,58 @@ def compute_allocation_plan(conn, settings, overrides: dict | None = None) -> di
         return "lower(coalesce(l.authority_status,'')) NOT IN ('active','pending','inactive','withdrawn','revoked','suspended','')"
 
     inventory: dict[str, int] = {}
-    for fine in fine_keys:
+    # inventory snapshot (production scale: the per-status scans cost 10-60s+ each over a 2.26M-row
+    # registry — the preview cannot run them live). fresh snapshot (<26h) is reused; a missing or
+    # stale snapshot computes live once and self-heals the cache for every later caller.
+    snap_fresh = False
+    try:
+        conn.execute("CREATE TABLE IF NOT EXISTS inventory_snapshot(status TEXT PRIMARY KEY, eligible_count INTEGER NOT NULL DEFAULT 0, computed_at TEXT NOT NULL DEFAULT '')")
+        srow = conn.execute("SELECT value FROM settings WHERE key='inventory_snapshot_ts'").fetchone()
+        if srow and srow["value"]:
+            age_h = (time.time() - datetime.fromisoformat(srow["value"].replace("Z", "+00:00")).timestamp()) / 3600.0
+            snap_fresh = age_h < 26
+    except Exception:
+        snap_fresh = False
+    if snap_fresh:
         try:
-            q = f"""
-                SELECT count(*) FROM fmcsa.leads l
-                WHERE l.has_email=1 AND l.power_units = 1
-                  AND l.fit_category IN ('high_confidence','qualified')
-                  {excl_sql}
-                  AND {status_sql_for(fine)}
-                  AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
-                  AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)
-                  AND NOT EXISTS (SELECT 1 FROM sent_messages sme WHERE lower(sme.recipient)=lower(trim(l.email_address)))
-                  AND coalesce((SELECT carriers FROM email_carrier_counts ecc WHERE ecc.email=lower(trim(l.email_address))), 1) < ?
-                  AND NOT EXISTS (SELECT 1 FROM recipient_permissions rp
-                              WHERE lower(rp.contact)=lower(trim(l.email_address)) AND rp.channel='email'
-                                AND rp.purpose='recruiting' AND rp.status='withdrawn')
-                  AND (SELECT count(DISTINCT smh.recipient) FROM sent_messages smh
-                        WHERE smh.bounced_at IS NOT NULL
-                          AND lower(substr(smh.recipient, instr(smh.recipient,'@')+1)) = lower(substr(l.email_address, instr(l.email_address,'@')+1))) < 2
-            """
-            inventory[fine] = int(conn.execute(q, excl_params + [shared_threshold] if excl_params else (shared_threshold,)).fetchone()[0] or 0)
+            for sr in conn.execute("SELECT status, eligible_count FROM inventory_snapshot").fetchall():
+                inventory[sr["status"]] = int(sr["eligible_count"] or 0)
         except Exception:
-            inventory[fine] = 0
+            inventory = {}
+    if len(inventory) < len(fine_keys):
+        inventory = {}
+        snap_rows = []
+        for fine in fine_keys:
+            try:
+                q = f"""
+                    SELECT count(*) FROM fmcsa.leads l
+                    WHERE l.has_email=1 AND l.power_units = 1
+                      AND l.fit_category IN ('high_confidence','qualified')
+                      {excl_sql}
+                      AND {status_sql_for(fine)}
+                      AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
+                      AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)
+                      AND NOT EXISTS (SELECT 1 FROM sent_messages sme WHERE lower(sme.recipient)=lower(trim(l.email_address)))
+                      AND coalesce((SELECT carriers FROM email_carrier_counts ecc WHERE ecc.email=lower(trim(l.email_address))), 1) < ?
+                      AND NOT EXISTS (SELECT 1 FROM recipient_permissions rp
+                                  WHERE lower(rp.contact)=lower(trim(l.email_address)) AND rp.channel='email'
+                                    AND rp.purpose='recruiting' AND rp.status='withdrawn')
+                      AND (SELECT count(DISTINCT smh.recipient) FROM sent_messages smh
+                            WHERE smh.bounced_at IS NOT NULL
+                              AND lower(substr(smh.recipient, instr(smh.recipient,'@')+1)) = lower(substr(l.email_address, instr(l.email_address,'@')+1))) < 2
+                """
+                inventory[fine] = int(conn.execute(q, excl_params + [shared_threshold] if excl_params else (shared_threshold,)).fetchone()[0] or 0)
+            except Exception:
+                inventory[fine] = 0
+            snap_rows.append((fine, inventory[fine]))
+        try:
+            ts_snap = now_iso()
+            for fine, cnt in snap_rows:
+                conn.execute("INSERT INTO inventory_snapshot(status,eligible_count,computed_at) VALUES(?,?,?) ON CONFLICT(status) DO UPDATE SET eligible_count=excluded.eligible_count, computed_at=excluded.computed_at", (fine, cnt, ts_snap))
+            conn.execute("INSERT INTO settings(key,value) VALUES('inventory_snapshot_ts',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (datetime.utcnow().replace(microsecond=0).isoformat() + "+00:00",))
+            conn.commit()
+        except Exception:
+            pass
 
     # --- walk the passes exactly as execution does, simulating consumption against inventory ---
     passes: list[dict] = []
