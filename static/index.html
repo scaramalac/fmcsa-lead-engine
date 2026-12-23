@@ -483,6 +483,12 @@
           <button class="inbox-filter" data-filter="negative">Negative <span class="fc" data-fc="negative"></span></button>
           <button class="inbox-filter" data-filter="">All <span class="fc" data-fc="all"></span></button>
           <input id="inboxSearch" type="search" placeholder="Search replies…" aria-label="Search replies" />
+          <select id="inboxSort" aria-label="Sort replies" style="padding:6px;border-radius:6px;background:var(--panel,#111);color:inherit;border:1px solid var(--border,#444)">
+            <option value="newest" selected>Newest first</option>
+            <option value="oldest">Oldest first</option>
+            <option value="waiting">Waiting longest</option>
+            <option value="company">Company A–Z</option>
+          </select>
         </div>
         <div class="inbox-layout">
           <div class="inbox-list" id="inboxList"><div class="empty">Loading…</div></div>
@@ -776,7 +782,7 @@
     <button data-view="more" class="mtab" id="mtabMore"><span>≡</span>More</button>
   </nav>
   <div class="toast" id="toast"></div>
-  <script src="/static/app.js?v=67"></script>
+  <script src="/static/app.js?v=68"></script>
 
 </body>
 </html>

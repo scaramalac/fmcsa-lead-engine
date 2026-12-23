@@ -3203,8 +3203,12 @@ async function loadInbox() {
     const q = inboxSearch.toLowerCase();
     rows = rows.filter(r => ((r.sender || '') + (r.subject || '') + (r.snippet || '') + (r.company_name || '')).toLowerCase().includes(q));
   }
-  // needs-reply: oldest waiting first
-  if (inboxFilter === 'needs') rows.sort((a, b) => ((b.positive_unworked || 0) - (a.positive_unworked || 0)) || (a.created_at || '').localeCompare(b.created_at || ''));
+  // operator-selectable sort (dec 23 stan): newest-first default everywhere; 'waiting longest'
+  // keeps the positive-first-then-oldest triage order for speed-to-lead work.
+  const sortMode = (document.getElementById('inboxSort') || {}).value || 'newest';
+  if (sortMode === 'waiting') rows.sort((a, b) => ((b.positive_unworked || 0) - (a.positive_unworked || 0)) || (a.created_at || '').localeCompare(b.created_at || ''));
+  else if (sortMode === 'oldest') rows.sort((a, b) => (a.created_at || '').localeCompare(b.created_at || ''));
+  else if (sortMode === 'company') rows.sort((a, b) => (a.company_name || a.sender || '').localeCompare(b.company_name || b.sender || '') || (b.created_at || '').localeCompare(a.created_at || ''));
   else rows.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
 
   if (!rows.length) {
@@ -3767,6 +3771,14 @@ function wireInbox() {
     inboxSelected = null;
     loadInbox().catch(() => {});
   }));
+  const inboxSortEl = $('inboxSort');
+  if (inboxSortEl) {
+    try { inboxSortEl.value = localStorage.getItem('inboxSort') || 'newest'; } catch (e) {}
+    inboxSortEl.addEventListener('change', () => {
+      try { localStorage.setItem('inboxSort', inboxSortEl.value); } catch (e) {}
+      renderInboxList();
+    });
+  }
   $('inboxSearch')?.addEventListener('input', e => {
     inboxSearch = e.target.value.trim();
     loadInbox().catch(() => {});
