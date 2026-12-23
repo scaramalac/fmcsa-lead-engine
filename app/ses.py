@@ -3148,6 +3148,26 @@ def logical_step_id(dot_number: str, sequence_id, step_order) -> str:
     return "ls_" + hashlib.sha256(raw.encode()).hexdigest()[:28]
 
 
+def _ensure_logical_identity_index(conn) -> None:
+    """dec23 audit 1B: the atomic arbiter for concurrent duplicate submission. at most one
+    OPEN attempt (outcome undecided) may exist per logical identity — enforced by sqlite
+    itself, so the check-then-insert race between worker/manual/retry paths cannot produce
+    two provider handoffs even under true concurrency. finished attempts are unaffected:
+    proven-safe retries insert their own later attempt rows legitimately."""
+    try:
+        conn.execute(
+            """CREATE UNIQUE INDEX IF NOT EXISTS send_attempts_one_open_per_logical
+               ON send_attempts(logical_id) WHERE logical_id != '' AND outcome IS NULL"""
+        )
+        conn.commit()
+    except sqlite3.IntegrityError:
+        # pre-existing duplicate open rows (legacy data) — the index cannot be built until
+        # reconciled. never silently pretend the protection exists: surface it.
+        print("LOGICAL-INDEX WARNING: duplicate open attempts exist — reconcile before index can be enforced", flush=True)
+    except Exception as exc:
+        print(f"LOGICAL-INDEX ERROR: {exc}", flush=True)
+
+
 def _ensure_logical_id_columns(conn) -> None:
     for table in ("send_queue", "send_attempts"):
         try:
@@ -3208,11 +3228,37 @@ def execute_authorized_submission(conn, settings, client, *, recipient: str, sub
         if ev:
             raise DuplicateSubmissionRefused("prior submission evidence exists for logical identity " + logical_id)
     corr = secrets.token_urlsafe(12)
-    cur = conn.execute(
-        "INSERT INTO send_attempts(queue_id,correlation_id,attempt_n,recipient,started_at,logical_id) VALUES(?,?,?,?,?,?)",
-        (queue_id or 0, corr, 1, recipient or "", now_iso(), logical_id or ""),
-    )
-    conn.commit()
+    _ensure_logical_identity_index(conn)
+    try:
+        if logical_id:
+            # dec23 audit: check+insert as ONE atomic statement — sqlite evaluates the whole
+            # INSERT...SELECT...WHERE NOT EXISTS in a single operation, so the evidence check
+            # and the claim can never be split by a concurrent commit. zero rows inserted =
+            # evidence appeared between the fast-path check and now = refuse.
+            cur = conn.execute(
+                """INSERT INTO send_attempts(queue_id,correlation_id,attempt_n,recipient,started_at,logical_id)
+                   SELECT ?,?,?,?,?,?
+                   WHERE NOT EXISTS (SELECT 1 FROM send_attempts sa WHERE sa.logical_id=?
+                                     AND (sa.outcome='accepted' OR sa.finished_at IS NULL))""",
+                (queue_id or 0, corr, 1, recipient or "", now_iso(), logical_id, logical_id),
+            )
+            if not (cur.rowcount and cur.rowcount > 0):
+                conn.rollback()
+                raise DuplicateSubmissionRefused("atomic evidence-guarded insert inserted zero rows — concurrent submission refused for " + logical_id)
+        else:
+            cur = conn.execute(
+                "INSERT INTO send_attempts(queue_id,correlation_id,attempt_n,recipient,started_at,logical_id) VALUES(?,?,?,?,?,?)",
+                (queue_id or 0, corr, 1, recipient or "", now_iso(), logical_id or ""),
+            )
+        conn.commit()
+    except sqlite3.IntegrityError:
+        # the atomic arbiter fired: another path already holds an open attempt for this
+        # logical identity. this is the race the evidence SELECT cannot close — refuse.
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise DuplicateSubmissionRefused("concurrent open attempt exists for logical identity " + (logical_id or "?") + " — atomic index refusal")
     attempt_id = cur.lastrowid
     try:
         message_id = send_email(client, settings, recipient, subject, body, pixel_url, unsub_url,
@@ -4027,10 +4073,36 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                             processed.append(item)
                             continue
                     _corr = secrets.token_urlsafe(12)
-                    cur_att = conn.execute(
-                        "INSERT INTO send_attempts(queue_id,correlation_id,attempt_n,recipient,started_at,logical_id) VALUES(?,?,?,?,?,?)",
-                        (claim["id"], _corr, int(claim["attempts"] or 1), claim["recipient"] or "", now_iso(), _lid),
-                    )
+                    _ensure_logical_identity_index(conn)
+                    _zero_row_refusal = False
+                    try:
+                        if _lid:
+                            cur_att = conn.execute(
+                                """INSERT INTO send_attempts(queue_id,correlation_id,attempt_n,recipient,started_at,logical_id)
+                                   SELECT ?,?,?,?,?,?
+                                   WHERE NOT EXISTS (SELECT 1 FROM send_attempts sa WHERE sa.logical_id=?
+                                                     AND (sa.outcome='accepted' OR sa.finished_at IS NULL))""",
+                                (claim["id"], _corr, int(claim["attempts"] or 1), claim["recipient"] or "", now_iso(), _lid, _lid),
+                            )
+                            if not (cur_att.rowcount and cur_att.rowcount > 0):
+                                _zero_row_refusal = True
+                                raise sqlite3.IntegrityError("atomic evidence-guarded insert inserted zero rows")
+                        else:
+                            cur_att = conn.execute(
+                                "INSERT INTO send_attempts(queue_id,correlation_id,attempt_n,recipient,started_at,logical_id) VALUES(?,?,?,?,?,?)",
+                                (claim["id"], _corr, int(claim["attempts"] or 1), claim["recipient"] or "", now_iso(), _lid),
+                            )
+                    except sqlite3.IntegrityError:
+                        # atomic arbiter: another path holds the open attempt for this identity
+                        conn.rollback()
+                        conn.execute(
+                            "UPDATE send_queue SET status='uncertain',error=?,updated_at=? WHERE id=?",
+                            ("[uncertain_handoff] concurrent open attempt — atomic index refusal, reconcile via /api/reconciliation", now_iso(), claim["id"]),
+                        )
+                        conn.commit()
+                        item.update({"status": "uncertain", "note": "atomic identity refusal"})
+                        processed.append(item)
+                        continue
                     conn.commit()
                     _attempt_id = cur_att.lastrowid
                     message_id = send_email(client, settings, claim["recipient"], final_subject, final_body, pixel_url, unsub_url, account_dict, click_base, first_send=int(claim["step_order"] or 0) <= 1, extra_headers=hdrs)
