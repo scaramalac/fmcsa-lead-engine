@@ -64,3 +64,19 @@ def test_acquisition_health_reports_loop_state(audit):
     assert "registry" in r and r["registry"].get("total_rows", 0) >= 1
     assert "due_rows" in r and "count" in r["due_rows"]
     assert "recent_runs" in r
+
+
+def test_sender_health_one_view(audit):
+    """M2.5: the consolidated sender-health view reports per-identity outcome breakdowns
+    with denominator-separated rates and honest unknowns."""
+    a = audit
+    a.prepare()
+    a.s.process_send_queue(1)
+    r = a.s.sender_health_api()
+    assert r["read_only"] is True
+    assert isinstance(r["senders"], list) and r["senders"]
+    s0 = r["senders"][0]
+    assert "d7" in s0 and "d30" in s0
+    assert s0["d7"]["sends"] >= 1, s0["d7"]
+    assert s0["d7"]["complaint_threshold_state"] in (None, "within-target", "above-0.1-warning", "above-0.3-danger")
+    assert r["honest_gaps"], "delivery-unknown honesty label must be present"

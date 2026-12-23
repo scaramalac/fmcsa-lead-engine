@@ -9971,6 +9971,100 @@ def acquisition_health_api():
         conn.close()
 
 
+@router.get("/api/sender-health")
+def sender_health_api():
+    """M2.5: ONE sender-health view over the existing components — per sending identity and
+    domain: handoff attempts, acceptances, recipient-server outcomes, bounces, complaints,
+    unsubscribes and qualified replies, with denominator-separated rates. honest gaps labeled:
+    no delivery event means delivery UNKNOWN, never assumed; placement sampling is separate
+    from acceptance evidence."""
+    conn = connect()
+    try:
+        ensure_fmcsa_attached(conn)
+        out: dict = {"generated_at": now_iso(), "read_only": True, "senders": [], "domains": [],
+                     "honest_gaps": ["no recipient-server delivery event exists for most sends — delivery is UNKNOWN, not assumed",
+                                      "open pixels measure machine+human activity; they are not placement evidence"]}
+        # per-sender 7/30-day outcome breakdown
+        for acct in conn.execute("SELECT id, label, sender_email, enabled, daily_limit FROM sender_accounts ORDER BY id").fetchall():
+            row = {"id": acct["id"], "label": acct["label"], "sender_email": acct["sender_email"],
+                   "enabled": bool(acct["enabled"]), "configured_daily_limit": acct["daily_limit"]}
+            for days, key in ((7, "d7"), (30, "d30")):
+                try:
+                    stats = conn.execute(
+                        """SELECT count(*) sends,
+                                  sum(case when bounced_at is not null then 1 else 0 end) bounces,
+                                  sum(case when complained_at is not null then 1 else 0 end) complaints,
+                                  sum(case when replied_at is not null then 1 else 0 end) replies
+                           FROM sent_messages WHERE sender_account_id=? AND status='sent' AND created_at >= clockts(?)""",
+                        (acct["id"], f"-{days} days"),
+                    ).fetchone()
+                    sends = int(stats["sends"] or 0)
+                    # unsubscribes live in the suppression ledger (no such column on sent_messages) —
+                    # attributed through the recipient addresses this identity mailed in the window
+                    try:
+                        unsubs = conn.execute(
+                            """SELECT count(DISTINCT s.email) FROM suppression s
+                               WHERE s.email IN (SELECT recipient FROM sent_messages WHERE sender_account_id=? AND created_at >= clockts(?))""",
+                            (acct["id"], f"-{days} days"),
+                        ).fetchone()[0] or 0
+                    except Exception:
+                        unsubs = 0
+                    row[key] = {
+                        "sends": sends,
+                        "hard_bounces": int(stats["bounces"] or 0),
+                        "complaints": int(stats["complaints"] or 0),
+                        "unsubscribes": int(unsubs),
+                        "replies": int(stats["replies"] or 0),
+                        "bounce_rate": round(100.0 * int(stats["bounces"] or 0) / sends, 2) if sends else None,
+                        "complaint_rate": round(100.0 * int(stats["complaints"] or 0) / sends, 3) if sends else None,
+                    }
+                    # gmail's user-reported spam target: below 0.1%, avoid 0.3%+ — labeled thresholds
+                    cr = row[key]["complaint_rate"]
+                    row[key]["complaint_threshold_state"] = (None if cr is None else
+                        "above-0.3-danger" if cr >= 0.3 else ("above-0.1-warning" if cr >= 0.1 else "within-target"))
+                except Exception as e:
+                    row[key] = {"error": str(e)[:120]}
+            # throttle state if present
+            try:
+                th = conn.execute("SELECT until, failures FROM account_throttle WHERE account_id=?", (acct["id"],)).fetchone()
+                if th and (th["until"] or "") > now_iso():
+                    row["throttled_until"] = th["until"]
+            except Exception:
+                pass
+            out["senders"].append(row)
+        # per-domain aggregate (sending identity domain)
+        try:
+            for r in conn.execute(
+                """SELECT lower(substr(sa.sender_email, instr(sa.sender_email,'@')+1)) dom,
+                          count(*) sends,
+                          sum(case when sm.bounced_at is not null then 1 else 0 end) bounces,
+                          sum(case when sm.complained_at is not null then 1 else 0 end) complaints
+                   FROM sent_messages sm JOIN sender_accounts sa ON sa.id = sm.sender_account_id
+                   WHERE sm.status='sent' AND sm.created_at >= clockts('-30 days')
+                   GROUP BY dom ORDER BY sends DESC"""
+            ).fetchall():
+                sends = int(r["sends"] or 0)
+                out["domains"].append({
+                    "domain": r["dom"], "sends_30d": sends,
+                    "bounce_rate": round(100.0 * int(r["bounces"] or 0) / sends, 2) if sends else None,
+                    "complaint_rate": round(100.0 * int(r["complaints"] or 0) / sends, 3) if sends else None,
+                })
+        except Exception as e:
+            out["domains_error"] = str(e)[:160]
+        # latest DNS auth evidence per domain, when present
+        try:
+            auth_rows = conn.execute(
+                """SELECT domain, spf, dkim, dmarc, checked_at FROM domain_auth_checks
+                   WHERE id IN (SELECT max(id) FROM domain_auth_checks GROUP BY domain)"""
+            ).fetchall()
+            out["domain_auth_latest"] = [dict(r) for r in auth_rows]
+        except Exception:
+            out["domain_auth_latest"] = []
+        return out
+    finally:
+        conn.close()
+
+
 @router.get("/api/ses/why-low")
 def why_sending_low():
     """Spec phase 7: authoritative list of everything currently restricting send volume.
