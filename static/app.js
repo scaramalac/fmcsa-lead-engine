@@ -3401,7 +3401,9 @@ async function selectInboxThread(id, skipListRefresh) {
         <div class="side-row"><span>Stage</span>${esc(lead.outreach_status || 'not in outreach')}</div>
         ${lead.duplicate_of ? `<div class="side-row"><span class="dup-badge">Duplicate of DOT ${esc(lead.duplicate_of)}</span></div>` : ''}
         ${lead.paused_until ? `<div class="side-row"><span class="paused-badge">Paused until ${esc(String(lead.paused_until).slice(0, 10))} — out of office</span></div>` : ''}
-        <div class="side-row"><span>Opens</span>${r.opens || 0} of ${r.sends || 0} sent</div>`;
+        ${lead.sequence_id ? `<div class="side-row"><span>Funnel</span>step ${Number(lead.current_step || 0)}${lead.next_follow_up ? ' · next ' + esc(String(lead.next_follow_up).slice(0, 10)) : ''}</div>` : ''}
+        <div class="side-row"><span>Opens</span>${r.opens || 0} of ${r.sends || 0} sent</div>
+        <div class="side-row" style="margin-top:8px"><a href="#leads/search" onclick="openDetail('${esc(String(r.dot_number))}');return false" style="font-size:12px">Open full CRM record →</a></div>`;
     } catch (e) {
       side.innerHTML = '<div class="empty">Lead details unavailable.</div>';
     }
