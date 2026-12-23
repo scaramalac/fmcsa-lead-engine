@@ -6401,7 +6401,7 @@ async def staggered_sender_loop() -> None:
                             r = c2.execute("SELECT value FROM settings WHERE key='allocation_simulator_cache'").fetchone()
                             if not r or not r["value"]:
                                 return True
-                            return (time.time() - float(json.loads(r["value"]).get("computed_epoch", 0))) > 480
+                            return (time.time() - float(json.loads(r["value"]).get("computed_epoch", 0))) > 1500
                         except Exception:
                             return False
                         finally:
@@ -9279,11 +9279,36 @@ def compute_allocation_plan(conn, settings, overrides: dict | None = None) -> di
 
 def refresh_simulator_cache() -> None:
     """Compute the allocation preview off the request path. Reuses the endpoint itself with
-    _force_compute so the cached response is byte-identical in fidelity to a live one."""
+    _force_compute so the cached response is byte-identical in fidelity to a live one.
+    Single-flight: contended production scans can take minutes — overlapping warms never pile up."""
     try:
-        t0 = time.time()
-        allocation_simulator(_force_compute=True)
-        print(f"SIMULATOR CACHE warmed in {round(time.time()-t0,1)}s", flush=True)
+        lc = connect()
+        try:
+            row = lc.execute("SELECT value FROM settings WHERE key='allocation_simulator_warming'").fetchone()
+            if row and row["value"]:
+                try:
+                    if time.time() - float(row["value"]) < 900:
+                        return  # another warm in flight (15-min stale lock self-heals)
+                except (TypeError, ValueError):
+                    pass
+            lc.execute(
+                "INSERT INTO settings(key,value,updated_at) VALUES('allocation_simulator_warming',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+                (str(time.time()), now_iso()),
+            )
+            lc.commit()
+        finally:
+            lc.close()
+        try:
+            t0 = time.time()
+            allocation_simulator(_force_compute=True)
+            print(f"SIMULATOR CACHE warmed in {round(time.time()-t0,1)}s", flush=True)
+        finally:
+            lc2 = connect()
+            try:
+                lc2.execute("DELETE FROM settings WHERE key='allocation_simulator_warming'")
+                lc2.commit()
+            finally:
+                lc2.close()
     except Exception as exc:
         print(f"SIMULATOR CACHE ERROR: {exc}", flush=True)
 
