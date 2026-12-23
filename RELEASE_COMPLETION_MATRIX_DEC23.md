@@ -1,7 +1,7 @@
 # Release completion matrix — Dec 23 round (master prompt + test_fmcsa_dec23.py)
 
 Baseline: PR #3 at 7367446. Reproduced exactly: **19 failed / 13 passed** in UTC before any change.
-Current: **32/32 pass**, full suite green in all three timezones.
+Current: **32/32 pass**, full suite **535 passed / 1 skipped** in all three timezones (UTC, America/Los_Angeles, America/New_York).
 
 Legend: ✅ verified · ◐ partial · ⬜ open · ⛔ externally dependent
 
@@ -33,7 +33,7 @@ Legend: ✅ verified · ◐ partial · ⬜ open · ⛔ externally dependent
 | 2.2 evidence vs eligibility counts separated | ✅ | permission_impact_preview + volume diagnostic: affirmative/withdrawn/unknown/policy-eligible as separate axes; zero grants = zero affirmative |
 | 2.3 preflight per-route DNS/auth with honest states | ✅ (DKIM portion) | exact SES token CNAME targets required; wrong target = fail; unavailable selectors = unverified, never guessed-pass. broader per-route TLS/MAIL FROM inventory: ◐ open |
 | 2.4 unsubscribe GET/HEAD safe, confirm page, RFC 8058 | ✅ pre-existing | round-2 implementation unchanged; tests green |
-| 2.5 one sender-health view | ◐ | components exist (postmaster, SES events, domain auth, alerts); consolidated single-view UI not yet built |
+| 2.5 one sender-health view | ✅ | /api/sender-health: per-identity d7/d30 sends, bounce/complaint/unsubscribe rates (unsubs resolved through the suppression ledger), complaints/1k with gmail-0.1/0.3 states, throttle surface, domain aggregates, domain auth outcomes, honest gaps (delivery unknown without events); browser-verified analytics panel rendering per-sender rows |
 | 2.6 seed-test framework | ◐ | schema + components exist; live testing disabled per boundaries; fixtures offline-only |
 | 2.7 message preflight | ✅ | unexpanded placeholders/postal/unsubscribe/misleading-Re/broken links block or warn at handoff; preflight_blocked events; investigation documented: missing-postal is additionally enforced upstream by require_sender |
 
