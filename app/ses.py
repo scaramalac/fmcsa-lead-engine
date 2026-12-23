@@ -3557,6 +3557,55 @@ def dispatch_decision(conn, recipient: str = "", dot_number: str = "", is_first_
     return {"allow": True, "rule": "ok", "reason": "", "next_eligible": None}
 
 
+def message_preflight(subject: str, body: str, settings: dict | None = None, is_followup: bool = False) -> list[dict]:
+    """M2.7: deterministic pre-send message inspection. each finding: check/severity/detail.
+    severity 'block' = the message must not send (compliance or broken content);
+    'warn' = operator-visible quality issue. no network, no guessing — string evidence only."""
+    findings: list[dict] = []
+    subj = subject or ""
+    txt = body or ""
+    settings = settings or {}
+    # unexpanded template placeholders — a carrier must never receive raw merge syntax
+    import re as _re
+    leftover = _re.findall(r"\{\{\s*[a-z_][a-z0-9_]*\s*\}\}", txt, _re.I) + _re.findall(r"\{\{\s*[a-z_][a-z0-9_]*\s*\}\}", subj, _re.I)
+    leftover = [m for m in leftover if "unsubscribe" not in m.lower()]
+    if leftover:
+        findings.append({"check": "unexpanded_placeholders", "severity": "block",
+                         "detail": "unexpanded merge fields: " + ", ".join(sorted(set(leftover))[:5])})
+    if not subj.strip():
+        findings.append({"check": "subject_missing", "severity": "block", "detail": "empty subject"})
+    if len(txt.strip()) < 20:
+        findings.append({"check": "body_trivial", "severity": "warn", "detail": "body under 20 chars — not a real message"})
+    # misleading reply/forward prefixes on FIRST touches — several states treat a fake 'Re:'
+    # cold email as deceptive; follow-ups threading a real conversation are exempt.
+    if not is_followup and _re.match(r"^\s*(re|fwd?)\s*:", subj, _re.I):
+        findings.append({"check": "misleading_reply_prefix", "severity": "warn",
+                         "detail": "subject impersonates a reply on a first touch"})
+    # legal identity + postal contact (CAN-SPAM) — the compliance footer normally adds these;
+    # preflight verifies the final artifact actually carries them.
+    _addr = (settings.get("postal_address") or "").strip()
+    if not _addr or "[Add your postal address]" in _addr:
+        findings.append({"check": "postal_contact", "severity": "block",
+                         "detail": "no valid postal address configured — CAN-SPAM requires one in every message"})
+    elif _addr.lower() not in txt.lower():
+        findings.append({"check": "postal_contact", "severity": "block",
+                         "detail": "configured postal address absent from the final rendered body"})
+    if "unsub" not in txt.lower():
+        findings.append({"check": "unsubscribe_missing", "severity": "block",
+                         "detail": "no unsubscribe mechanism present in the final body"})
+    # broken links — malformed protocol-relative or empty hrefs in html bodies
+    for m in _re.findall(r'href=["\']([^"\']*)["\']', txt, _re.I):
+        if not m.startswith(("http://", "https://", "mailto:")):
+            findings.append({"check": "broken_link", "severity": "warn", "detail": f"non-absolute or empty href: {m[:60]}"})
+            break
+    # legal identity: sender company/name should appear somewhere in the body
+    sender_name = (settings.get("sender_name") or "").strip()
+    if sender_name and sender_name.lower() not in txt.lower():
+        findings.append({"check": "sender_identity", "severity": "warn",
+                         "detail": "configured sender name absent from body — identity unclear to recipient"})
+    return findings
+
+
 def process_send_queue(max_items: int = 1) -> dict[str, Any]:
     if not FMCSA_DB_PATH.exists():
         raise HTTPException(status_code=503, detail="FMCSA database not built")
@@ -3907,6 +3956,29 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     final_body = final_body.replace("{{unsubscribe_url}}", unsub_url)
                 final_subject = (final_subject or "").replace("\r", " ").replace("\n", " ").strip()
                 final_body = apply_compliance_footer(final_body, settings, unsub_url)
+                # M2.7: deterministic preflight on the final rendered message — blocking
+                # findings cancel with a reviewable error instead of shipping broken/compliance-
+                # violating content. never invents data; findings are string-evidence only.
+                try:
+                    _pf = message_preflight(final_subject, final_body, settings, is_followup=int(claim["step_order"] or 1) > 1)
+                    _pf_blocks = [f for f in _pf if f["severity"] == "block"]
+                    if _pf_blocks:
+                        ts_pf = now_iso()
+                        conn.execute(
+                            "UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE id=?",
+                            ("preflight: " + "; ".join(f["detail"] for f in _pf_blocks)[:240], ts_pf, claim["id"]),
+                        )
+                        conn.execute(
+                            "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
+                            (claim["dot_number"] or "", "preflight_blocked", "email",
+                             "; ".join(f["check"] for f in _pf_blocks)[:200], ts_pf),
+                        )
+                        conn.commit()
+                        item.update({"status": "cancelled", "reason": "preflight: " + _pf_blocks[0]["check"]})
+                        processed.append(item)
+                        continue
+                except Exception as _pf_exc:
+                    print(f"PREFLIGHT ERROR row {claim['id']}: {_pf_exc}", flush=True)
                 try:
                     # independent-audit P0 guard: never open a second submission when attempt
                     # history already evidences one — however this row returned to pending.
@@ -9746,6 +9818,86 @@ def enrollment_runs_api(limit: int = 30):
         return {"rows": [dict(r) for r in rows_out]}
     finally:
         conn.close()
+
+@router.get("/api/acquisition-health")
+def acquisition_health_api():
+    """M1D: one read-only instrument panel for the automatic acquisition loop — worker
+    heartbeat, registry freshness, expected next run vs actual last success, run ids,
+    candidate counts, age of the oldest due row and the retry schedule. a stalled loop
+    must be visible here before it becomes a zero-send day."""
+    conn = connect()
+    try:
+        ensure_fmcsa_attached(conn)
+        out: dict = {"generated_at": now_iso(), "read_only": True}
+        # last runs + last success
+        try:
+            runs = conn.execute("SELECT * FROM enrollment_runs ORDER BY id DESC LIMIT 20").fetchall()
+            out["recent_runs"] = [
+                {"id": r["id"], "trigger": r["trigger"], "state": r["state"], "enrolled": r["enrolled"],
+                 "started_at": r["started_at"], "finished_at": r["finished_at"], "error": (r["error"] or "")[:200]}
+                for r in runs[:5]
+            ]
+            last_success = next((r for r in runs if r["state"] in ("SUCCESS", "NO_ELIGIBLE_INVENTORY")), None)
+            out["last_successful_run"] = ({"id": last_success["id"], "state": last_success["state"],
+                                           "finished_at": last_success["finished_at"],
+                                           "enrolled": last_success["enrolled"]} if last_success else None)
+            stuck = [r for r in runs if r["state"] == "RUNNING"]
+            out["stuck_running_runs"] = len(stuck)
+        except Exception as e:
+            out["enrollment_runs_error"] = str(e)[:160]
+        # expected next run: the scheduler fires at the configured hour when today's stamp is missing
+        try:
+            today = now_iso()[:10]
+            stamp = (get_setting(conn, "last_auto_queue_date") or "")
+            out["today_enrollment_completed"] = stamp == today
+            hour = (get_setting(conn, "auto_queue_hour") or "4").strip() or "4"
+            out["expected_next_run"] = (f"tomorrow {int(hour):02d}:30 local scheduler time" if stamp == today
+                                        else f"today at next scheduler check (overdue — stamp missing for {today})")
+        except Exception:
+            pass
+        # registry freshness
+        try:
+            reg = conn.execute("SELECT max(coalesce(qualifying_date,'')) newest, count(*) total FROM fmcsa.leads").fetchone()
+            out["registry"] = {"newest_qualifying_date": reg["newest"], "total_rows": int(reg["total"] or 0)}
+        except Exception as e:
+            out["registry"] = {"error": str(e)[:160]}
+        # due-row pressure: how old is the oldest work waiting to send
+        try:
+            due = conn.execute(
+                "SELECT count(*) n, min(scheduled_at) oldest FROM send_queue WHERE status='pending' AND scheduled_at<=?",
+                (now_iso(),),
+            ).fetchone()
+            out["due_rows"] = {"count": int(due["n"] or 0), "oldest_scheduled_at": due["oldest"]}
+            if due["oldest"]:
+                try:
+                    age_h = round((time.time() - datetime.fromisoformat(str(due["oldest"]).replace("Z", "+00:00")).timestamp()) / 3600.0, 1)
+                    out["due_rows"]["oldest_age_hours"] = age_h
+                except Exception:
+                    pass
+        except Exception as e:
+            out["due_rows_error"] = str(e)[:160]
+        # retry schedule: rows waiting on a retry and their next attempt times
+        try:
+            retry = conn.execute(
+                "SELECT count(*) n, min(scheduled_at) next FROM send_queue WHERE status='pending' AND attempts>0 AND scheduled_at>?",
+                (now_iso(),),
+            ).fetchone()
+            out["retry_schedule"] = {"rows_waiting": int(retry["n"] or 0), "next_retry_at": retry["next"]}
+        except Exception:
+            pass
+        # worker heartbeat: the send loop writes no heartbeat row — the freshest evidence of a
+        # live worker is recent queue movement. surface it honestly labeled as such.
+        try:
+            hb = conn.execute("SELECT max(updated_at) latest FROM send_queue").fetchone()
+            out["worker_activity_latest_queue_mutation"] = hb["latest"] if hb else None
+        except Exception:
+            pass
+        out["candidate_supply_note"] = ("per-status candidate counts live in /api/targeting-overview inventory "
+                                        "and /api/volume-diagnostic stages — this panel aggregates loop health only.")
+        return out
+    finally:
+        conn.close()
+
 
 @router.get("/api/ses/why-low")
 def why_sending_low():
