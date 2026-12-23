@@ -4970,6 +4970,7 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
                   AND {status_sql}
                   AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
                   AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)
+                  AND NOT EXISTS (SELECT 1 FROM sent_messages sme WHERE lower(sme.recipient)=lower(trim(l.email_address)))
                   AND coalesce((SELECT carriers FROM email_carrier_counts ecc WHERE ecc.email=lower(trim(l.email_address))), 1) < ?
                   AND NOT EXISTS (SELECT 1 FROM recipient_permissions rp
                               WHERE lower(rp.contact)=lower(trim(l.email_address)) AND rp.channel='email'
@@ -5847,6 +5848,7 @@ def nightly_sql_sanity(conn: sqlite3.Connection) -> list[str]:
               AND l.fit_category IN ('high_confidence','qualified')
               AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
               AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)
+                  AND NOT EXISTS (SELECT 1 FROM sent_messages sme WHERE lower(sme.recipient)=lower(trim(l.email_address)))
             ORDER BY CASE upper(coalesce(l.phy_state,'')) WHEN 'TX' THEN 0.01 ELSE 0 END DESC, l.qualifying_date DESC LIMIT 1
         """,
         "funnel_due": """
@@ -9271,6 +9273,7 @@ def compute_allocation_plan(conn, settings, overrides: dict | None = None) -> di
                   AND {status_sql_for(fine)}
                   AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
                   AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)
+                  AND NOT EXISTS (SELECT 1 FROM sent_messages sme WHERE lower(sme.recipient)=lower(trim(l.email_address)))
                   AND coalesce((SELECT carriers FROM email_carrier_counts ecc WHERE ecc.email=lower(trim(l.email_address))), 1) < ?
                   AND NOT EXISTS (SELECT 1 FROM recipient_permissions rp
                               WHERE lower(rp.contact)=lower(trim(l.email_address)) AND rp.channel='email'
@@ -9483,7 +9486,8 @@ def _cached_untouched_inventory(conn, key: str, cond: str) -> int:
                WHERE l.has_email=1 AND l.power_units=1 AND l.fit_category IN ('high_confidence','qualified')
                AND %s
                AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
-               AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)""" % cond
+               AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)
+                  AND NOT EXISTS (SELECT 1 FROM sent_messages sme WHERE lower(sme.recipient)=lower(trim(l.email_address)))""" % cond
         ).fetchone()[0] or 0)
         try:
             cached = json.loads(cache_raw) if cache_raw else {}

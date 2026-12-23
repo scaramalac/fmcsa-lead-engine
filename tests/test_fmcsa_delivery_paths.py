@@ -298,3 +298,31 @@ def test_sent_queue_row_advances_lead(prepared):
     a.s.enqueue_due_funnel_steps(6)
     row = a.db.execute("SELECT current_step FROM outreach_leads WHERE dot_number='A1'").fetchone()
     assert int(row[0]) >= 1, f"lead must advance when its step row is already sent, got {row[0]}"
+
+
+def test_enrollment_excludes_email_already_contacted_under_other_dot(prepared):
+    """Shared filing-agent mailboxes: a NEW carrier whose email already received outreach
+    under a DIFFERENT dot must not consume intake — enrollment excludes at email level."""
+    a = prepared
+    # A1 was enrolled in prepare(); record a sent message to a second registry lead's email
+    # under an unrelated dot, then verify that lead cannot enroll.
+    a.reg.execute("INSERT OR REPLACE INTO leads(dot_number,email_address,legal_name,power_units,fit_category,has_email,authority_status,qualifying_date) VALUES('B2','shared@example.com','Shared Co',1,'high_confidence',1,'active','2026-12-01')")
+    # positive control: a fresh never-contacted email MUST enroll in the same run — proves the
+    # enrollment pass actually examined inventory (non-vacuous negative assertion).
+    a.reg.execute("INSERT OR REPLACE INTO leads(dot_number,email_address,legal_name,power_units,fit_category,has_email,authority_status,qualifying_date) VALUES('C3','fresh@example.com','Fresh Co',1,'high_confidence',1,'active','2026-12-01')")
+    a.reg.commit()
+    a.db.execute(
+        "INSERT INTO sent_messages(dot_number,recipient,subject,body,step_order,sequence_id,status,created_at) VALUES('UNRELATED','shared@example.com','s','b',1,2,'sent',clockts())")
+    a.db.commit()
+    from test_review import grant_synthetic_permission
+    grant_synthetic_permission(a.db, "shared@example.com")
+    grant_synthetic_permission(a.db, "fresh@example.com")
+    # prepare() consumed the fixture's tiny daily intake budget — raise capacity so the
+    # second pass genuinely examines inventory.
+    a.db.execute("UPDATE sender_accounts SET daily_limit=5000, warmup_enabled=0")
+    a.db.commit()
+    n = a.s.auto_queue_leads()
+    b2 = a.db.execute("SELECT count(*) FROM outreach_leads WHERE dot_number='B2'").fetchone()[0]
+    c3 = a.db.execute("SELECT count(*) FROM outreach_leads WHERE dot_number='C3'").fetchone()[0]
+    assert c3 == 1, f"positive control: fresh lead must enroll (enrolled={n}) — otherwise this test is vacuous"
+    assert b2 == 0, "email already contacted under another dot must never enroll"
