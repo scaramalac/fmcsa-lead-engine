@@ -254,3 +254,47 @@ def test_unavailable_registry_is_not_reported_as_zero(audit):
     a.reg.commit()
     report = a.s.volume_diagnostic_api(7)
     assert report["stages"].get("qualified_leads") is None or report.get("errors"), report
+
+
+def test_step1_already_sent_advances_instead_of_churning(prepared):
+    """Dec 23 production constipation: an enrollee stuck at current_step=0 whose step-1 email
+    already went out must ADVANCE (step 1 genuinely completed) — not re-enter every batch
+    window forever, starving the funnel."""
+    a = prepared
+    a.db.execute("DELETE FROM send_queue")
+    a.db.execute("UPDATE outreach_leads SET current_step=0, next_follow_up='2001-01-01' WHERE dot_number='A1'")
+    seq = a.db.execute("SELECT sequence_id FROM outreach_leads WHERE dot_number='A1'").fetchone()[0]
+    a.db.execute(
+        "INSERT INTO sent_messages(dot_number,recipient,subject,body,step_order,sequence_id,status,created_at) VALUES(?,?,?,?,?,?,'sent',clockts())",
+        ("A1", EMAIL, "s", "b", 1, seq))
+    a.db.commit()
+    a.s.enqueue_due_funnel_steps(6)
+    row = a.db.execute("SELECT current_step, status FROM outreach_leads WHERE dot_number='A1'").fetchone()
+    assert int(row[0]) >= 1, f"lead must advance past the completed step, got step={row[0]} status={row[1]}"
+
+
+def test_shared_mailbox_step1_parks_durably(prepared):
+    """If the email already received step 1 under a DIFFERENT carrier (shared filing-agent
+    mailbox), the lead parks in nurture instead of churning the batch window or spamming."""
+    a = prepared
+    a.db.execute("DELETE FROM send_queue")
+    a.db.execute("UPDATE outreach_leads SET current_step=0, next_follow_up='2001-01-01' WHERE dot_number='A1'")
+    seq = a.db.execute("SELECT sequence_id FROM outreach_leads WHERE dot_number='A1'").fetchone()[0]
+    a.db.execute(
+        "INSERT INTO sent_messages(dot_number,recipient,subject,body,step_order,sequence_id,status,created_at) VALUES(?,?,?,?,?,?,'sent',clockts())",
+        ("DIFFERENT-DOT", EMAIL, "s", "b", 1, seq))
+    a.db.commit()
+    a.s.enqueue_due_funnel_steps(6)
+    row = a.db.execute("SELECT status FROM outreach_leads WHERE dot_number='A1'").fetchone()
+    assert row[0] == "nurture", f"shared-mailbox lead must park durably, got {row[0]}"
+
+
+def test_sent_queue_row_advances_lead(prepared):
+    """A step row already 'sent' in the queue with the lead behind must repair advancement."""
+    a = prepared
+    a.db.execute("UPDATE send_queue SET status='sent'")
+    a.db.execute("UPDATE outreach_leads SET current_step=0, next_follow_up='2001-01-01' WHERE dot_number='A1'")
+    a.db.commit()
+    a.s.enqueue_due_funnel_steps(6)
+    row = a.db.execute("SELECT current_step FROM outreach_leads WHERE dot_number='A1'").fetchone()
+    assert int(row[0]) >= 1, f"lead must advance when its step row is already sent, got {row[0]}"

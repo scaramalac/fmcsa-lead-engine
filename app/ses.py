@@ -4283,16 +4283,60 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
                 continue
             if int(step["step_order"]) == 1:
                 already = conn.execute(
-                    "SELECT id FROM sent_messages WHERE lower(recipient)=lower(?) AND step_order IN (0,1) AND status='sent' AND coalesce(sequence_id,2)=? LIMIT 1",
+                    "SELECT id, dot_number FROM sent_messages WHERE lower(recipient)=lower(?) AND step_order IN (0,1) AND status='sent' AND coalesce(sequence_id,2)=? ORDER BY id DESC LIMIT 1",
                     (email, int(lead["sequence_id"])),
                 ).fetchone()
                 if already:
+                    if str(already["dot_number"] or "") == str(lead["dot_number"] or ""):
+                        # step 1 genuinely went out for THIS lead but advancement never happened —
+                        # advance now instead of churning the batch window forever (root cause of
+                        # the Dec 23 funnel constipation: 270+ due leads stuck at step 0).
+                        nxt = next_step(conn, int(lead["sequence_id"]), 1)
+                        delay = max(0, int(nxt["delay_days"] or 0)) if nxt else 45
+                        ts_adv = now_iso()
+                        conn.execute(
+                            "UPDATE outreach_leads SET current_step=1, next_follow_up=?, updated_at=? WHERE dot_number=? AND current_step=0",
+                            ((datetime.utcnow() + timedelta(days=delay)).date().isoformat() if nxt else (datetime.utcnow() + timedelta(days=45)).date().isoformat(), ts_adv, lead["dot_number"]),
+                        )
+                        conn.execute(
+                            "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
+                            (lead["dot_number"], "step_advance_repair", "email", "step 1 already sent — advancement repaired at scheduling", ts_adv),
+                        )
+                        conn.commit()
+                    else:
+                        # the email already received step 1 under a DIFFERENT carrier — shared or
+                        # stale mailbox (filing agents). park durably instead of spamming the rest
+                        # of the sequence into a mailbox that already knows the pitch.
+                        ts_dup = now_iso()
+                        conn.execute(
+                            "UPDATE outreach_leads SET status='nurture', next_follow_up=?, updated_at=? WHERE dot_number=? AND status IN ('queued','follow_up')",
+                            ((datetime.utcnow() + timedelta(days=45)).date().isoformat(), ts_dup, lead["dot_number"]),
+                        )
+                        conn.execute(
+                            "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
+                            (lead["dot_number"], "shared_mailbox_parked", "email", "email already received step 1 under another carrier — parked", ts_dup),
+                        )
+                        conn.commit()
                     continue
             dupe = conn.execute(
-                "SELECT id FROM send_queue WHERE dot_number=? AND sequence_id=? AND step_order=? AND status IN ('pending','processing','sent')",
+                "SELECT id, status FROM send_queue WHERE dot_number=? AND sequence_id=? AND step_order=? AND status IN ('pending','processing','sent') ORDER BY id DESC LIMIT 1",
                 (lead["dot_number"], lead["sequence_id"], int(step["step_order"])),
             ).fetchone()
             if dupe:
+                if dupe["status"] == "sent":
+                    # the step's row already completed but the lead never advanced — same repair.
+                    nxt2 = next_step(conn, int(lead["sequence_id"]), int(step["step_order"]))
+                    delay2 = max(0, int(nxt2["delay_days"] or 0)) if nxt2 else 45
+                    ts_adv2 = now_iso()
+                    conn.execute(
+                        "UPDATE outreach_leads SET current_step=?, next_follow_up=?, updated_at=? WHERE dot_number=? AND current_step < ?",
+                        (int(step["step_order"]), (datetime.utcnow() + timedelta(days=delay2)).date().isoformat(), ts_adv2, lead["dot_number"], int(step["step_order"])),
+                    )
+                    conn.execute(
+                        "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
+                        (lead["dot_number"], "step_advance_repair", "email", f"step {step['step_order']} already sent — advancement repaired at scheduling", ts_adv2),
+                    )
+                    conn.commit()
                 continue
             # frequency limit (spec scenario 47): max emails per lead per rolling 7 days.
             # default uncapped (funnel cadence already spaces steps) — operator sets max_weekly_per_lead.

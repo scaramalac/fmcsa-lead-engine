@@ -1683,7 +1683,10 @@ def test_placement_probe_structure():
 def test_engagement_timing_followups():
     src = open("app/ses.py").read()
     i = src.find("def enqueue_due_funnel_steps")
-    seg = src[i:i + 12000]
+    # adaptation: measure the full function body (to the next top-level def) rather than a fixed
+    # 12000-char window — behavioral assertion (modal_hour targeting present) preserved.
+    j = src.find("\ndef ", i + 10)
+    seg = src[i:j if j > i else len(src)]
     assert "modal_hour" in seg, "follow-up open-hour targeting missing"
     assert "len(open_hours) >= 2" in seg, "must require 2+ opens before trusting signal"
     assert 'step["step_order"]) >= 2' in seg or 'step["step_order"]) >=2' in seg or ">= 2" in seg
