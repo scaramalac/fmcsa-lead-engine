@@ -4025,6 +4025,31 @@ async function loadStatusAnalytics() {
   } catch (e) { host.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
 }
 
+async function loadSenderHealth() {
+  const host = $('senderHealth');
+  if (!host) return;
+  try {
+    const d = await fetchJson('/api/sender-health');
+    if (!d.senders || !d.senders.length) { host.innerHTML = '<div class="empty">No sender accounts configured.</div>'; return; }
+    const thrColor = s => s === 'above-0.3-danger' ? 'var(--red,#c00)' : s === 'above-0.1-warning' ? 'var(--amber,#b80)' : 'inherit';
+    const rows = d.senders.map(s => {
+      const w = s.d30 || {};
+      const rate = w.complaint_rate;
+      return `<tr>
+        <td>${esc(s.label || s.sender_email)}${s.enabled ? '' : ' <span class="muted">(off)</span>'}${s.throttled_until ? ' <span style="color:var(--amber,#b80)" title="throttled">⏸</span>' : ''}</td>
+        <td>${w.sends != null ? Number(w.sends).toLocaleString() : '—'}</td>
+        <td style="color:${w.bounce_rate > 3 ? 'var(--red,#c00)' : 'inherit'}">${w.bounce_rate != null ? w.bounce_rate + '%' : '—'}</td>
+        <td style="color:${thrColor(w.complaint_threshold_state)};font-weight:${w.complaint_threshold_state && w.complaint_threshold_state.startsWith('above') ? 600 : 400}">${rate != null ? rate + '%' : '—'}</td>
+        <td>${w.unsubscribes != null ? w.unsubscribes : '—'}</td>
+        <td>${w.replies != null ? w.replies : '—'}</td>
+      </tr>`;
+    }).join('');
+    host.innerHTML = '<table class="data-table"><thead><tr><th>Sender</th><th>Sends 30d</th><th>Bounce</th><th>Complaint</th><th>Unsub</th><th>Replies</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+      '<div class="muted" style="font-size:12px;margin-top:6px">complaint targets: below 0.1% (gmail) — 0.3%+ is danger. no delivery event = delivery unknown, never assumed.</div>';
+  } catch (e) { host.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+loadSenderHealth();
+
 async function loadStatusCounts() {
   const el = $('statusCountsStrip');
   if (!el) return;
