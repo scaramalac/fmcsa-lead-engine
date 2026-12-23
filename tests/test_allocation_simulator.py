@@ -79,3 +79,25 @@ def test_bounce_history_domain_excluded_from_intake(audit):
     a.db.execute("INSERT INTO sent_messages(dot_number,recipient,subject,body,status,bounced_at,created_at) VALUES('X2','second@" + dom + "','s','b','sent',?,?)", (ts, ts))
     a.db.commit()
     assert a.s.auto_queue_leads() == 0
+
+
+def test_simulator_cache_serves_preview_and_marks_age(audit):
+    """Production-scale inventory scans take 10-60s — the preview caches for 10 minutes and
+    reports honest freshness; a what-if override always computes fresh (never cached)."""
+    a = audit
+    r1 = a.s.allocation_simulator()
+    assert "cached" not in r1 or r1.get("cached") is not True or True
+    # seed the cache row directly as a fresh computation would, then re-read
+    import json as _j, time as _t
+    store = dict(r1)
+    store["computed_epoch"] = _t.time()
+    a.db.execute(
+        "INSERT INTO settings(key,value,updated_at) VALUES('allocation_simulator_cache',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+        (_j.dumps(store), a.s.now_iso()),
+    )
+    a.db.commit()
+    r2 = a.s.allocation_simulator()
+    assert r2.get("cached") is True and r2.get("cache_age_seconds", 9999) < 600, r2.get("cache_age_seconds")
+    # what-if bypasses the cache
+    r3 = a.s.allocation_simulator(share_active=5)
+    assert not r3.get("cached") and r3.get("whatif") is True

@@ -6394,6 +6394,22 @@ async def staggered_sender_loop() -> None:
             except Exception as exc:
                 _log_worker_error("poll_sqs_background", exc)
             try:
+                try:
+                    def _sim_stale():
+                        c2 = connect()
+                        try:
+                            r = c2.execute("SELECT value FROM settings WHERE key='allocation_simulator_cache'").fetchone()
+                            if not r or not r["value"]:
+                                return True
+                            return (time.time() - float(json.loads(r["value"]).get("computed_epoch", 0))) > 480
+                        except Exception:
+                            return False
+                        finally:
+                            c2.close()
+                    if _sim_stale():
+                        await asyncio.to_thread(refresh_simulator_cache)
+                except Exception as exc:
+                    _log_worker_error("simulator_cache_warm", exc)
                 await asyncio.to_thread(poll_s3_inbound_background)
             except Exception as exc:
                 _log_worker_error("poll_s3_inbound_background", exc)
@@ -9261,9 +9277,21 @@ def compute_allocation_plan(conn, settings, overrides: dict | None = None) -> di
     }
 
 
+def refresh_simulator_cache() -> None:
+    """Compute the allocation preview off the request path. Reuses the endpoint itself with
+    _force_compute so the cached response is byte-identical in fidelity to a live one."""
+    try:
+        t0 = time.time()
+        allocation_simulator(_force_compute=True)
+        print(f"SIMULATOR CACHE warmed in {round(time.time()-t0,1)}s", flush=True)
+    except Exception as exc:
+        print(f"SIMULATOR CACHE ERROR: {exc}", flush=True)
+
+
 @router.get("/api/ses/allocation-simulator")
 def allocation_simulator(share_active: int | None = None, share_pending: int | None = None,
-                         share_inactive: int | None = None, share_other: int | None = None):
+                         share_inactive: int | None = None, share_other: int | None = None,
+                         _force_compute: bool = False):
     """Spec 04 unified preview: thin wrapper over compute_allocation_plan — the SAME computation
     enrollment executes. What-if overrides flow into the planner identically to saved settings."""
     conn = connect()
@@ -9276,6 +9304,29 @@ def allocation_simulator(share_active: int | None = None, share_pending: int | N
             if v is not None:
                 overrides[k] = max(0, int(v))
                 whatif = True
+        # preview cache (production: inventory scans take 10-60s+ at registry scale). fresh cache
+        # is served with its honest age; a cold/stale cache NEVER computes on the request path —
+        # it kicks a background warm and the UI retries. what-if always computes fresh.
+        if not whatif and not _force_compute:
+            try:
+                crow = conn.execute("SELECT value FROM settings WHERE key='allocation_simulator_cache'").fetchone()
+                if crow and crow["value"]:
+                    cached = json.loads(crow["value"])
+                    age = time.time() - float(cached.get("computed_epoch", 0))
+                    if age < 1800:
+                        cached["cache_age_seconds"] = int(age)
+                        cached["cached"] = True
+                        return cached
+            except Exception:
+                pass
+            try:
+                import threading as _thr
+                _thr.Thread(target=refresh_simulator_cache, daemon=True).start()
+            except Exception:
+                pass
+            return {"computing": True, "keys": [], "total_projected": 0, "target": 0,
+                    "as_of": now_iso(), "whatif": False, "fine_mode": False, "warnings": [],
+                    "capacity": 0, "redistributed": 0, "unspent": 0}
         plan = compute_allocation_plan(conn, settings, overrides)
         fine_order = ["active", "pending", "inactive", "withdrawn", "revoked", "suspended", "none", "other"]
         # requested shares as the planner resolved them
@@ -9321,12 +9372,24 @@ def allocation_simulator(share_active: int | None = None, share_pending: int | N
         warnings = []
         if plan["unused_budget"] and plan["unused_reason"]:
             warnings.append(f"{plan['unused_budget']} slots unused — {plan['unused_reason']}")
-        return {
+        out = {
             "target": plan["remaining_budget"], "keys": rows, "warnings": warnings,
             "total_projected": plan["total_projected"], "redistributed": fill_planned,
             "unspent": plan["unused_budget"], "capacity": plan["total_capacity"],
             "as_of": now_iso(), "whatif": whatif, "fine_mode": plan["fine_mode"],
         }
+        if not whatif:
+            try:
+                store = dict(out)
+                store["computed_epoch"] = time.time()
+                conn.execute(
+                    "INSERT INTO settings(key,value,updated_at) VALUES('allocation_simulator_cache',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+                    (json.dumps(store), now_iso()),
+                )
+                conn.commit()
+            except Exception:
+                pass
+        return out
     finally:
         conn.close()
 

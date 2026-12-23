@@ -3500,6 +3500,28 @@ async function loadAutomationSettings() {
         window._ssLoadProfiles && window._ssLoadProfiles();
       }
     } catch (e) { /* additive */ }
+    // permission import console (release audit 3): operator-facing controlled workflow —
+    // paste JSON records, preview validation/dedupe, then commit. primary-admin only server-side.
+    try {
+      const panel = $('targetingPanel');
+      if (panel && !$('permImportPanel')) {
+        const d = document.createElement('div');
+        d.id = 'permImportPanel';
+        d.style.margin = '10px 0';
+        d.innerHTML = `<details><summary style="cursor:pointer;font-weight:600;font-size:12px">permission import — record verified affirmative consent <span class="muted" style="font-weight:400;font-size:10px">(strict intake requires affirmative records; nothing is ever inferred)</span></summary>
+          <div style="margin-top:6px">
+            <div class="muted" style="font-size:10px;margin-bottom:3px">paste JSON array — each record: {"contact","source","proof_ref","effective_ts","expiry_ts"?, "channel"?, "purpose"?} — proof reference is REQUIRED for every row</div>
+            <textarea id="permImportInput" class="input" style="width:100%;height:80px;font-family:monospace;font-size:10px" placeholder='[{"contact":"carrier@example.com","source":"phone-verification","proof_ref":"call-log-881","effective_ts":"2026-12-22T00:00:00Z"}]'></textarea>
+            <div style="display:flex;gap:6px;margin-top:4px">
+              <button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._permImportPreview()">preview</button>
+              <button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._permImportCommit()">commit</button>
+              <span id="permImportOut" class="muted" style="font-size:11px"></span>
+            </div>
+            <div id="permImportDetail" style="font-size:10px;margin-top:4px;font-family:monospace;white-space:pre-wrap;max-height:150px;overflow:auto"></div>
+          </div></details>`;
+        panel.appendChild(d);
+      }
+    } catch (e) { /* additive */ }
     // allocation simulator (spec phase 3): dry-run requested-vs-effective per status
     try {
       const sim = await fetchJson('/api/ses/allocation-simulator');
@@ -3526,28 +3548,6 @@ async function loadAutomationSettings() {
           + `<button class="button secondary" style="padding:1px 8px;font-size:11px" onclick="window._simWhatif()">simulate</button></div>`;
         // prefill with current shares
         (sim.keys||[]).forEach(k => { const inp = document.getElementById('sim_' + k.key); if (inp && !inp.value) inp.value = k.requested_pct; });
-      }
-    } catch (e) { /* additive */ }
-    // permission import console (release audit 3): operator-facing controlled workflow —
-    // paste JSON records, preview validation/dedupe, then commit. primary-admin only server-side.
-    try {
-      const panel = $('targetingPanel');
-      if (panel && !$('permImportPanel')) {
-        const d = document.createElement('div');
-        d.id = 'permImportPanel';
-        d.style.margin = '10px 0';
-        d.innerHTML = `<details><summary style="cursor:pointer;font-weight:600;font-size:12px">permission import — record verified affirmative consent <span class="muted" style="font-weight:400;font-size:10px">(strict intake requires affirmative records; nothing is ever inferred)</span></summary>
-          <div style="margin-top:6px">
-            <div class="muted" style="font-size:10px;margin-bottom:3px">paste JSON array — each record: {"contact","source","proof_ref","effective_ts","expiry_ts"?, "channel"?, "purpose"?} — proof reference is REQUIRED for every row</div>
-            <textarea id="permImportInput" class="input" style="width:100%;height:80px;font-family:monospace;font-size:10px" placeholder='[{"contact":"carrier@example.com","source":"phone-verification","proof_ref":"call-log-881","effective_ts":"2026-12-22T00:00:00Z"}]'></textarea>
-            <div style="display:flex;gap:6px;margin-top:4px">
-              <button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._permImportPreview()">preview</button>
-              <button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._permImportCommit()">commit</button>
-              <span id="permImportOut" class="muted" style="font-size:11px"></span>
-            </div>
-            <div id="permImportDetail" style="font-size:10px;margin-top:4px;font-family:monospace;white-space:pre-wrap;max-height:150px;overflow:auto"></div>
-          </div></details>`;
-        panel.appendChild(d);
       }
     } catch (e) { /* additive */ }
     if ($('aqShareActive')) $('aqShareActive').value = m.aq_share_active || 70;

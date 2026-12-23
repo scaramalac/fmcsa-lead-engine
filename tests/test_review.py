@@ -170,7 +170,7 @@ def test_preview_and_actual_withdrawn_only(audit):
     a.s.save_settings(dict(aq_share_active="0", aq_share_pending="0",
                            aq_share_inactive="0", aq_share_other="0", aq_share_withdrawn="100"))
     grant_all_fixture_leads(a.db, a.reg)
-    sim = a.s.allocation_simulator()
+    sim = a.s.allocation_simulator(_force_compute=True)  # computation path — cache layer tested separately
     added = a.s.auto_queue_leads()
     print("projected", sim["total_projected"], "actual", added)
     assert sim["total_projected"] == added == 1
@@ -309,7 +309,7 @@ def test_preview_honors_daily_enrollment_ceiling(audit):
     a = audit
     a.s.save_settings({"auto_queue_daily":"1"})
     grant_all_fixture_leads(a.db, a.reg)
-    preview = a.s.allocation_simulator()
+    preview = a.s.allocation_simulator(_force_compute=True)  # computation path — the invariant under test
     actual = a.s.auto_queue_leads()
     print("daily limit 1, preview", preview["total_projected"], "actual", actual)
     assert preview["total_projected"] == actual == 1
