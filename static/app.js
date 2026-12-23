@@ -3264,8 +3264,18 @@ async function selectInboxThread(id, skipListRefresh) {
       <button class="button secondary" id="threadDraftBtn" type="button">AI draft</button>
       ${r.dot_number ? `<button class="button secondary" id="threadTaskBtn" type="button">+ Task</button>` : ''}
       ${r.dot_number ? `<button class="button secondary" id="threadOpenLeadBtn" type="button">Open lead</button>` : ''}
+      ${r.dot_number ? `<button class="button secondary" id="threadLogCallBtn" type="button">Log call</button>` : ''}
       <button class="button secondary danger" id="threadDncBtn" type="button">Do not contact</button>
     </div>
+    ${r.dot_number ? `<div id="callLogBox" class="hidden" style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0;padding:8px;border:1px solid var(--border,#333);border-radius:8px">
+      <span class="muted" style="font-size:12px;align-self:center">Call outcome:</span>
+      <button class="button secondary small call-outcome" data-outcome="called — interested" data-status="interested">Interested</button>
+      <button class="button secondary small call-outcome" data-outcome="called — no answer" data-status="">No answer</button>
+      <button class="button secondary small call-outcome" data-outcome="called — call back later" data-status="">Call back later</button>
+      <button class="button secondary small call-outcome" data-outcome="called — not interested" data-status="not_interested">Not interested</button>
+      <button class="button secondary small call-outcome" data-outcome="called — wrong number" data-status="">Wrong number</button>
+      <span id="callLogStatus" class="muted" style="font-size:12px;align-self:center"></span>
+    </div>` : ''}
     <div class="thread-reply">
       <textarea id="threadReplyBox" rows="4" placeholder="Write a reply… (or generate an AI draft)"></textarea>
       <div style="display:flex;gap:8px;margin-top:6px"><button class="button primary" id="threadSendBtn" type="button">Send reply</button><span id="threadSendStatus" class="muted" style="align-self:center"></span></div>
@@ -3386,6 +3396,23 @@ async function selectInboxThread(id, skipListRefresh) {
       await loadInbox();
     } catch (e) { showError(e.message); }
   });
+
+  $('threadLogCallBtn')?.addEventListener('click', () => {
+    $('callLogBox')?.classList.toggle('hidden');
+  });
+  document.querySelectorAll('.call-outcome').forEach(btn => btn.addEventListener('click', async () => {
+    const st = $('callLogStatus');
+    try {
+      btn.disabled = true;
+      const payload = {event_type: 'call_outcome', notes: btn.dataset.outcome, last_contacted_at: new Date().toISOString().slice(0,10)};
+      if (btn.dataset.status) payload.status = btn.dataset.status;
+      await postJson('/api/outreach/leads/' + encodeURIComponent(r.dot_number) + '/events', payload);
+      if (st) st.textContent = 'logged ✓';
+      showToast('Call logged: ' + btn.dataset.outcome);
+      setTimeout(() => $('callLogBox')?.classList.add('hidden'), 900);
+    } catch (e) { showError(e.message); }
+    finally { btn.disabled = false; }
+  }));
 
   // side panel: lead details
   const side = $('inboxSide');
