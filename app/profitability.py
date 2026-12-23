@@ -182,16 +182,45 @@ def profitability_report(conn, since: str = "", until: str = "", campaign_id: in
             except Exception:
                 pass
     act_times.sort()
-    totals["median_activation_days"] = act_times[len(act_times) // 2] if act_times else None
-    # ROI and payback: contribution vs recruiting spend. payback = spend / monthly contribution per activated
+    # dec23 audit: even cohorts use the standard midpoint of the two central values —
+    # upper-middle selection overstated medians (2 and 10 days must produce 6).
+    if act_times:
+        n = len(act_times)
+        if n % 2:
+            totals["median_activation_days"] = act_times[n // 2]
+        else:
+            totals["median_activation_days"] = round((act_times[n // 2 - 1] + act_times[n // 2]) / 2, 2)
+    else:
+        totals["median_activation_days"] = None
+    # ROI per dec23 audit: contribution/spend is reported as a MULTIPLE; net recruiting ROI
+    # is (attributed contribution minus recruiting spend) / recruiting spend — the two are
+    # different numbers (1.0 multiple = break-even = 0.0 net ROI) and never interchangeable.
     spend = totals["recruiting_spend_total"]
     if spend:
-        totals["roi_ratio"] = round(totals["contribution_margin"] / spend, 3)
+        totals["contribution_to_spend_multiple"] = round(totals["contribution_margin"] / spend, 3)
+        totals["net_recruiting_roi"] = round((totals["contribution_margin"] - spend) / spend, 3)
+        # versioned legacy field preserved for existing consumers — semantics documented as the multiple
+        totals["roi_ratio"] = totals["contribution_to_spend_multiple"]
+        totals["roi_ratio_semantics"] = "legacy alias of contribution_to_spend_multiple, NOT net ROI"
     else:
+        totals["contribution_to_spend_multiple"] = None
+        totals["net_recruiting_roi"] = None
         totals["roi_ratio"] = None
-    # contribution per 1,000 eligible carriers — eligible = carriers with any fact OR enrolled in window
+    # contribution per 1,000 eligible carriers — the denominator must match the SAME
+    # campaign/recruiter/time filters as the numerator, or cross-campaign enrollments
+    # silently dilute per-campaign economics (dec23 audit).
     try:
-        eligible = conn.execute("SELECT count(*) FROM outreach_leads").fetchone()[0] or 0
+        ewhere, eparams = "WHERE 1=1", []
+        if campaign_id:
+            ewhere += " AND campaign_id=?"
+            eparams.append(campaign_id)
+        if since:
+            ewhere += " AND created_at >= ?"
+            eparams.append(since)
+        if until:
+            ewhere += " AND created_at <= ?"
+            eparams.append(until + "T23:59:59Z" if len(until) == 10 else until)
+        eligible = conn.execute(f"SELECT count(*) FROM outreach_leads {ewhere}", eparams).fetchone()[0] or 0
     except Exception:
         eligible = 0
     totals["eligible_carriers"] = eligible

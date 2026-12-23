@@ -409,6 +409,9 @@ def test_clearing_hold_unparks_deferred_followups(audit):
     a.db.execute("INSERT INTO outreach_leads(dot_number,status,current_step,next_follow_up,created_at,updated_at) VALUES('H1','follow_up',1,'2999-01-14',?,?)", (ts, ts))
     # the +14d hold-defer signature: 13 days out counts
     a.db.execute("UPDATE outreach_leads SET next_follow_up=substr(clockts('+14 days'),1,10) WHERE dot_number='H1'")
+    # dec23 contract: release is record-based, not date-based — the fixture records the real
+    # hold deferral exactly as the worker now does (original due date preserved for restore).
+    a.db.execute("INSERT INTO hold_deferrals(hold_key,dot_number,queue_id,original_next_follow_up,created_at) VALUES('active','H1',0,'',?)", (ts,))
     a.db.commit()
     a.s.save_settings({"status_hold_active": ""})  # empty value = clearing the hold
     due = a.db.execute("SELECT next_follow_up FROM outreach_leads WHERE dot_number='H1'").fetchone()[0]

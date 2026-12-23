@@ -72,26 +72,34 @@ def check_domain_auth(domain: str) -> dict:
             res["dmarc"] = "pass"
     if res["dmarc"] is None:
         res["dmarc"] = "missing"
-    dkim_ok = False
     real_tokens = ses_dkim_tokens(domain)
     if real_tokens:
-        # authoritative: check the exact selectors SES expects for this domain
-        missing = []
+        # authoritative: check the exact selectors SES expects for this domain AND that each
+        # CNAME actually targets the SES DKIM endpoint for that token. record PRESENCE alone
+        # proves nothing — a wrong target or unrelated TXT passes no authentication (dec23 audit).
+        missing, wrong = [], []
         for tok in real_tokens:
-            # SES DKIM is published as CNAME <token>._domainkey.<domain> -> <token>.dkim.amazonses.com
-            if not (dns_txt(f"{tok}._domainkey.{domain}") or dns_cname(f"{tok}._domainkey.{domain}")):
+            expected = f"{tok}.dkim.amazonses.com"
+            cnames = [c.rstrip(".").lower() for c in dns_cname(f"{tok}._domainkey.{domain}")]
+            if expected in cnames:
+                continue
+            if cnames:
+                wrong.append(tok)
+            else:
                 missing.append(tok)
-        dkim_ok = not missing
-        res["dkim"] = "pass" if dkim_ok else "missing selectors: " + ",".join(missing[:2])
+        if not missing and not wrong:
+            res["dkim"] = "pass"
+        elif wrong:
+            res["dkim"] = "fail: wrong CNAME target for selectors: " + ",".join(wrong[:2])
+        else:
+            res["dkim"] = "missing selectors: " + ",".join(missing[:2])
         res["dkim_source"] = "ses-api"
     else:
-        # fallback only when the API is unreachable — flagged as unverified guess
-        for sel in ("ses", "google", "s1", "selector1"):
-            if dns_txt(f"{sel}._domainkey.{domain}"):
-                dkim_ok = True
-                break
-        res["dkim"] = "pass" if dkim_ok else "unverified (SES API unavailable)"
-        res["dkim_source"] = "guess"
+        # no authoritative selector evidence — a guessed selector hitting a TXT record is NOT
+        # proof of SES DKIM configuration (it can be a google/workspace key or anything else).
+        # honest states: unverified, never pass. (dec23 audit: record-presence passes removed)
+        res["dkim"] = "unverified (SES API unavailable — no authoritative selector list)"
+        res["dkim_source"] = "unavailable"
     return res
 
 

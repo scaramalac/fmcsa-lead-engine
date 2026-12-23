@@ -286,20 +286,32 @@ def save_settings(payload: dict[str, Any]) -> dict[str, str]:
                         "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
                         ("status_hold_cleared_" + status_key, ts, ts),
                     )
-                    # and unpark the follow-ups the hold itself deferred: parked leads carry the
-                    # hold-defer signature (+14 days). without this they'd sit up to two weeks
-                    # after the operator explicitly cleared the restriction.
+                    # dec23 audit 1C: restore ONLY the follow-ups THIS hold verifiably deferred,
+                    # each to its own original due date — never a date-range guess that would
+                    # clobber independent operator/carrier reminders sitting 12-15 days out.
                     try:
-                        ensure_fmcsa_attached(conn)
                         conn.execute(
-                            """UPDATE outreach_leads SET next_follow_up=substr(clockts(),1,10),updated_at=?
-                               WHERE status IN ('queued','follow_up')
-                                 AND next_follow_up BETWEEN substr(clockts('+12 days'),1,10) AND substr(clockts('+15 days'),1,10)
-                                 AND dot_number IN (SELECT dot_number FROM fmcsa.leads WHERE {pred})""".format(
-                                pred=("lower(coalesce(authority_status,'')) NOT IN ('active','pending','inactive','withdrawn','revoked','suspended','')" if status_key == "other"
-                                      else ("coalesce(authority_status,'') = ''" if status_key == "none"
-                                            else "lower(coalesce(authority_status,'')) = '" + status_key + "'"))),
-                            (ts,),
+                            """CREATE TABLE IF NOT EXISTS hold_deferrals(
+                               id INTEGER PRIMARY KEY AUTOINCREMENT, hold_key TEXT NOT NULL,
+                               dot_number TEXT NOT NULL, queue_id INTEGER,
+                               original_next_follow_up TEXT NOT NULL DEFAULT '',
+                               created_at TEXT NOT NULL, restored_at TEXT)"""
+                        )
+                        for _hd in conn.execute(
+                            "SELECT id, dot_number, original_next_follow_up FROM hold_deferrals WHERE hold_key=? AND restored_at IS NULL",
+                            (status_key,),
+                        ).fetchall():
+                            _restore_to = (_hd["original_next_follow_up"] or "")[:10] or ts[:10]
+                            if _restore_to < ts[:10]:
+                                _restore_to = ts[:10]  # overdue anyway — due now, not retroactively
+                            conn.execute(
+                                "UPDATE outreach_leads SET next_follow_up=?,updated_at=? WHERE dot_number=? AND status IN ('queued','follow_up')",
+                                (_restore_to, ts, _hd["dot_number"]),
+                            )
+                            conn.execute("UPDATE hold_deferrals SET restored_at=? WHERE id=?", (ts, _hd["id"]))
+                        conn.execute(
+                            "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
+                            ("", "hold_released", "system", f"operator cleared {status_key} hold — recorded deferrals restored to original due dates", ts),
                         )
                         conn.commit()
                     except Exception as _unpark_exc:
@@ -1727,18 +1739,24 @@ def daily_send_budget(conn: sqlite3.Connection, settings: dict[str, str]) -> int
     capacity summed, bounded by the global daily_limit setting. The volume diagnostic and any
     preview must report THIS number — never the raw sum of per-account limits (release audit 4:
     the diagnostic displayed 2,000 raw while the worker enforced 50 effective)."""
+    # dec23 audit 1C: ONE definition (the duplicate downstream copy is removed) and zero
+    # enabled usable accounts means ZERO effective capacity — no silent fallback to the
+    # global limit, because sending with no usable account is impossible by definition.
     try:
-        cap = sum(
-            effective_daily_cap(dict(a))
-            for a in rows(conn, "SELECT * FROM sender_accounts WHERE enabled=1")
-        )
+        accounts = rows(conn, "SELECT * FROM sender_accounts WHERE enabled=1")
+    except Exception:
+        accounts = []
+    if not accounts:
+        return 0
+    try:
+        cap = sum(effective_daily_cap(dict(a)) for a in accounts)
     except Exception:
         cap = 0
     try:
         limit = max(1, min(int(settings.get("daily_limit") or 20), 2000))
     except Exception:
         limit = 20
-    return min(cap, limit) if cap else limit
+    return min(cap, limit) if cap > 0 else 0
 
 
 def effective_daily_cap(account: dict[str, Any]) -> int:
@@ -2232,6 +2250,11 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "ALTER TABLE outreach_leads ADD COLUMN duplicate_of TEXT",
         "ALTER TABLE sent_messages ADD COLUMN ooo_at TEXT",
         "CREATE TABLE IF NOT EXISTS email_carrier_counts (email TEXT PRIMARY KEY, carriers INTEGER NOT NULL DEFAULT 0, rebuilt_at TEXT)",
+        """CREATE TABLE IF NOT EXISTS hold_deferrals(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, hold_key TEXT NOT NULL,
+            dot_number TEXT NOT NULL, queue_id INTEGER,
+            original_next_follow_up TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL, restored_at TEXT)""",
         """CREATE TABLE IF NOT EXISTS send_attempts(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             queue_id INTEGER NOT NULL,
@@ -2839,6 +2862,11 @@ def add_blocklist(request: Request, payload: dict[str, Any]):
             ensure_fmcsa_attached(conn)
         ts = now_iso()
         conn.execute("CREATE TABLE IF NOT EXISTS blocklist (id INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT NOT NULL UNIQUE, kind TEXT NOT NULL DEFAULT 'email', reason TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)")
+        conn.execute("""CREATE TABLE IF NOT EXISTS hold_deferrals(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, hold_key TEXT NOT NULL,
+            dot_number TEXT NOT NULL, queue_id INTEGER,
+            original_next_follow_up TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL, restored_at TEXT)""")
         for line in re.split(r"[\n,;]+", text):
             item = line.strip().lower()
             if not item or len(item) > 200:
@@ -2962,17 +2990,6 @@ HOUR_WEIGHTS = {
     # cold-email engagement curve (B2B): peak 9-11am and 1-3pm local, light tail
     8: 0.8, 9: 1.25, 10: 1.25, 11: 1.0, 12: 0.7, 13: 1.15, 14: 1.1, 15: 0.9, 16: 0.7, 17: 0.5,
 }
-
-
-def daily_send_budget(conn: sqlite3.Connection, settings: dict[str, str]) -> int:
-    """Total sends the system can do today: global limit vs summed warmup caps, whichever is lower."""
-    global_limit = max(1, min(int(settings.get("daily_limit") or 20), 2000))
-    try:
-        accounts = rows(conn, "SELECT * FROM sender_accounts WHERE enabled=1")
-        caps = sum(effective_daily_cap(dict(a)) for a in accounts) if accounts else global_limit
-    except Exception:
-        caps = global_limit
-    return max(1, min(global_limit, caps or global_limit))
 
 
 def hourly_send_budget(settings: dict[str, str], total_budget: int, sent_today_count: int, now: datetime | None = None) -> int:
@@ -3789,6 +3806,20 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                             conn.execute("UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE id=?", (verdict["rule"] + ": " + verdict["reason"], ts_ar, claim["id"]))
                             # defer rather than retire: restrictions can lift. without a bump the lead
                             # is due again next batch and churns claim/cancel indefinitely.
+                            # dec23 audit 1C: record the deferral explicitly (hold key, original
+                            # due date) so a later hold release restores exactly the records this
+                            # hold displaced — never unrelated 12-15 day reminders.
+                            try:
+                                if verdict["rule"] == "authority_hold":
+                                    _ah_row = conn.execute("SELECT coalesce(authority_status,'') ast FROM fmcsa.leads WHERE dot_number=?", (claim["dot_number"],)).fetchone()
+                                    _ah_key = canonical_authority_status((_ah_row["ast"] if _ah_row is not None else "") or "")
+                                    _orig = conn.execute("SELECT next_follow_up FROM outreach_leads WHERE dot_number=?", (claim["dot_number"],)).fetchone()
+                                    conn.execute(
+                                        "INSERT INTO hold_deferrals(hold_key,dot_number,queue_id,original_next_follow_up,created_at) VALUES(?,?,?,?,?)",
+                                        (_ah_key, claim["dot_number"], claim["id"], (_orig["next_follow_up"] if _orig else ""), ts_ar),
+                                    )
+                            except Exception as _hd_exc:
+                                print(f"HOLD-DEFERRAL RECORD ERROR: {_hd_exc}", flush=True)
                             conn.execute("UPDATE outreach_leads SET next_follow_up=substr(clockts('+14 days'),1,10),updated_at=? WHERE dot_number=? AND status IN ('queued','follow_up')", (ts_ar, claim["dot_number"]))
                         conn.commit()
                         item.update({"status": "deferred" if deferrable else "cancelled", "reason": verdict["rule"]})
@@ -3896,7 +3927,17 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     # and commit it — a crash mid-handoff leaves evidence the recovery policy reads;
                     # the commit also avoids holding the SQLite write transaction during network I/O.
                     _ensure_logical_id_columns(conn)
-                    _lid = logical_step_id(claim["dot_number"], claim["sequence_id"], claim["step_order"]) if claim["sequence_id"] else ""
+                    # dec23 audit 1B: the row's durable stored identity wins — a broadcast/retried
+                    # row keeps the identity it was enqueued with, so attempt evidence, quarantine
+                    # and rebroadcast dedupe all bind to the SAME logical message. only sequence
+                    # rows without a stored identity rebuild the step identity.
+                    _lid = ""
+                    try:
+                        _lid = (claim["logical_id"] or "").strip()
+                    except Exception:
+                        _lid = ""
+                    if not _lid and claim["sequence_id"]:
+                        _lid = logical_step_id(claim["dot_number"], claim["sequence_id"], claim["step_order"])
                     if _lid:
                         # release audit 1: the logical identity guard applies inside the worker too —
                         # a manual submission of the same step leaves evidence the worker must respect
@@ -4865,6 +4906,7 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
         # disappears, it flows to the categories that can actually use it.
         _fine_to_share = {"active": "active", "pending": "pending", "inactive": "inactive",
                           "withdrawn": "other", "revoked": "other", "suspended": "other",
+                          "discontinued": "other", "cancelled": "other", "unknown": "other",
                           "none": "other", "other": "other"}
         # fine-grained mode: if the operator sets aq_share_<fine> for any pooled status
         # (withdrawn/revoked/suspended/none/other), allocation switches to per-status shares
@@ -4929,12 +4971,13 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
             if budget <= 0:
                 continue
             pass_taken = 0
-            if fine in ("active", "pending", "inactive", "withdrawn", "revoked", "suspended"):
+            if fine in ("active", "pending", "inactive", "withdrawn", "revoked", "suspended",
+                        "discontinued", "cancelled", "unknown"):
                 status_sql = f"lower(coalesce(l.authority_status,'')) = '{fine}'"
             elif fine == "none":
                 status_sql = "coalesce(l.authority_status,'') = ''"
             else:
-                status_sql = "lower(coalesce(l.authority_status,'')) NOT IN ('active','pending','inactive','withdrawn','revoked','suspended','')"
+                status_sql = "lower(coalesce(l.authority_status,'')) NOT IN ('active','pending','inactive','withdrawn','revoked','suspended','discontinued','cancelled','unknown','') AND coalesce(l.authority_status,'') != ''"
             excl_states = {s.strip().upper() for s in get_setting(conn, "excluded_states", "").split(",") if s.strip()}
             excl_sql = ""
             excl_params: list = []
@@ -4975,9 +5018,10 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
                   AND NOT EXISTS (SELECT 1 FROM recipient_permissions rp
                               WHERE lower(rp.contact)=lower(trim(l.email_address)) AND rp.channel='email'
                                 AND rp.purpose='recruiting' AND rp.status='withdrawn')
-                  AND (SELECT count(DISTINCT smh.recipient) FROM sent_messages smh
-                        WHERE smh.bounced_at IS NOT NULL
-                          AND lower(substr(smh.recipient, instr(smh.recipient,'@')+1)) = lower(substr(l.email_address, instr(l.email_address,'@')+1))) < 2
+                  AND (lower(substr(l.email_address, instr(l.email_address,'@')+1)) IN ('aol.com','att.net','comcast.net','gmail.com','googlemail.com','hotmail.com','icloud.com','live.com','mac.com','mail.com','me.com','msn.com','outlook.com','proton.me','protonmail.com','sbcglobal.net','verizon.net','yahoo.com','ymail.com','zoho.com')
+                        OR (SELECT count(DISTINCT smh.recipient) FROM sent_messages smh
+                        WHERE smh.bounced_at IS NOT NULL AND smh.bounced_at >= clockts('-90 days')
+                          AND lower(substr(smh.recipient, instr(smh.recipient,'@')+1)) = lower(substr(l.email_address, instr(l.email_address,'@')+1))) < 2)
                 ORDER BY {state_order_sql}l.qualifying_date DESC LIMIT ?
                 """,
                 (excl_params + [shared_threshold, budget * 3]) if excl_params else (shared_threshold, budget * 3),
@@ -5480,23 +5524,39 @@ def permission_impact_preview():
     conn = connect()
     try:
         ensure_fmcsa_attached(conn)
+        # dec23 audit 2.2: separate the counts the old preview conflated — documented
+        # affirmative evidence is NOT policy eligibility. seven contacts with zero grant
+        # records must read affirmative=0, not 7-of-7.
         rows_out = []
-        total_qualified = total_eligible = 0
+        total_qualified = total_eligible = total_affirmative = total_withdrawn = 0
         for r in conn.execute(
             """SELECT lower(coalesce(l.authority_status,'')) st, count(*) total,
                       sum(case when NOT EXISTS (SELECT 1 FROM recipient_permissions rp
                               WHERE lower(rp.contact)=lower(l.email_address) AND rp.channel='email'
-                                AND rp.purpose='recruiting' AND rp.status='withdrawn') then 1 else 0 end) eligible
+                                AND rp.purpose='recruiting' AND rp.status='withdrawn') then 1 else 0 end) eligible,
+                      sum(case when EXISTS (SELECT 1 FROM recipient_permissions rp2
+                              WHERE lower(rp2.contact)=lower(l.email_address) AND rp2.channel='email'
+                                AND rp2.purpose='recruiting' AND rp2.status='affirmative') then 1 else 0 end) affirmative,
+                      sum(case when EXISTS (SELECT 1 FROM recipient_permissions rp3
+                              WHERE lower(rp3.contact)=lower(l.email_address) AND rp3.channel='email'
+                                AND rp3.purpose='recruiting' AND rp3.status='withdrawn') then 1 else 0 end) withdrawn
                FROM fmcsa.leads l
                WHERE l.has_email=1 AND l.power_units=1 AND l.fit_category IN ('high_confidence','qualified')
                GROUP BY st ORDER BY total DESC"""
         ).fetchall():
             total = int(r["total"] or 0)
             elig = int(r["eligible"] or 0)
+            aff = int(r["affirmative"] or 0)
+            wd = int(r["withdrawn"] or 0)
             total_qualified += total
             total_eligible += elig
+            total_affirmative += aff
+            total_withdrawn += wd
             rows_out.append({
-                "status": r["st"] or "none", "qualified": total, "permission_eligible": elig,
+                "status": r["st"] or "none", "qualified": total,
+                "affirmative_evidence": aff, "withdrawn": wd,
+                "unknown_no_record": total - aff - wd,
+                "policy_eligible_opt_out": elig,
                 "pct_eligible": round(100.0 * elig / total, 2) if total else 0.0,
             })
         projected_daily = 0
@@ -5508,15 +5568,24 @@ def permission_impact_preview():
         return {
             "by_status": rows_out,
             "total_qualified": total_qualified,
+            # evidence counts — never relabeled
+            "total_affirmative_evidence": total_affirmative,
+            "total_withdrawn": total_withdrawn,
+            "total_unknown_no_record": total_qualified - total_affirmative - total_withdrawn,
+            # policy counts under the operating opt-out regime — a separate axis entirely
             "total_permission_eligible": total_eligible,
+            "total_policy_eligible_opt_out": total_eligible,
             "projected_daily_intake": projected_daily,
             "days_of_eligible_inventory": days_of_inventory,
-            "impact_summary": (f"{total_eligible:,} of {total_qualified:,} qualified carriers hold affirmative permission "
-                               f"({round(100.0*total_eligible/total_qualified,2) if total_qualified else 0}%). "
-                               "Under fail-closed rules, enrollment draws only from the eligible pool."),
-            "activation_warning": ("deploying this branch to production WITHOUT existing permission records "
-                                   "halts all marketing sends until records exist — this preview is the "
-                                   "evidence for the operator's activation decision"),
+            "impact_summary": (f"evidence: {total_affirmative:,} of {total_qualified:,} qualified carriers hold documented "
+                               f"affirmative permission; {total_withdrawn:,} withdrawn; "
+                               f"{total_qualified - total_affirmative - total_withdrawn:,} have no permission record at all. "
+                               f"policy: under the operating opt-out regime {total_eligible:,} are eligible absent a withdrawal. "
+                               "eligibility and affirmative evidence are different counts — this preview never conflates them."),
+            "policy_note": ("the business operates an opt-out regime by operator decision (dec 22): marketing email does not "
+                            "require affirmative consent; withdrawals are permanent hard stops. SMS/calling keep affirmative "
+                            "permission gates unchanged. AWS service terms may independently restrict unsolicited bulk mail — "
+                            "route-level provider permission is a third, separate check."),
             "read_only": True,
         }
     finally:
@@ -9218,6 +9287,7 @@ def compute_allocation_plan(conn, settings, overrides: dict | None = None) -> di
             shares[k] = 0
     _fine_to_share = {"active": "active", "pending": "pending", "inactive": "inactive",
                       "withdrawn": "other", "revoked": "other", "suspended": "other",
+                      "discontinued": "other", "cancelled": "other", "unknown": "other",
                       "none": "other", "other": "other"}
     fine_shares = {}
     fine_mode = False
@@ -9244,7 +9314,8 @@ def compute_allocation_plan(conn, settings, overrides: dict | None = None) -> di
         enabled_share_keys = {_fine_to_share[fk] for fk in _fine_to_share if status_targeting_enabled(conn, fk)}
         total_share = sum(shares.get(k, 0) for k in enabled_share_keys) or 1
 
-    fine_keys = ["active", "pending", "inactive", "withdrawn", "revoked", "suspended", "none", "other"]
+    fine_keys = ["active", "pending", "inactive", "withdrawn", "revoked", "suspended",
+                 "discontinued", "cancelled", "unknown", "none", "other"]
     redistrib = get_setting(conn, "aq_redistribute", "1") in ("1", "true", "yes", "on")
     fill_keys = [f for f in fine_keys if share_of(f) > 0] if redistrib else []
 
@@ -9261,11 +9332,14 @@ def compute_allocation_plan(conn, settings, overrides: dict | None = None) -> di
         excl_params = sorted(excl_states)
 
     def status_sql_for(fine: str) -> str:
-        if fine in ("active", "pending", "inactive", "withdrawn", "revoked", "suspended"):
+        if fine in ("active", "pending", "inactive", "withdrawn", "revoked", "suspended",
+                    "discontinued", "cancelled", "unknown"):
             return f"lower(coalesce(l.authority_status,'')) = '{fine}'"
         if fine == "none":
             return "coalesce(l.authority_status,'') = ''"
-        return "lower(coalesce(l.authority_status,'')) NOT IN ('active','pending','inactive','withdrawn','revoked','suspended','')"
+        # 'other' = canonical other ONLY: unrecognized/aliased raw values. named statuses with
+        # their own buckets are NEVER swept into it — a disabled status cannot enter via Other.
+        return "lower(coalesce(l.authority_status,'')) NOT IN ('active','pending','inactive','withdrawn','revoked','suspended','discontinued','cancelled','unknown','') AND coalesce(l.authority_status,'') != ''"
 
     inventory: dict[str, int] = {}
     # inventory snapshot (production scale: the per-status scans cost 10-60s+ each over a 2.26M-row
@@ -9298,7 +9372,7 @@ def compute_allocation_plan(conn, settings, overrides: dict | None = None) -> di
                 q = f"""
                     WITH bounced_domains AS (
                       SELECT lower(substr(recipient, instr(recipient,'@')+1)) d, count(DISTINCT recipient) n
-                      FROM sent_messages WHERE bounced_at IS NOT NULL GROUP BY 1
+                      FROM sent_messages WHERE bounced_at IS NOT NULL AND bounced_at >= clockts('-90 days') GROUP BY 1
                     ),
                     sent_recipients AS (
                       SELECT DISTINCT lower(recipient) r FROM sent_messages WHERE recipient IS NOT NULL AND recipient != ''
@@ -9316,7 +9390,8 @@ def compute_allocation_plan(conn, settings, overrides: dict | None = None) -> di
                       AND lower(trim(l.email_address)) NOT IN (SELECT r FROM sent_recipients)
                       AND coalesce((SELECT carriers FROM email_carrier_counts ecc WHERE ecc.email=lower(trim(l.email_address))), 1) < ?
                       AND lower(trim(l.email_address)) NOT IN (SELECT c FROM withdrawn_contacts)
-                      AND coalesce((SELECT n FROM bounced_domains bd WHERE bd.d = lower(substr(l.email_address, instr(l.email_address,'@')+1))), 0) < 2
+                      AND (lower(substr(l.email_address, instr(l.email_address,'@')+1)) IN ('aol.com','att.net','comcast.net','gmail.com','googlemail.com','hotmail.com','icloud.com','live.com','mac.com','mail.com','me.com','msn.com','outlook.com','proton.me','protonmail.com','sbcglobal.net','verizon.net','yahoo.com','ymail.com','zoho.com')
+                        OR coalesce((SELECT n FROM bounced_domains bd WHERE bd.d = lower(substr(l.email_address, instr(l.email_address,'@')+1))), 0) < 2)
                 """
                 inventory[fine] = int(conn.execute(q, excl_params + [shared_threshold] if excl_params else (shared_threshold,)).fetchone()[0] or 0)
             except Exception:

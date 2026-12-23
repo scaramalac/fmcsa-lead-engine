@@ -143,6 +143,12 @@ def test_send_time_recheck_cancels_suppressed_race(env, monkeypatch):
     seed_send(env)
     # lead becomes do_not_contact AFTER enqueue (the race)
     conn = env["db"]()
+    # dec23 capacity contract: zero enabled accounts = zero effective capacity, so the worker
+    # never enters the claim loop without one — the fixture needs the same account the
+    # control test in this file already documents as required for the send path.
+    conn.execute(
+        "INSERT OR REPLACE INTO sender_accounts(label,sender_email,sender_name,smtp_username,app_password,reply_to,daily_limit,enabled,created_at,provider) VALUES('t','ali@truck-provider.com','Ali','u','p','stan@truckprovider.com',200,1,'2026-12-04 10:00:00','ses')",
+    )
     conn.execute("UPDATE outreach_leads SET status='do_not_contact' WHERE dot_number='DOT1'")
     # make row due now
     conn.execute("UPDATE send_queue SET scheduled_at='2020-01-01 00:00:00' WHERE dot_number='DOT1'")
