@@ -7891,7 +7891,9 @@ def classify_reply(payload: dict[str, Any]):
             raise HTTPException(status_code=404, detail="Reply not found")
         dot = reply["dot_number"]
         ts = now_iso()
-        conn.execute("UPDATE replies SET classification=? WHERE id=?", (classification, reply_id))
+        # classification flip invalidates any existing AI draft — a draft written for
+        # 'not interested' is wrong-and-dangerous prefilled under 'positive' (nancy dec 23).
+        conn.execute("UPDATE replies SET classification=?, drafted_reply=NULL WHERE id=?", (classification, reply_id))
         lead = conn.execute("SELECT * FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
         enrolled = None
         branch_name = ""
@@ -9289,7 +9291,21 @@ def compute_allocation_plan(conn, settings, overrides: dict | None = None) -> di
         snap_rows = []
         for fine in fine_keys:
             try:
+                # CTE-materialized exclusion sets (production timing dec 23: the correlated
+                # bounce-history subquery made one status scan take 10+ minutes — 8 statuses
+                # never finished, which is why the simulator cache never populated. the CTE
+                # version completes in ~45s per status. same predicates, same semantics.)
                 q = f"""
+                    WITH bounced_domains AS (
+                      SELECT lower(substr(recipient, instr(recipient,'@')+1)) d, count(DISTINCT recipient) n
+                      FROM sent_messages WHERE bounced_at IS NOT NULL GROUP BY 1
+                    ),
+                    sent_recipients AS (
+                      SELECT DISTINCT lower(recipient) r FROM sent_messages WHERE recipient IS NOT NULL AND recipient != ''
+                    ),
+                    withdrawn_contacts AS (
+                      SELECT lower(contact) c FROM recipient_permissions WHERE contact IS NOT NULL AND contact != '' AND channel='email' AND purpose='recruiting' AND status='withdrawn'
+                    )
                     SELECT count(*) FROM fmcsa.leads l
                     WHERE l.has_email=1 AND l.power_units = 1
                       AND l.fit_category IN ('high_confidence','qualified')
@@ -9297,14 +9313,10 @@ def compute_allocation_plan(conn, settings, overrides: dict | None = None) -> di
                       AND {status_sql_for(fine)}
                       AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
                       AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)
-                      AND NOT EXISTS (SELECT 1 FROM sent_messages sme WHERE lower(sme.recipient)=lower(trim(l.email_address)))
+                      AND lower(trim(l.email_address)) NOT IN (SELECT r FROM sent_recipients)
                       AND coalesce((SELECT carriers FROM email_carrier_counts ecc WHERE ecc.email=lower(trim(l.email_address))), 1) < ?
-                      AND NOT EXISTS (SELECT 1 FROM recipient_permissions rp
-                                  WHERE lower(rp.contact)=lower(trim(l.email_address)) AND rp.channel='email'
-                                    AND rp.purpose='recruiting' AND rp.status='withdrawn')
-                      AND (SELECT count(DISTINCT smh.recipient) FROM sent_messages smh
-                            WHERE smh.bounced_at IS NOT NULL
-                              AND lower(substr(smh.recipient, instr(smh.recipient,'@')+1)) = lower(substr(l.email_address, instr(l.email_address,'@')+1))) < 2
+                      AND lower(trim(l.email_address)) NOT IN (SELECT c FROM withdrawn_contacts)
+                      AND coalesce((SELECT n FROM bounced_domains bd WHERE bd.d = lower(substr(l.email_address, instr(l.email_address,'@')+1))), 0) < 2
                 """
                 inventory[fine] = int(conn.execute(q, excl_params + [shared_threshold] if excl_params else (shared_threshold,)).fetchone()[0] or 0)
             except Exception:

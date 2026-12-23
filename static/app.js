@@ -1539,8 +1539,9 @@ async function loadSesReplies() {
           <button class="button secondary reply-compose" data-id="${r.id}">Reply ✎</button>
           <button class="button secondary reply-ai-draft" data-id="${r.id}">AI draft</button>
         </div>
-        <div class="reply-compose-box hidden" data-id="${r.id}">
-          <textarea rows="4" placeholder="Write your reply — it threads into the same email conversation, sent from the same address they know…"></textarea>
+        <div class="reply-compose-box${r.positive_unworked && r.drafted_reply ? '' : ' hidden'}" data-id="${r.id}">
+          ${r.positive_unworked && r.drafted_reply ? '<div class="muted" style="font-size:12px;margin-bottom:4px">AI draft ready — review, edit if needed, send:</div>' : ''}
+          <textarea rows="4" placeholder="Write your reply — it threads into the same email conversation, sent from the same address they know…">${r.positive_unworked && r.drafted_reply ? esc(r.drafted_reply) : ''}</textarea>
           <div class="form-actions"><button class="button primary reply-send" data-id="${r.id}">Send reply</button><button class="button secondary reply-redraft" data-id="${r.id}" type="button">Regenerate ⟳</button><span class="reply-send-status muted"></span></div>
         </div>
       </div>`).join('');
@@ -3276,6 +3277,19 @@ async function selectInboxThread(id, skipListRefresh) {
         <div style="display:flex;gap:6px"><input id="smsInput" type="text" maxlength="300" placeholder="Text the carrier…" style="flex:1;padding:6px;border:1px solid var(--border,#444);border-radius:6px;background:var(--panel,#111);color:inherit"><button class="button secondary small" id="smsSendBtn" type="button">Send SMS</button></div>
       </div>
     </div>` : ''}`;
+  // speed-to-lead: positive replies with a ready AI draft open with the draft pre-filled —
+  // the operator reviews/edits and hits Send, no extra clicks. never auto-sends.
+  if (r.positive_unworked && (r.drafted_reply || '').trim()) {
+    const box = $('threadReplyBox');
+    if (box && !box.value.trim()) {
+      box.value = r.drafted_reply;
+      const hint = document.createElement('div');
+      hint.className = 'muted';
+      hint.style.cssText = 'font-size:12px;margin-top:4px';
+      hint.textContent = 'AI draft pre-filled — review, edit if needed, send.';
+      box.parentElement && box.parentElement.insertBefore(hint, box);
+    }
+  }
   const scroller = thread.querySelector('.thread-scroll');
   if (scroller) scroller.scrollTop = scroller.scrollHeight;
   if (window.innerWidth <= 900) thread.scrollIntoView({ block: 'start', behavior: 'smooth' });
