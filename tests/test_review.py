@@ -395,3 +395,41 @@ def test_hold_after_enrollment_must_stop_submission(audit, status):
     out = a.s.process_send_queue(1)
     print(status, "held after enrollment", "sent to provider", len(a.calls))
     assert not a.calls, out
+
+
+def test_clearing_hold_unparks_deferred_followups(audit):
+    """Operator clears a reputation hold -> the follow-ups the hold deferred (+14d signature)
+    become due today instead of sitting parked two weeks."""
+    a = audit
+    ts = a.s.now_iso()
+    a.reg.execute("DELETE FROM leads")
+    a.reg.execute("INSERT INTO leads(dot_number,legal_name,email_address,power_units,fit_category,has_email,authority_status) VALUES('H1','hc','hc@example.com',1,'high_confidence',1,'active')")
+    a.reg.commit()
+    a.db.execute("DELETE FROM outreach_leads")
+    a.db.execute("INSERT INTO outreach_leads(dot_number,status,current_step,next_follow_up,created_at,updated_at) VALUES('H1','follow_up',1,'2999-01-14',?,?)", (ts, ts))
+    # the +14d hold-defer signature: 13 days out counts
+    a.db.execute("UPDATE outreach_leads SET next_follow_up=substr(clockts('+14 days'),1,10) WHERE dot_number='H1'")
+    a.db.commit()
+    a.s.save_settings({"status_hold_active": ""})  # empty value = clearing the hold
+    due = a.db.execute("SELECT next_follow_up FROM outreach_leads WHERE dot_number='H1'").fetchone()[0]
+    today = a.s.now_iso()[:10]
+    assert due == today, (due, today)
+    print(f"hold-clear unparked deferred follow-up: due {due}")
+
+
+def test_unrelated_deferred_leads_not_unparked(audit):
+    """Leads parked for other reasons at the same +14d distance but DIFFERENT authority status
+    stay parked when a hold on another status clears."""
+    a = audit
+    ts = a.s.now_iso()
+    a.reg.execute("DELETE FROM leads")
+    a.reg.execute("INSERT INTO leads(dot_number,legal_name,email_address,power_units,fit_category,has_email,authority_status) VALUES('H2','hc2','hc2@example.com',1,'high_confidence',1,'withdrawn')")
+    a.reg.commit()
+    a.db.execute("DELETE FROM outreach_leads")
+    a.db.execute("INSERT INTO outreach_leads(dot_number,status,current_step,next_follow_up,created_at,updated_at) VALUES('H2','follow_up',1,'2999-01-14',?,?)", (ts, ts))
+    a.db.execute("UPDATE outreach_leads SET next_follow_up=substr(clockts('+14 days'),1,10) WHERE dot_number='H2'")
+    a.db.commit()
+    a.s.save_settings({"status_hold_active": ""})
+    due = a.db.execute("SELECT next_follow_up FROM outreach_leads WHERE dot_number='H2'").fetchone()[0]
+    today = a.s.now_iso()[:10]
+    assert due != today, "wrong-status lead must stay parked"

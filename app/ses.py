@@ -286,6 +286,24 @@ def save_settings(payload: dict[str, Any]) -> dict[str, str]:
                         "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
                         ("status_hold_cleared_" + status_key, ts, ts),
                     )
+                    # and unpark the follow-ups the hold itself deferred: parked leads carry the
+                    # hold-defer signature (+14 days). without this they'd sit up to two weeks
+                    # after the operator explicitly cleared the restriction.
+                    try:
+                        ensure_fmcsa_attached(conn)
+                        conn.execute(
+                            """UPDATE outreach_leads SET next_follow_up=substr(clockts(),1,10),updated_at=?
+                               WHERE status IN ('queued','follow_up')
+                                 AND next_follow_up BETWEEN substr(clockts('+12 days'),1,10) AND substr(clockts('+15 days'),1,10)
+                                 AND dot_number IN (SELECT dot_number FROM fmcsa.leads WHERE {pred})""".format(
+                                pred=("lower(coalesce(authority_status,'')) NOT IN ('active','pending','inactive','withdrawn','revoked','suspended','')" if status_key == "other"
+                                      else ("coalesce(authority_status,'') = ''" if status_key == "none"
+                                            else "lower(coalesce(authority_status,'')) = '" + status_key + "'"))),
+                            (ts,),
+                        )
+                        conn.commit()
+                    except Exception as _unpark_exc:
+                        print(f"HOLD-UNPARK ERROR {status_key}: {_unpark_exc}", flush=True)
         conn.commit()
         return ses_settings(conn)
     finally:
