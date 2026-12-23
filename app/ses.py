@@ -10217,6 +10217,9 @@ def analytics_by_status(days: int = 30):
                 "positive": pos_by_status.get(sk, 0),
                 "bounce_rate": round(100.0 * int(r["bounces"] or 0) / sends, 2) if sends else 0.0,
                 "reply_rate": round(100.0 * int(r["replies"] or 0) / sends, 2) if sends else 0.0,
+                # the allocation-decision metric: positives per 100 sends — volume-normalized
+                # conversion evidence, the honest input to status-targeting choices.
+                "positive_rate": round(100.0 * pos_by_status.get(sk, 0) / sends, 2) if sends else 0.0,
             })
         rows_out.sort(key=lambda x: -x["sends"])
         return {"rows": rows_out, "days": int(days)}

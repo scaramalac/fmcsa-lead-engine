@@ -3978,8 +3978,8 @@ async function loadStatusAnalytics() {
     const apDays = {today: 1, last7: 7, week: 7, month: 31, all: 3650}[($('anaPeriod') && $('anaPeriod').value) || 'all'] || 30;
     const d = await fetchJson('/api/ses/analytics-by-status?days=' + apDays);
     if (!d.rows || !d.rows.length) { host.innerHTML = '<div class="empty">No sends in the last 30 days yet.</div>'; return; }
-    host.innerHTML = '<table class="data-table"><thead><tr><th>Status</th><th>Sends</th><th>Bounces</th><th>Complaints</th><th>Replies</th><th>Positive</th><th>Bounce %</th><th>Reply %</th></tr></thead><tbody>' +
-      d.rows.map(r => `<tr><td>${esc(r.status)}</td><td>${r.sends}</td><td>${r.bounces}</td><td>${r.complaints}</td><td>${r.replies}</td><td>${r.positive}</td><td style="color:${r.bounce_rate > 3 ? 'var(--red,#c00)' : 'inherit'}">${r.bounce_rate}%</td><td>${r.reply_rate}%</td></tr>`).join('') +
+    host.innerHTML = '<table class="data-table"><thead><tr><th>Status</th><th>Sends</th><th>Bounces</th><th>Complaints</th><th>Replies</th><th>Positive</th><th>Pos/100</th><th>Bounce %</th><th>Reply %</th></tr></thead><tbody>' +
+      d.rows.map(r => `<tr><td>${esc(r.status)}</td><td>${r.sends}</td><td>${r.bounces}</td><td>${r.complaints}</td><td>${r.replies}</td><td>${r.positive}</td><td style="color:${r.positive_rate > 0 ? 'var(--green,#0a0)' : 'inherit'};font-weight:600">${r.positive_rate || 0}%</td><td style="color:${r.bounce_rate > 3 ? 'var(--red,#c00)' : 'inherit'}">${r.bounce_rate}%</td><td>${r.reply_rate}%</td></tr>`).join('') +
       '</tbody></table>';
   } catch (e) { host.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
 }
