@@ -731,11 +731,46 @@ def list_outreach_leads(
 ):
     if not FMCSA_DB_PATH.exists():
         raise HTTPException(status_code=503, detail="FMCSA database not built")
-    if workspace.strip() and workspace.strip() not in ("all", "1"):
-        return {"rows": [], "total": 0, "page": 1, "page_size": page_size, "pages": 0}
+    nonlegacy_ws = workspace.strip() and workspace.strip() not in ("all", "1")
     conn = connect()
     try:
         conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        if nonlegacy_ws:
+            # workspace-scoped pipeline: enrollments joined to the registry, biggest fleets first.
+            # same row shape as the legacy list so the UI renders without translation.
+            try:
+                wid = int(workspace.strip())
+            except Exception:
+                return {"rows": [], "total": 0, "page": 1, "page_size": page_size, "pages": 0}
+            ewhere = ["e.workspace_id=?"]
+            eparams: list[Any] = [wid]
+            if q:
+                like = f"%{q.strip()}%"
+                ewhere.append("(l.legal_name LIKE ? OR l.dba_name LIKE ? OR l.email_address LIKE ? OR e.dot_number LIKE ?)")
+                eparams.extend([like] * 4)
+            esql_where = " AND ".join(ewhere)
+            try:
+                total = conn.execute(f"SELECT count(*) FROM enrollments e LEFT JOIN fmcsa.leads l ON l.dot_number=e.dot_number WHERE {esql_where}", eparams).fetchone()[0]
+            except Exception:
+                return {"rows": [], "total": 0, "page": 1, "page_size": page_size, "pages": 0}
+            page = max(page, 1)
+            page_size = min(max(page_size, 10), 500)
+            order = "l.power_units DESC, e.enrolled_at DESC" if sort in (None, "", "trucks") else "e.enrolled_at DESC"
+            data = rows(
+                conn,
+                f"""
+                SELECT e.dot_number, e.status, e.enrolled_at updated_at, e.enrolled_at created_at, e.contact_email,
+                       l.legal_name, l.dba_name, l.company_officer, l.email_address, l.phone, l.cell_phone,
+                       l.power_units, l.phy_city, l.phy_state, l.qualifying_date, l.fit_category,
+                       0 eng_opens, 0 eng_replies, 0 eng_clicks, 0 eng_bounces, 0 engagement_score
+                FROM enrollments e LEFT JOIN fmcsa.leads l ON l.dot_number=e.dot_number
+                WHERE {esql_where}
+                ORDER BY {order}
+                LIMIT ? OFFSET ?
+                """,
+                (*eparams, page_size, (page - 1) * page_size),
+            )
+            return {"rows": data, "total": total, "page": page, "page_size": page_size, "pages": max((total + page_size - 1) // page_size, 1), "workspace_pipeline": True}
         where = ["1=1"]
         params: list[Any] = []
         if status and status != "all":
