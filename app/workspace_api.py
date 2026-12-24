@@ -393,7 +393,7 @@ def audience_fill_api(campaign_id: int, request: Request, min_trucks: int = 50, 
         if not link:
             raise HTTPException(status_code=404, detail="campaign not found")
         try:
-            require_workspace_role(conn, int(link["workspace_id"]), email, "operator")
+            require_workspace_role(conn, int(link["workspace_id"]), email, "campaign_manager")
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc))
         from pathlib import Path as _P
