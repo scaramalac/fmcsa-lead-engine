@@ -7354,12 +7354,19 @@ def unsubscribe_post(token: str, list_unsubscribe: str = Form(default="", alias=
 
 
 @router.get("/api/ses/sender-accounts")
-def list_sender_accounts():
+def list_sender_accounts(workspace: str = ""):
     conn = connect()
     try:
         settings = ses_settings(conn)
         ensure_sender_accounts(conn, settings)
-        accounts = rows(conn, "SELECT * FROM sender_accounts ORDER BY id")
+        wp = (workspace or "").strip()
+        if wp and wp != "all":
+            try:
+                accounts = rows(conn, "SELECT * FROM sender_accounts WHERE workspace_id=? ORDER BY id", (int(wp),))
+            except Exception:
+                accounts = rows(conn, "SELECT * FROM sender_accounts ORDER BY id")
+        else:
+            accounts = rows(conn, "SELECT * FROM sender_accounts ORDER BY id")
         return {"accounts": [{**{k: v for k, v in dict(a).items() if k not in ("app_password", "smtp_username")}, "has_password": bool(dict(a).get("app_password")), "sent_today": account_sent_today(conn, int(a["id"])), "effective_cap": effective_daily_cap(a)} for a in accounts]}
     finally:
         conn.close()
@@ -8558,11 +8565,12 @@ def classify_reply(payload: dict[str, Any]):
 
 
 @router.get("/api/ses/replies")
-def list_replies(limit: int = 50):
+def list_replies(limit: int = 50, workspace: str = ""):
     conn = connect()
     try:
         ensure_fmcsa_attached(conn)
         limit = max(1, min(limit, 200))
+        rws_sql, rws_params = workspace_replies_scope(conn, workspace, "r.account_email")
         data = rows(
             conn,
             """
@@ -8574,11 +8582,13 @@ def list_replies(limit: int = 50):
                          AND NOT EXISTS (SELECT 1 FROM sent_messages sm99 WHERE sm99.dot_number=r.dot_number AND sm99.step_order=99 AND sm99.created_at > r.created_at)
                          THEN 1 ELSE 0 END) positive_unworked
             FROM replies r LEFT JOIN fmcsa.leads l ON l.dot_number=r.dot_number
+            WHERE 1=1""" + rws_sql + """
             ORDER BY positive_unworked DESC, r.id DESC LIMIT ?
             """,
-            (limit,),
+            (*rws_params, limit),
         )
-        unread = conn.execute("SELECT count(*) FROM replies WHERE created_at >= clockts('-2 days')").fetchone()[0]
+        rws_sql2, rws_params2 = workspace_replies_scope(conn, workspace, "account_email")
+        unread = conn.execute("SELECT count(*) FROM replies WHERE created_at >= clockts('-2 days')" + rws_sql2, rws_params2).fetchone()[0]
         return {"rows": data, "recent_count": int(unread)}
     finally:
         conn.close()
@@ -8645,10 +8655,11 @@ def placement_probes_history(page: int = 1, page_size: int = 25):
 
 
 @router.get("/api/ses/analytics")
-def ses_analytics(period: str = "all"):
+def ses_analytics(period: str = "all", workspace: str = ""):
     since = _period_since(period)
     conn = connect()
     try:
+        aws_sql, aws_params = workspace_scope(conn, workspace)
         per_template = rows(
             conn,
             """
@@ -8660,10 +8671,10 @@ def ses_analytics(period: str = "all"):
                    sum(case when sm.replied_at is not null then 1 else 0 end) replied,
                    sum(case when sm.bounced_at is not null then 1 else 0 end) bounced
             FROM sent_messages sm LEFT JOIN templates t ON t.id=sm.template_id
-            WHERE sm.status='sent' AND sm.created_at >= ?
+            WHERE sm.status='sent' AND sm.created_at >= ?""" + aws_sql + """
             GROUP BY sm.template_id ORDER BY sent DESC
             """,
-            (since,),
+            (since, *aws_params),
         )
         for row in per_template:
             total = int(row["sent"] or 0)
@@ -8724,10 +8735,10 @@ def ses_analytics(period: str = "all"):
             SELECT subject, count(*) sent,
                    sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened,
                    sum(case when replied_at is not null then 1 else 0 end) replied
-            FROM sent_messages WHERE status='sent' AND subject IS NOT NULL AND subject != '' AND created_at >= ?
+            FROM sent_messages WHERE status='sent' AND subject IS NOT NULL AND subject != '' AND created_at >= ?""" + aws_sql + """
             GROUP BY subject ORDER BY sent DESC LIMIT 25
             """,
-            (since,),
+            (since, *aws_params),
         )
         for row in per_subject:
             total = int(row["sent"] or 0)
@@ -10680,6 +10691,26 @@ def workspace_scope(conn: sqlite3.Connection, workspace_param: str, column: str 
         return f" AND ({column} IN ({placeholders}) OR {column} IS NULL)", ids
     return f" AND {column} IN ({placeholders})", ids
 
+def workspace_replies_scope(conn: sqlite3.Connection, workspace_param: str, column: str = "account_email") -> tuple[str, list]:
+    """Multi-workspace data separation for the inbound mailbox: replies are attributed
+    by the mailbox identity they arrived at (account_email). Workspace 1 is the legacy
+    truck-provider operation; any workspace with no sender mailboxes matches nothing."""
+    wp = (workspace_param or "").strip()
+    if not wp or wp == "all":
+        return "", []
+    try:
+        wid = int(wp)
+    except Exception:
+        return "", []
+    try:
+        emails = [str(r[0]).lower() for r in conn.execute("SELECT sender_email FROM sender_accounts WHERE workspace_id=?", (wid,)).fetchall() if r[0]]
+    except Exception:
+        emails = []
+    if not emails:
+        return " AND 1=0", []
+    ph = ",".join(["?"] * len(emails))
+    return f" AND lower({column}) IN ({ph})", emails
+
 @router.get("/api/ses/period-stats")
 def period_stats(period: str = "today", workspace: str = ""):
     conn = connect()
@@ -10721,25 +10752,31 @@ def period_stats(period: str = "today", workspace: str = ""):
         ).fetchone()
         # opens/clicks counted by when they HAPPENED (a click today on a send from
         # yesterday still counts as today's activity), human opens only
+        ws_sql2, ws_params2 = workspace_scope(conn, workspace)
         oc = conn.execute(
             """
             SELECT sum(case when opened_at is not null and opened_at>=? and opened_at<? and coalesce(bot_open,0)=0 then 1 else 0 end) opened,
                    sum(case when clicked_at is not null and coalesce(bot_click,0)=0 and clicked_at>=? and clicked_at<? then 1 else 0 end) clicked
             FROM sent_messages WHERE status='sent'
+            """ + ws_sql2.replace("sender_account_id", "sender_account_id") + """
             """,
-            (since, until or "2999-01-01", since, until or "2999-01-01"),
+            (since, until or "2999-01-01", since, until or "2999-01-01", *ws_params2),
         ).fetchone()
         row = dict(row)
         row["opened"] = int((oc["opened"] if oc else 0) or 0)
         row["clicked"] = int((oc["clicked"] if oc else 0) or 0)
-        replies_period = conn.execute("SELECT count(*) c FROM replies WHERE created_at>=? AND created_at<?", (since, until or "2999-01-01")).fetchone()["c"]
-        positive = conn.execute("SELECT count(*) c FROM replies WHERE created_at>=? AND created_at<? AND classification IN ('positive','positive-auto')", (since, until or "2999-01-01")).fetchone()["c"]
+        rws, rwsp = workspace_replies_scope(conn, workspace)
+        replies_period = conn.execute("SELECT count(*) c FROM replies WHERE created_at>=? AND created_at<?" + rws, (since, until or "2999-01-01", *rwsp)).fetchone()["c"]
+        positive = conn.execute("SELECT count(*) c FROM replies WHERE created_at>=? AND created_at<? AND classification IN ('positive','positive-auto')" + rws, (since, until or "2999-01-01", *rwsp)).fetchone()["c"]
         inbound = 0
-        try:
-            inbound = conn.execute("SELECT count(*) c FROM inbound_leads WHERE created_at>=? AND created_at<?", (since, until or "2999-01-01")).fetchone()["c"]
-        except Exception:
-            pass
-        unclassified = conn.execute("SELECT count(*) c FROM replies WHERE coalesce(classification,'')=''").fetchone()["c"]
+        wpv = (workspace or "").strip()
+        if not wpv or wpv in ("all", "1"):
+            try:
+                inbound = conn.execute("SELECT count(*) c FROM inbound_leads WHERE created_at>=? AND created_at<?", (since, until or "2999-01-01")).fetchone()["c"]
+            except Exception:
+                pass
+        rws_r, rwsp_r = workspace_replies_scope(conn, workspace, "r.account_email")
+        unclassified = conn.execute("SELECT count(*) c FROM replies WHERE coalesce(classification,'')=''" + rws, rwsp).fetchone()["c"]
         positive_unworked = conn.execute(
             """
             SELECT count(*) c FROM replies r
@@ -10748,7 +10785,8 @@ def period_stats(period: str = "today", workspace: str = ""):
                   SELECT 1 FROM sent_messages sm
                   WHERE sm.dot_number=r.dot_number AND sm.step_order=99 AND sm.created_at > r.created_at
               )
-            """
+            """ + rws_r,
+            rwsp_r,
         ).fetchone()["c"]
         unworked_rows = rows(
             conn,
@@ -10761,8 +10799,10 @@ def period_stats(period: str = "today", workspace: str = ""):
                   SELECT 1 FROM sent_messages sm
                   WHERE sm.dot_number=r.dot_number AND sm.step_order=99 AND sm.created_at > r.created_at
               )
+            """ + rws_r + """
             ORDER BY r.id DESC LIMIT 10
             """,
+            rwsp_r,
         ) if int(positive_unworked or 0) else []
         sent = int(row["sent"] or 0)
         opened = int(row["opened"] or 0)
@@ -10780,11 +10820,13 @@ def period_stats(period: str = "today", workspace: str = ""):
 
 
 @router.get("/api/ses/analytics-trend")
-def analytics_trend(days: int = 14):
+def analytics_trend(days: int = 14, workspace: str = ""):
     """Per-day sending activity for dashboard charting plus all-time funnel totals.
     Opens/replies counted when they happened; human-only engagement."""
     conn = connect()
     try:
+        ws_sql, ws_params = workspace_scope(conn, workspace)
+        rws, rwsp = workspace_replies_scope(conn, workspace)
         days = max(7, min(int(days or 14), 90))
         offset_hours = round((datetime.now() - datetime.utcnow()).total_seconds() / 3600)
         out_days = []
@@ -10795,20 +10837,20 @@ def analytics_trend(days: int = 14):
             end_d = d + timedelta(days=1)
             end = (datetime(end_d.year, end_d.month, end_d.day) - timedelta(hours=offset_hours)).isoformat(timespec="seconds") + "Z"
             sent = conn.execute(
-                "SELECT count(*) c FROM sent_messages WHERE status='sent' AND created_at>=? AND created_at<?",
-                (start, end),
+                "SELECT count(*) c FROM sent_messages WHERE status='sent' AND created_at>=? AND created_at<?" + ws_sql,
+                (start, end, *ws_params),
             ).fetchone()["c"]
             opened = conn.execute(
-                "SELECT count(*) c FROM sent_messages WHERE status='sent' AND opened_at IS NOT NULL AND opened_at>=? AND opened_at<? AND coalesce(bot_open,0)=0",
-                (start, end),
+                "SELECT count(*) c FROM sent_messages WHERE status='sent' AND opened_at IS NOT NULL AND opened_at>=? AND opened_at<? AND coalesce(bot_open,0)=0" + ws_sql,
+                (start, end, *ws_params),
             ).fetchone()["c"]
             bounced = conn.execute(
-                "SELECT count(*) c FROM sent_messages WHERE status='sent' AND bounced_at IS NOT NULL AND bounced_at>=? AND bounced_at<?",
-                (start, end),
+                "SELECT count(*) c FROM sent_messages WHERE status='sent' AND bounced_at IS NOT NULL AND bounced_at>=? AND bounced_at<?" + ws_sql,
+                (start, end, *ws_params),
             ).fetchone()["c"]
             replies_n = conn.execute(
-                "SELECT count(*) c FROM replies WHERE created_at>=? AND created_at<?",
-                (start, end),
+                "SELECT count(*) c FROM replies WHERE created_at>=? AND created_at<?" + rws,
+                (start, end, *rwsp),
             ).fetchone()["c"]
             out_days.append({
                 "date": d.isoformat(), "label": d.strftime("%b %d"),
@@ -10823,16 +10865,18 @@ def analytics_trend(days: int = 14):
                    sum(case when bounced_at is not null then 1 else 0 end) bounced,
                    sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened
             FROM sent_messages WHERE status='sent'
-            """
+            """ + ws_sql,
+            ws_params,
         ).fetchone()
         sent_all = int(tot["sent"] or 0)
         opened_all = int(tot["opened"] or 0)
         replied_all = int(tot["replied"] or 0)
         bounced_all = int(tot["bounced"] or 0)
         positive_all = conn.execute(
-            "SELECT count(*) c FROM replies WHERE classification IN ('positive','positive-auto','positive-llm')"
+            "SELECT count(*) c FROM replies WHERE classification IN ('positive','positive-auto','positive-llm')" + rws,
+            rwsp,
         ).fetchone()["c"]
-        replies_all = conn.execute("SELECT count(*) c FROM replies").fetchone()["c"]
+        replies_all = conn.execute("SELECT count(*) c FROM replies WHERE 1=1" + rws, rwsp).fetchone()["c"]
         return {
             "days": out_days,
             "totals": {

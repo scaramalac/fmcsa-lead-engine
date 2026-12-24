@@ -443,7 +443,27 @@ def update_offer_templates(conn: sqlite3.Connection) -> None:
     )
 
 
-def template_list(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+def ensure_template_workspace(conn: sqlite3.Connection) -> None:
+    """Multi-workspace separation: every template belongs to exactly one workspace.
+    Legacy rows predate workspaces and belong to workspace 1 (truck provider)."""
+    try:
+        conn.execute("SELECT workspace_id FROM templates LIMIT 1")
+    except Exception:
+        try:
+            conn.execute("ALTER TABLE templates ADD COLUMN workspace_id INTEGER NOT NULL DEFAULT 1")
+            conn.commit()
+        except Exception:
+            pass
+
+
+def template_list(conn: sqlite3.Connection, workspace: str = "") -> list[dict[str, Any]]:
+    ensure_template_workspace(conn)
+    wp = (workspace or "").strip()
+    if wp and wp != "all":
+        try:
+            return rows(conn, "SELECT * FROM templates WHERE workspace_id=? ORDER BY active DESC, id", (int(wp),))
+        except Exception:
+            return rows(conn, "SELECT * FROM templates WHERE workspace_id=? ORDER BY active DESC, id", (1,))
     return rows(conn, "SELECT * FROM templates ORDER BY active DESC, id")
 
 
@@ -589,12 +609,12 @@ def queue_summary():
         conn.close()
 
 @router.get("/api/outreach/meta")
-def outreach_meta():
+def outreach_meta(workspace: str = ""):
     conn = connect()
     try:
         return {
             "statuses": STATUSES,
-            "templates": template_list(conn),
+            "templates": template_list(conn, workspace),
             "sequences": sequence_list(conn),
             "counts": {r["status"]: r["n"] for r in conn.execute("SELECT status,count(*) n FROM outreach_leads GROUP BY status")},
         }
@@ -939,10 +959,20 @@ def save_template(payload: dict[str, Any]):
                 "UPDATE templates SET channel=?,name=?,subject=?,body=?,active=?,updated_at=? WHERE id=?",
                 (channel, payload["name"], payload.get("subject") or "", payload["body"], int(bool(payload.get("active", 1))), ts, template_id),
             )
+            if payload.get("workspace_id"):
+                try:
+                    conn.execute("UPDATE templates SET workspace_id=? WHERE id=?", (int(payload["workspace_id"]), template_id))
+                except Exception:
+                    pass
         else:
+            ensure_template_workspace(conn)
+            try:
+                ws_id = int(payload.get("workspace_id") or 1)
+            except Exception:
+                ws_id = 1
             cur = conn.execute(
-                "INSERT INTO templates(channel,name,subject,body,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
-                (channel, payload["name"], payload.get("subject") or "", payload["body"], int(bool(payload.get("active", 1))), ts, ts),
+                "INSERT INTO templates(channel,name,subject,body,active,created_at,updated_at,workspace_id) VALUES(?,?,?,?,?,?,?,?)",
+                (channel, payload["name"], payload.get("subject") or "", payload["body"], int(bool(payload.get("active", 1))), ts, ts, ws_id),
             )
             template_id = cur.lastrowid
         conn.commit()
