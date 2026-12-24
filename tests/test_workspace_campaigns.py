@@ -379,3 +379,55 @@ def test_positive_reply_effects_scoped_to_owning_campaign(conn):
     # unattributed reply: no automated effects
     res = ws.positive_reply_scoped_effects(conn, {"routed": False})
     assert not res["applied"]
+
+
+def test_wizard_full_flow_and_revision_confirmation(conn):
+    ids = _setup_two(conn)
+    conn.execute("UPDATE workspaces SET configured=1, status='active' WHERE id=?", (ids["cybersecurity"],))
+    conn.execute("INSERT INTO sender_accounts(sender_email,label,workspace_id) VALUES('s@sec.example.test','sec',?)", (ids["cybersecurity"],))
+    sid = conn.execute("SELECT id FROM sender_accounts ORDER BY id DESC LIMIT 1").fetchone()["id"]
+    conn.commit()
+    w = ws.wizard_start(conn, ids["cybersecurity"], "owner@example.test", "Carrier Security", "security services")
+    cid = w["campaign_id"]
+    # invalid purpose rejected
+    r = ws.wizard_update(conn, cid, "owner@example.test", "purpose", {"purpose": "bogus"})
+    assert not r["ok"] and r["errors"]
+    r = ws.wizard_update(conn, cid, "owner@example.test", "purpose", {"purpose": "security services"})
+    assert r["ok"] and r["next_step"] == "audience"
+    r = ws.wizard_update(conn, cid, "owner@example.test", "audience", {"statuses": ["active", "withdrawn"], "state": "tx"})
+    assert r["ok"] and r["next_step"] == "templates"
+    r = ws.wizard_update(conn, cid, "owner@example.test", "templates", {"template_ids": [1, 2]})
+    assert r["ok"]
+    # foreign sender refused in route step
+    conn.execute("INSERT INTO sender_accounts(sender_email,label,workspace_id) VALUES('a@tp.example.test','tp',?)", (ids["truck-provider"],))
+    foreign = conn.execute("SELECT id FROM sender_accounts WHERE sender_email='a@tp.example.test'").fetchone()["id"]
+    conn.commit()
+    r = ws.wizard_update(conn, cid, "owner@example.test", "route", {"sender_account_ids": [sid, foreign]})
+    assert not r["ok"] and "another workspace" in r["errors"][0]
+    r = ws.wizard_update(conn, cid, "owner@example.test", "route", {"sender_account_ids": [sid]})
+    assert r["ok"]
+    r = ws.wizard_update(conn, cid, "owner@example.test", "schedule", {"daily_limit": 50})
+    assert r["ok"]
+    review = ws.wizard_review(conn, cid, "owner@example.test")
+    assert review["current_revision"] >= 1
+    # wrong confirmation revision refused
+    r = ws.wizard_complete(conn, cid, "owner@example.test", confirm_revision=999)
+    assert not r["activated"] and "confirmation mismatch" in r["errors"][0]
+    # correct confirmation activates — but sending stays OFF
+    r = ws.wizard_complete(conn, cid, "owner@example.test", confirm_revision=review["current_revision"])
+    assert r["activated"] and r["sending_enabled"] is False
+    link = conn.execute("SELECT * FROM campaign_workspace_link WHERE campaign_id=?", (cid,)).fetchone()
+    assert link["lifecycle"] == "active" and link["sending_enabled"] == 0
+
+
+def test_wizard_edit_after_completion_invalidates(conn):
+    ids = _setup_two(conn)
+    conn.execute("UPDATE workspaces SET configured=1, status='active' WHERE id=?", (ids["cybersecurity"],))
+    conn.execute("INSERT INTO sender_accounts(sender_email,label,workspace_id) VALUES('s@sec.example.test','sec',?)", (ids["cybersecurity"],))
+    conn.commit()
+    w = ws.wizard_start(conn, ids["cybersecurity"], "owner@example.test", "Sec", "security services")
+    cid = w["campaign_id"]
+    rev_before = conn.execute("SELECT max(revision) mr FROM campaign_versions WHERE campaign_id=?", (cid,)).fetchone()["mr"]
+    ws.wizard_update(conn, cid, "owner@example.test", "audience", {"statuses": ["active"]})
+    rev_after = conn.execute("SELECT max(revision) mr FROM campaign_versions WHERE campaign_id=?", (cid,)).fetchone()["mr"]
+    assert rev_after > rev_before  # every material edit bumps the revision

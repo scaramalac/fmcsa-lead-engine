@@ -918,3 +918,149 @@ def positive_reply_scoped_effects(conn: sqlite3.Connection, attribution: dict) -
     return {"applied": True, "enrollment_id": int(attribution["enrollment_id"]),
             "campaign_id": attribution.get("campaign_id"),
             "note": "only this campaign's follow-ups stopped — other workspaces unaffected"}
+
+
+WIZARD_STEPS = ("purpose", "audience", "templates", "route", "schedule", "review")
+
+
+def _wizard_table(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS campaign_wizard_state(
+        campaign_id INTEGER PRIMARY KEY,
+        workspace_id INTEGER NOT NULL,
+        step TEXT NOT NULL DEFAULT 'purpose',
+        state_json TEXT NOT NULL DEFAULT '{}',
+        created_by TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )""")
+    conn.commit()
+
+
+def wizard_start(conn: sqlite3.Connection, workspace_id: int, actor: str, name: str, purpose: str) -> dict:
+    """Starting a draft never starts delivery — the wizard only edits draft state."""
+    cid = create_campaign(conn, workspace_id, name, purpose, actor)
+    _wizard_table(conn)
+    ts = now_iso()
+    conn.execute(
+        "INSERT OR REPLACE INTO campaign_wizard_state(campaign_id,workspace_id,step,state_json,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+        (cid, workspace_id, "purpose", json.dumps({"purpose": purpose, "name": name}), actor, ts, ts),
+    )
+    conn.commit()
+    return {"campaign_id": cid, "step": "purpose"}
+
+
+def wizard_update(conn: sqlite3.Connection, campaign_id: int, actor: str, step: str, data: dict) -> dict:
+    """One step at a time, server-validated. critical-content edits invalidate approval via
+    snapshot_revision — the wizard can never smuggle a change past reapproval."""
+    _wizard_table(conn)
+    row = conn.execute("SELECT * FROM campaign_wizard_state WHERE campaign_id=?", (campaign_id,)).fetchone()
+    if not row:
+        raise ValueError("wizard not started for this campaign")
+    link = conn.execute("SELECT workspace_id FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
+    require_workspace_role(conn, int(link["workspace_id"]), actor, "campaign_manager")
+    if step not in WIZARD_STEPS:
+        raise ValueError(f"unknown wizard step {step}")
+    state = json.loads(row["state_json"] or "{}")
+    errors = []
+    if step == "purpose":
+        purpose = (data.get("purpose") or "").strip().lower()
+        if purpose not in PURPOSE_POLICIES:
+            errors.append(f"purpose must be one of: {', '.join(sorted(PURPOSE_POLICIES))}")
+        else:
+            state["purpose"] = purpose
+            conn.execute("UPDATE campaign_workspace_link SET purpose=?, updated_at=? WHERE campaign_id=?", (purpose, now_iso(), campaign_id))
+    elif step == "audience":
+        statuses = [s for s in (data.get("statuses") or []) if s in AUTHORITY_STATUSES]
+        if not statuses:
+            errors.append("select at least one of the 11 authority statuses (or Select all)")
+        else:
+            state["audience"] = {"statuses": statuses, "state": (data.get("state") or "").upper(),
+                                 "min_power_units": data.get("min_power_units"), "max_power_units": data.get("max_power_units")}
+    elif step == "templates":
+        tids = data.get("template_ids") or []
+        if not tids or not all(isinstance(t, int) for t in tids):
+            errors.append("choose at least one template for the sequence")
+        else:
+            state["template_ids"] = tids
+    elif step == "route":
+        sids = data.get("sender_account_ids") or []
+        if not sids:
+            errors.append("choose at least one workspace-owned sender identity")
+        else:
+            bad = [s for s in sids if not sender_workspace_check(conn, campaign_id, s)
+                   and conn.execute("SELECT workspace_id FROM sender_accounts WHERE id=?", (s,)).fetchone() is not None
+                   and (conn.execute("SELECT workspace_id FROM sender_accounts WHERE id=?", (s,)).fetchone()["workspace_id"] or 0) not in (0, int(link["workspace_id"]))]
+            foreign = []
+            for s in sids:
+                acct = conn.execute("SELECT workspace_id FROM sender_accounts WHERE id=?", (s,)).fetchone()
+                if not acct:
+                    errors.append(f"sender {s} does not exist")
+                elif acct["workspace_id"] is not None and int(acct["workspace_id"]) != int(link["workspace_id"]):
+                    foreign.append(s)
+            if foreign:
+                errors.append(f"senders {foreign} belong to another workspace — never borrowable")
+            else:
+                ts = now_iso()
+                conn.execute("DELETE FROM campaign_sender_allowlist WHERE campaign_id=?", (campaign_id,))
+                for s in sids:
+                    conn.execute("INSERT OR IGNORE INTO campaign_sender_allowlist(campaign_id,sender_account_id,created_at) VALUES(?,?,?)",
+                                 (campaign_id, int(s), ts))
+                state["sender_account_ids"] = [int(s) for s in sids]
+    elif step == "schedule":
+        try:
+            daily = int(data.get("daily_limit") or 0)
+            if daily < 0 or daily > 2000:
+                errors.append("daily limit must be 0-2000")
+            else:
+                state["schedule"] = {"daily_limit": daily, "quiet_hours": data.get("quiet_hours") or "",
+                                     "timezone": data.get("timezone") or "America/Chicago",
+                                     "first_touch": bool(data.get("first_touch", True))}
+        except Exception:
+            errors.append("invalid schedule values")
+    elif step == "review":
+        pass  # review is read-only — the snapshot happens on completion
+    if errors:
+        conn.rollback()
+        return {"ok": False, "errors": errors, "step": step}
+    ts = now_iso()
+    # any material edit bumps the revision — invalidating prior approvals by design
+    rev = snapshot_revision(conn, campaign_id, actor)
+    state["revision"] = rev
+    order = list(WIZARD_STEPS)
+    nxt = order[min(order.index(step) + 1, len(order) - 1)]
+    conn.execute(
+        "UPDATE campaign_wizard_state SET step=?, state_json=?, updated_at=? WHERE campaign_id=?",
+        (nxt, json.dumps(state), ts, campaign_id),
+    )
+    conn.commit()
+    return {"ok": True, "step": step, "next_step": nxt, "revision": rev}
+
+
+def wizard_review(conn: sqlite3.Connection, campaign_id: int, actor: str) -> dict:
+    """The review step: full draft summary — purpose, audience, templates, route, schedule,
+    the revision requiring confirmation, and the activation gate's current blockers."""
+    _wizard_table(conn)
+    row = conn.execute("SELECT * FROM campaign_wizard_state WHERE campaign_id=?", (campaign_id,)).fetchone()
+    if not row:
+        raise ValueError("wizard not started")
+    link = conn.execute("SELECT workspace_id FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
+    require_workspace_role(conn, int(link["workspace_id"]), actor, "viewer")
+    state = json.loads(row["state_json"] or "{}")
+    rev_row = conn.execute("SELECT max(revision) mr FROM campaign_versions WHERE campaign_id=?", (campaign_id,)).fetchone()
+    current = int((rev_row["mr"] if rev_row else 0) or 0)
+    gate = activation_gate(conn, campaign_id, actor, confirm_revision=None)
+    return {"campaign_id": campaign_id, "state": state, "current_revision": current,
+            "gate_blockers": gate["blockers"],
+            "note": "activation requires explicit confirmation of the current revision — edits invalidate approval"}
+
+
+def wizard_complete(conn: sqlite3.Connection, campaign_id: int, actor: str, confirm_revision: int) -> dict:
+    """Completion = approve the current revision and attempt activation. the campaign goes
+    live ONLY if the full gate passes — and even then sending stays off until separately
+    enabled. anything less returns the blocker list. a draft/preview never starts delivery."""
+    rev_row = conn.execute("SELECT max(revision) mr FROM campaign_versions WHERE campaign_id=?", (campaign_id,)).fetchone()
+    current = int((rev_row["mr"] if rev_row else 0) or 0)
+    if confirm_revision != current:
+        return {"activated": False, "errors": [f"confirmation mismatch — you confirmed revision {confirm_revision} but current is {current}; review the latest state first"]}
+    approve_revision(conn, campaign_id, current, actor)
+    return activate_campaign(conn, campaign_id, actor, confirm_revision=current)

@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from app.outreach import OUTREACH_DB_PATH
 from app.workspaces import (
-    archive_campaign, bootstrap_base_workspaces, campaign_senders, create_campaign, duplicate_campaign_structure,
+    archive_campaign, wizard_start, wizard_update, wizard_review, wizard_complete, bootstrap_base_workspaces, campaign_senders, create_campaign, duplicate_campaign_structure,
     enroll_contact, ensure_workspace_schema, migrate_legacy_to_workspaces, pause_campaign,
     require_workspace_role, restore_campaign_to_draft, rollback_workspace_migration, shared_frequency_check, user_role,
 )
@@ -256,5 +256,65 @@ def restore_campaign_api(campaign_id: int, request: Request):
             raise HTTPException(status_code=403, detail=str(exc))
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/api/workspaces/{workspace_id}/wizard")
+def wizard_start_api(workspace_id: int, payload: dict, request: Request):
+    email = actor_email(request)
+    conn = connect()
+    try:
+        try:
+            return wizard_start(conn, workspace_id, email,
+                                (payload.get("name") or "Untitled campaign").strip()[:120],
+                                payload.get("purpose") or "recruiting")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/api/campaigns/{campaign_id}/wizard/{step}")
+def wizard_update_api(campaign_id: int, step: str, payload: dict, request: Request):
+    email = actor_email(request)
+    conn = connect()
+    try:
+        try:
+            return wizard_update(conn, campaign_id, email, step, payload or {})
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/api/campaigns/{campaign_id}/wizard")
+def wizard_review_api(campaign_id: int, request: Request):
+    email = actor_email(request)
+    conn = connect()
+    try:
+        try:
+            return wizard_review(conn, campaign_id, email)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/api/campaigns/{campaign_id}/wizard/complete")
+def wizard_complete_api(campaign_id: int, payload: dict, request: Request):
+    email = actor_email(request)
+    conn = connect()
+    try:
+        try:
+            return wizard_complete(conn, campaign_id, email, int(payload.get("confirm_revision") or 0))
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
     finally:
         conn.close()

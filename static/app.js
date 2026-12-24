@@ -2789,7 +2789,20 @@ window.loadPostmaster = loadPostmaster;
       host.innerHTML = html + '</div>';
     } catch (e) { /* workspace api absent on older backends — additive panel stays empty */ }
   }
-  window._wsDuplicateCampaign = async function(id) {
+  window._wsNewCampaignMenu = async function() {
+  try {
+    const data = await fetchJson('/api/workspaces');
+    const list = (data && data.workspaces) || [];
+    if (!list.length) { window._newCampaign && window._newCampaign(); return; }
+    const opts = list.map((w, i) => (i + 1) + '. ' + w.name).join('\n');
+    const pick = prompt('Create campaign in which business?\n' + opts, '1');
+    if (pick === null) return;
+    const idx = parseInt(pick, 10) - 1;
+    if (!(idx >= 0 && idx < list.length)) { showToast('invalid choice'); return; }
+    window._wsStartWizard(list[idx].id);
+  } catch (e) { window._newCampaign && window._newCampaign(); }
+};
+window._wsDuplicateCampaign = async function(id) {
     try {
       const r = await fetchJson('/api/campaigns/' + id + '/duplicate', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' });
       showToast('Duplicated as draft — no enrollments or approvals carried');
@@ -4375,3 +4388,68 @@ async function updateContextBadge() {
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', loadWorkspaceSwitcher);
 else loadWorkspaceSwitcher();
+
+// ---- round-5 B1: campaign creation wizard (six steps, server-validated) ----
+window._wsStartWizard = async function(wsId) {
+  const name = prompt('Campaign name:');
+  if (!name) return;
+  const purpose = (prompt('Purpose — "recruiting" or "security services":', 'recruiting') || '').trim().toLowerCase();
+  try {
+    const r = await fetchJson('/api/workspaces/' + wsId + '/wizard', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name, purpose}) });
+    window._wizardState = { campaignId: r.campaign_id, step: 'purpose' };
+    window._wizardRenderStep();
+  } catch (e) { showToast(e.message); }
+};
+window._wizardRenderStep = async function() {
+  const st = window._wizardState;
+  if (!st) return;
+  const cid = st.campaignId;
+  // compact sequential prompts — each step server-validated; invalid input shows the server's reason
+  const steps = [
+    { key: 'audience', build: () => {
+        const statuses = prompt('Audience statuses (comma separated from: active,pending,inactive,withdrawn,revoked,suspended,discontinued,cancelled,unknown,none,other — or "all"):', 'active,pending,withdrawn');
+        if (statuses === null) return null;
+        const list = statuses.trim().toLowerCase() === 'all'
+          ? ['active','pending','inactive','withdrawn','revoked','suspended','discontinued','cancelled','unknown','none','other']
+          : statuses.split(',').map(s => s.trim()).filter(Boolean);
+        return { statuses: list };
+      } },
+    { key: 'templates', build: () => {
+        const t = prompt('Template IDs for the sequence (comma separated numbers):', '1');
+        if (t === null) return null;
+        return { template_ids: t.split(',').map(x => parseInt(x.trim(), 10)).filter(x => x > 0) };
+      } },
+    { key: 'route', build: () => {
+        const s = prompt('Sender account IDs (workspace-owned, comma separated):', '');
+        if (s === null) return null;
+        return { sender_account_ids: s.split(',').map(x => parseInt(x.trim(), 10)).filter(x => x > 0) };
+      } },
+    { key: 'schedule', build: () => {
+        const d = prompt('Daily send limit (0-2000):', '50');
+        if (d === null) return null;
+        return { daily_limit: parseInt(d, 10) || 0 };
+      } },
+  ];
+  for (const step of steps) {
+    const payload = step.build();
+    if (payload === null) { showToast('Wizard paused — draft saved, resume anytime'); return; }
+    try {
+      const r = await fetchJson('/api/campaigns/' + cid + '/wizard/' + step.key, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload) });
+      if (!r.ok) { alert('Step rejected: ' + (r.errors || []).join('; ')); return; }
+    } catch (e) { showToast(e.message); return; }
+  }
+  // review + explicit current-revision confirmation
+  try {
+    const review = await fetchJson('/api/campaigns/' + cid + '/wizard');
+    const rev = review.current_revision;
+    const blockers = (review.gate_blockers || []).map(b => b.reason + (b.detail ? ': ' + b.detail : '')).join('\n');
+    const msg = 'Review — revision ' + rev + '\n' + (blockers ? 'Activation blockers:\n' + blockers + '\n\n' : 'Gate clear.\n\n')
+      + 'Type the revision number ' + rev + ' to confirm and request activation (sending stays OFF regardless):';
+    const confirmRev = prompt(msg, '');
+    if (confirmRev === null || parseInt(confirmRev, 10) !== rev) { showToast('Not activated — revision confirmation did not match'); renderCampaigns(); return; }
+    const res = await fetchJson('/api/campaigns/' + cid + '/wizard/complete', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ confirm_revision: rev }) });
+    if (res.activated) showToast('Campaign activated — sending remains OFF until separately enabled');
+    else showToast('Activation blocked: ' + JSON.stringify(res.gate ? res.gate.blockers : res.errors));
+    renderCampaigns();
+  } catch (e) { showToast(e.message); }
+};
