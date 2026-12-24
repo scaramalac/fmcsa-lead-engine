@@ -183,3 +183,75 @@ def test_duplicate_campaign_carries_no_enrollments_or_approvals(conn):
     assert conn.execute("SELECT count(*) FROM enrollments WHERE campaign_id=?", (c2,)).fetchone()[0] == 0
     link = conn.execute("SELECT * FROM campaign_workspace_link WHERE campaign_id=?", (c2,)).fetchone()
     assert link["lifecycle"] == "draft" and link["sending_enabled"] == 0
+
+
+def _setup_two(conn):
+    ids = ws.bootstrap_base_workspaces(conn, operator_email="owner@example.test")
+    for w in ids.values():
+        conn.execute("INSERT OR IGNORE INTO workspace_memberships(workspace_id,user_email,role,created_at) VALUES(?,?,?,?)",
+                     (w, "owner@example.test", "owner", ws.now_iso()))
+    conn.commit()
+    return ids
+
+
+def test_activation_blocked_until_revision_confirmed_and_workspace_ready(conn):
+    ids = _setup_two(conn)
+    cid = ws.create_campaign(conn, ids["cybersecurity"], "Sec", "security", "owner@example.test")
+    conn.commit()
+    # unconfigured workspace blocks
+    gate = ws.activation_gate(conn, cid, "owner@example.test", confirm_revision=1)
+    assert not gate["activatable"]
+    reasons = {b["reason"] for b in gate["blockers"]}
+    assert "workspace_unconfigured" in reasons and "never_approved" in reasons and "no_senders" in reasons
+    # configure workspace + approve revision 1
+    conn.execute("UPDATE workspaces SET configured=1, status='active' WHERE id=?", (ids["cybersecurity"],))
+    ws.approve_revision(conn, cid, 1, "owner@example.test")
+    # still blocked: no senders + no explicit confirmation
+    gate = ws.activation_gate(conn, cid, "owner@example.test", confirm_revision=None)
+    assert not gate["activatable"]
+    # add a workspace-owned sender
+    conn.execute("INSERT INTO sender_accounts(sender_email,label,workspace_id) VALUES('s@sec.example.test','sec',?)", (ids["cybersecurity"],))
+    sid = conn.execute("SELECT id FROM sender_accounts ORDER BY id DESC LIMIT 1").fetchone()["id"]
+    conn.execute("INSERT INTO campaign_sender_allowlist(campaign_id,sender_account_id,created_at) VALUES(?,?,?)", (cid, sid, ws.now_iso()))
+    conn.commit()
+    res = ws.activate_campaign(conn, cid, "owner@example.test", confirm_revision=1)
+    assert res["activated"] and res["sending_enabled"] is False
+    link = conn.execute("SELECT * FROM campaign_workspace_link WHERE campaign_id=?", (cid,)).fetchone()
+    assert link["lifecycle"] == "active" and link["sending_enabled"] == 0
+
+
+def test_editing_after_approval_invalidates_activation(conn):
+    ids = _setup_two(conn)
+    conn.execute("UPDATE workspaces SET configured=1, status='active' WHERE id=?", (ids["cybersecurity"],))
+    cid = ws.create_campaign(conn, ids["cybersecurity"], "Sec", "security", "owner@example.test")
+    conn.execute("INSERT INTO sender_accounts(sender_email,label,workspace_id) VALUES('s@sec.example.test','sec',?)", (ids["cybersecurity"],))
+    sid = conn.execute("SELECT id FROM sender_accounts ORDER BY id DESC LIMIT 1").fetchone()["id"]
+    conn.execute("INSERT INTO campaign_sender_allowlist(campaign_id,sender_account_id,created_at) VALUES(?,?,?)", (cid, sid, ws.now_iso()))
+    conn.commit()
+    ws.approve_revision(conn, cid, 1, "owner@example.test")
+    # critical edit bumps revision
+    nxt = ws.snapshot_revision(conn, cid, "owner@example.test")
+    assert nxt == 2
+    gate = ws.activation_gate(conn, cid, "owner@example.test", confirm_revision=2)
+    assert not gate["activatable"]
+    assert any(b["reason"] == "approval_stale" for b in gate["blockers"])
+    res = ws.activate_campaign(conn, cid, "owner@example.test", confirm_revision=2)
+    assert not res["activated"]
+    # confirming the wrong revision also blocks
+    ws.approve_revision(conn, cid, 2, "owner@example.test")
+    res = ws.activate_campaign(conn, cid, "owner@example.test", confirm_revision=1)
+    assert not res["activated"]
+    res = ws.activate_campaign(conn, cid, "owner@example.test", confirm_revision=2)
+    assert res["activated"]
+
+
+def test_pause_archive_restore_lifecycle(conn):
+    ids = _setup_two(conn)
+    cid = ws.create_campaign(conn, ids["truck-provider"], "R", "recruiting", "owner@example.test")
+    conn.commit()
+    assert ws.pause_campaign(conn, cid, "owner@example.test")["paused"]
+    assert ws.archive_campaign(conn, cid, "owner@example.test")["archived"]
+    link = conn.execute("SELECT * FROM campaign_workspace_link WHERE campaign_id=?", (cid,)).fetchone()
+    assert link["lifecycle"] == "archived" and link["sending_enabled"] == 0
+    res = ws.restore_campaign_to_draft(conn, cid, "owner@example.test")
+    assert res["lifecycle"] == "draft"  # never restores straight to active

@@ -4259,3 +4259,62 @@ async function renderOpsBanner(){
 }
 renderOpsBanner();
 setInterval(renderOpsBanner, 60000);
+
+// ---- round-5 B1: workspace/campaign switcher (server-validated context) ----
+var _wsSwitchToken = 0;
+async function loadWorkspaceSwitcher() {
+  var sel = document.getElementById('wsSelect');
+  if (!sel) return;
+  var tok = ++_wsSwitchToken;
+  try {
+    var res = await fetch('/api/workspaces');
+    if (!res.ok) { sel.innerHTML = '<option>Truck Provider / Owner-Operator Recruiting</option>'; return; }
+    var data = await res.json();
+    if (tok !== _wsSwitchToken) return; // stale response discarded (B1: simultaneous tabs)
+    var list = (data && data.workspaces) || [];
+    if (!list.length) { sel.innerHTML = '<option>Truck Provider / Owner-Operator Recruiting</option>'; return; }
+    var html = '';
+    list.forEach(function(w) {
+      var camps = w.campaigns || [];
+      if (!camps.length) {
+        html += '<option value="w' + w.id + ':">' + (w.name + (w.configured ? '' : ' (unconfigured)')) + '</option>';
+      }
+      camps.forEach(function(c) {
+        html += '<option value="w' + w.id + ':c' + c.id + '">' + w.name + ' / ' + c.name +
+                (c.lifecycle === 'draft' ? ' (draft)' : '') + '</option>';
+      });
+    });
+    sel.innerHTML = html;
+    var saved = '';
+    try { saved = localStorage.getItem('wsContext') || ''; } catch (e) {}
+    if (saved && sel.querySelector('option[value="' + saved + '"]')) sel.value = saved;
+    updateContextBadge();
+    sel.onchange = function() {
+      try { localStorage.setItem('wsContext', sel.value); } catch (e) {}
+      updateContextBadge();
+    };
+  } catch (e) {
+    sel.innerHTML = '<option>Truck Provider / Owner-Operator Recruiting</option>';
+  }
+}
+async function updateContextBadge() {
+  var sel = document.getElementById('wsSelect');
+  var badge = document.getElementById('wsContextBadge');
+  if (!sel || !badge) return;
+  var v = sel.value || '';
+  var m = v.match(/:c(\d+)$/);
+  if (!m) { badge.style.display = 'none'; return; }
+  try {
+    var res = await fetch('/api/campaigns/' + m[1] + '/context');
+    if (!res.ok) { badge.style.display = 'none'; return; }
+    var ctx = await res.json();
+    // server-validated context: lifecycle + audience from the authoritative source
+    badge.style.display = '';
+    var lc = (ctx.campaign && ctx.campaign.lifecycle) || 'draft';
+    badge.className = 'ws-badge ' + lc;
+    var aud = (ctx.audience && ctx.audience.active) || 0;
+    badge.textContent = lc.toUpperCase() + ' · ' + aud + ' enrolled' + (ctx.workspace && !ctx.workspace.configured ? ' · unconfigured' : '');
+  } catch (e) { badge.style.display = 'none'; }
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', loadWorkspaceSwitcher);
+else loadWorkspaceSwitcher();

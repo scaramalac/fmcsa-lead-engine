@@ -490,3 +490,145 @@ def logical_intent_id(campaign_id: int, enrollment_id: int, step: int, recipient
     raw = f"camp{campaign_id}:enr{enrollment_id}:step{step}:{(recipient or '').lower()}"
     import hashlib
     return "li_" + hashlib.sha256(raw.encode()).hexdigest()[:32]
+
+
+CRITICAL_FIELDS = ("purpose", "audience", "templates", "sender_route", "sequence")
+
+
+def snapshot_revision(conn: sqlite3.Connection, campaign_id: int, actor: str) -> int:
+    """Every material edit to a campaign snapshots a new revision and INVALIDATES any pending
+    approval — activation requires explicit confirmation of the CURRENT revision."""
+    link = conn.execute("SELECT * FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
+    if not link:
+        raise ValueError("campaign not found")
+    require_workspace_role(conn, int(link["workspace_id"]), actor, "campaign_manager")
+    row = conn.execute("SELECT max(revision) mr FROM campaign_versions WHERE campaign_id=?", (campaign_id,)).fetchone()
+    nxt = int((row["mr"] if row else 0) or 0) + 1
+    camp = conn.execute("SELECT * FROM campaigns WHERE id=?", (campaign_id,)).fetchone()
+    snap = {"name": camp["name"] if camp else "", "objective": camp["objective"] if camp else "",
+            "purpose": link["purpose"], "sequence_id": camp["sequence_id"] if camp else None,
+            "senders": campaign_senders(conn, campaign_id)}
+    ts = now_iso()
+    conn.execute(
+        "INSERT INTO campaign_versions(campaign_id,revision,snapshot_json,status,created_at) VALUES(?,?,?,?,?)",
+        (campaign_id, nxt, json.dumps(snap), "draft", ts),
+    )
+    # any approval of an older revision is void for activation — record nothing, the check
+    # at activation time compares revision numbers
+    conn.execute("UPDATE campaign_workspace_link SET updated_at=? WHERE campaign_id=?", (ts, campaign_id))
+    conn.commit()
+    return nxt
+
+
+def approve_revision(conn: sqlite3.Connection, campaign_id: int, revision: int, actor: str) -> dict:
+    """Explicit approval of a SPECIFIC revision. activating later requires confirming the
+    revision is still current — editing anything critical in between invalidates it."""
+    link = conn.execute("SELECT * FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
+    if not link:
+        raise ValueError("campaign not found")
+    require_workspace_role(conn, int(link["workspace_id"]), actor, "campaign_manager")
+    ver = conn.execute("SELECT * FROM campaign_versions WHERE campaign_id=? AND revision=?", (campaign_id, revision)).fetchone()
+    if not ver:
+        raise ValueError(f"revision {revision} not found — approval must name an exact revision")
+    ts = now_iso()
+    conn.execute("UPDATE campaign_versions SET status='approved', approved_by=?, approved_at=? WHERE id=?",
+                 (actor, ts, ver["id"]))
+    conn.execute("UPDATE campaign_workspace_link SET approved_revision=?, approval_confirmed_at=?, updated_at=? WHERE campaign_id=?",
+                 (revision, ts, ts, campaign_id))
+    conn.commit()
+    return {"approved_revision": revision, "approved_at": ts}
+
+
+def activation_gate(conn: sqlite3.Connection, campaign_id: int, actor: str,
+                    confirm_revision: int | None = None) -> dict:
+    """B1: starting delivery requires ALL of: draft lifecycle exited deliberately, workspace
+    configured+active, explicit confirmation of the CURRENT revision, at least one allowlisted
+    sender owned by the workspace. returns blockers as structured reasons — never raises for
+    ordinary policy failures. never inferred from a passing test or saved audience."""
+    out: dict = {"activatable": True, "blockers": []}
+    link = conn.execute("SELECT * FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
+    if not link:
+        return {"activatable": False, "blockers": [{"reason": "campaign_not_found"}]}
+    try:
+        require_workspace_role(conn, int(link["workspace_id"]), actor, "campaign_manager")
+    except PermissionError:
+        return {"activatable": False, "blockers": [{"reason": "insufficient_role"}]}
+    w = conn.execute("SELECT * FROM workspaces WHERE id=?", (link["workspace_id"],)).fetchone()
+    if not w or w["status"] != "active":
+        out["blockers"].append({"reason": "workspace_not_active", "detail": f"workspace status: {w['status'] if w else 'missing'}"})
+    if w and not int(w["configured"] or 0):
+        out["blockers"].append({"reason": "workspace_unconfigured", "detail": "domains, mailboxes and brand identity not configured"})
+    row = conn.execute("SELECT max(revision) mr FROM campaign_versions WHERE campaign_id=?", (campaign_id,)).fetchone()
+    current = int((row["mr"] if row else 0) or 0)
+    if link["approved_revision"] is None:
+        out["blockers"].append({"reason": "never_approved", "detail": "no revision ever approved"})
+    elif int(link["approved_revision"]) != current:
+        out["blockers"].append({"reason": "approval_stale", "detail": f"approved revision {link['approved_revision']} but current is {current} — edits invalidated it"})
+    if confirm_revision is not None and confirm_revision != current:
+        out["blockers"].append({"reason": "confirmation_mismatch", "detail": f"operator confirmed revision {confirm_revision} but current is {current}"})
+    senders = campaign_senders(conn, campaign_id)
+    if not senders:
+        out["blockers"].append({"reason": "no_senders", "detail": "no allowlisted sender identities for this campaign"})
+    else:
+        owned = 0
+        for sid in senders:
+            if sender_workspace_check(conn, campaign_id, sid):
+                owned += 1
+        if owned == 0:
+            out["blockers"].append({"reason": "no_workspace_owned_senders", "detail": "no allowlisted sender belongs to this workspace"})
+    out["activatable"] = not out["blockers"]
+    out["current_revision"] = current
+    return out
+
+
+def activate_campaign(conn: sqlite3.Connection, campaign_id: int, actor: str, confirm_revision: int) -> dict:
+    """The ONLY path from draft to active. requires explicit confirmation of the current
+    revision. even when active, SENDING stays off until the operator separately enables it —
+    activation merely makes the campaign eligible for deliberate send enablement."""
+    gate = activation_gate(conn, campaign_id, actor, confirm_revision=confirm_revision)
+    if not gate["activatable"]:
+        return {"activated": False, "gate": gate}
+    ts = now_iso()
+    conn.execute(
+        "UPDATE campaign_workspace_link SET lifecycle='active', updated_at=? WHERE campaign_id=?",
+        (ts, campaign_id),
+    )
+    conn.execute("UPDATE campaigns SET active=1, updated_at=? WHERE id=?", (ts, campaign_id))
+    conn.commit()
+    return {"activated": True, "sending_enabled": False, "note": "sending and auto-enrollment remain OFF until separately enabled by the operator"}
+
+
+def pause_campaign(conn: sqlite3.Connection, campaign_id: int, actor: str) -> dict:
+    link = conn.execute("SELECT * FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
+    if not link:
+        raise ValueError("campaign not found")
+    require_workspace_role(conn, int(link["workspace_id"]), actor, "campaign_manager")
+    ts = now_iso()
+    conn.execute("UPDATE campaign_workspace_link SET lifecycle='paused', updated_at=? WHERE campaign_id=?", (ts, campaign_id))
+    conn.commit()
+    return {"paused": True}
+
+
+def archive_campaign(conn: sqlite3.Connection, campaign_id: int, actor: str) -> dict:
+    """Archive preserves workspace ownership of all historical artifacts — replies and events
+    remain attributable after archiving. restore returns to DRAFT, never to active."""
+    link = conn.execute("SELECT * FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
+    if not link:
+        raise ValueError("campaign not found")
+    require_workspace_role(conn, int(link["workspace_id"]), actor, "campaign_manager")
+    ts = now_iso()
+    conn.execute("UPDATE campaign_workspace_link SET lifecycle='archived', sending_enabled=0, auto_enroll_enabled=0, updated_at=? WHERE campaign_id=?", (ts, campaign_id))
+    conn.execute("UPDATE campaigns SET active=0, updated_at=? WHERE id=?", (ts, campaign_id))
+    conn.commit()
+    return {"archived": True, "note": "historical artifacts remain attributed to this workspace; restore returns to draft"}
+
+
+def restore_campaign_to_draft(conn: sqlite3.Connection, campaign_id: int, actor: str) -> dict:
+    link = conn.execute("SELECT * FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
+    if not link:
+        raise ValueError("campaign not found")
+    require_workspace_role(conn, int(link["workspace_id"]), actor, "campaign_manager")
+    ts = now_iso()
+    conn.execute("UPDATE campaign_workspace_link SET lifecycle='draft', sending_enabled=0, auto_enroll_enabled=0, updated_at=? WHERE campaign_id=?", (ts, campaign_id))
+    conn.commit()
+    return {"restored": True, "lifecycle": "draft"}
