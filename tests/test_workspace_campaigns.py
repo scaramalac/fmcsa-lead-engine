@@ -317,3 +317,28 @@ def test_cross_workspace_suppression_applies_to_both(conn):
     assert r["blocked"] and r["scope"] == "global" and "complaint" in r["reason"]
     r = ws.cross_workspace_suppression_check(conn, "clean@example.test")
     assert not r["blocked"]
+
+
+def test_audience_preview_delta_readonly(conn):
+    conn.execute("ATTACH ':memory:' AS fmcsa")
+    conn.execute("""CREATE TABLE fmcsa.leads(dot_number TEXT, authority_status TEXT, email_address TEXT, phy_state TEXT, power_units TEXT)""")
+    conn.execute("INSERT INTO fmcsa.leads VALUES('D1','active','a@x.test','TX','2')")
+    conn.execute("INSERT INTO fmcsa.leads VALUES('D2','withdrawn','b@x.test','TX','1')")
+    conn.execute("INSERT INTO fmcsa.leads VALUES('D3','discontinued','c@x.test','CA','3')")
+    conn.execute("INSERT INTO fmcsa.leads VALUES('D4','','d@x.test','TX','1')")
+    conn.commit()
+    ids = _setup_two(conn)
+    cid = ws.create_campaign(conn, ids["truck-provider"], "R", "recruiting", "owner@example.test")
+    conn.commit()
+    ws.enroll_contact(conn, cid, "D1", "a@x.test", "owner@example.test")
+    prev = ws.audience_preview(conn, cid, {"statuses": ["active", "withdrawn"], "state": "tx"})
+    assert prev["unique_companies"] == 2  # D1 active + D2 withdrawn in TX
+    assert prev["delta"]["new_records"] == 1 and prev["delta"]["already_enrolled_active"] == 1
+    # discontinued is independently selectable (canonical 11)
+    prev = ws.audience_preview(conn, cid, {"statuses": ["discontinued"]})
+    assert prev["unique_companies"] == 1
+    # none-status selectable
+    prev = ws.audience_preview(conn, cid, {"statuses": ["none"]})
+    assert prev["unique_companies"] == 1
+    # read-only: enrollment count unchanged
+    assert conn.execute("SELECT count(*) FROM enrollments WHERE campaign_id=?", (cid,)).fetchone()[0] == 1

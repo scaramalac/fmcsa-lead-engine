@@ -718,3 +718,85 @@ def cross_workspace_suppression_check(conn: sqlite3.Connection, recipient: str) 
     except Exception:
         pass
     return out
+
+
+AUTHORITY_STATUSES = ("active", "pending", "inactive", "withdrawn", "revoked", "suspended",
+                      "discontinued", "cancelled", "unknown", "none", "other")
+
+
+def audience_preview(conn: sqlite3.Connection, campaign_id: int, filters: dict) -> dict:
+    """B4: audience construction preview per campaign — all 11 canonical authority statuses
+    as independent options, state/fleet/include-exclude filters. returns counts and a delta
+    preview: which records are NEW vs already enrolled vs changed since enrollment. changing
+    intake rules affects future intake only — this preview never mutates enrollments."""
+    link = conn.execute("SELECT workspace_id FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
+    if not link:
+        return {"error": "campaign_not_found"}
+    statuses = [s for s in (filters.get("statuses") or []) if s in AUTHORITY_STATUSES]
+    state = (filters.get("state") or "").strip().upper()
+    try:
+        min_pu = int(filters.get("min_power_units") or 0)
+        max_pu = int(filters.get("max_power_units") or 0)
+    except Exception:
+        min_pu, max_pu = 0, 0
+    where = ["1=1"]
+    params: list = []
+    if statuses:
+        clauses = []
+        for s in statuses:
+            if s == "none":
+                clauses.append("(coalesce(l.authority_status,'')='')")
+            elif s == "other":
+                clauses.append("""(lower(coalesce(l.authority_status,'')) NOT IN ('active','pending','inactive','withdrawn','revoked','suspended','discontinued','cancelled','unknown','')
+                                  AND coalesce(l.authority_status,'') != '')""")
+            else:
+                clauses.append("lower(coalesce(l.authority_status,''))=?")
+                params.append(s)
+        where.append("(" + " OR ".join(clauses) + ")")
+    if state:
+        where.append("upper(coalesce(l.phy_state,''))=?")
+        params.append(state)
+    try:
+        if min_pu:
+            where.append("cast(coalesce(nullif(l.power_units,''),'0') as integer) >= ?")
+            params.append(min_pu)
+        if max_pu:
+            where.append("cast(coalesce(nullif(l.power_units,''),'0') as integer) <= ?")
+            params.append(max_pu)
+    except Exception:
+        pass
+    sql = "SELECT l.dot_number, lower(coalesce(l.email_address,'')) em FROM fmcsa.leads l WHERE " + " AND ".join(where) + " LIMIT 50000"
+    try:
+        rows = conn.execute(sql, params).fetchall()
+    except Exception as exc:
+        return {"error": "audience_query_failed", "detail": str(exc)[:200]}
+    candidates = [(r["dot_number"], r["em"] or "") for r in rows]
+    enrolled_rows = conn.execute(
+        "SELECT dot_number, lower(contact_email) em, status FROM enrollments WHERE campaign_id=?",
+        (campaign_id,),
+    ).fetchall()
+    enrolled = {(r["dot_number"], r["em"]): r["status"] for r in enrolled_rows}
+    new_records, already, changed = 0, 0, 0
+    unique_companies = set()
+    unique_endpoints = set()
+    for dot, em in candidates:
+        unique_companies.add(dot)
+        if em:
+            unique_endpoints.add(em)
+        key = (dot, em)
+        if key in enrolled:
+            if enrolled[key] == "active":
+                already += 1
+            else:
+                changed += 1  # enrolled before but closed/paused — re-enrollment would be a new cycle
+        else:
+            new_records += 1
+    return {
+        "read_only": True,
+        "filters_applied": {"statuses": statuses, "state": state, "min_power_units": min_pu, "max_power_units": max_pu},
+        "unique_companies": len(unique_companies),
+        "unique_endpoints": len(unique_endpoints),
+        "candidates_evaluated": len(candidates),
+        "delta": {"new_records": new_records, "already_enrolled_active": already, "previously_enrolled_closed": changed},
+        "note": "changing intake rules affects future intake only — existing enrollments are never mutated by a preview",
+    }

@@ -7090,6 +7090,9 @@ def workspace_brand_for_token(conn, token: str) -> dict:
     return brand
 
 
+LEGACY_BRAND = {"name": "Truck Provider", "logo_top": "Truck", "logo_bottom": "Provider", "color": "#4f46e5"}
+
+
 def render_unsub_pages(brand: dict) -> tuple:
     name = brand.get("name") or "Truck Provider"
     top = brand.get("logo_top") or name
@@ -7098,6 +7101,7 @@ def render_unsub_pages(brand: dict) -> tuple:
     confirm = UNSUB_CONFIRM_PAGE_TEMPLATE.replace("{brand_name}", name).replace("{logo_top}", top).replace("{logo_bottom}", bottom).replace("{brand_color}", color)
     done = UNSUB_PAGE_TEMPLATE.replace("{brand_name}", name).replace("{logo_top}", top).replace("{logo_bottom}", bottom).replace("{brand_color}", color)
     return confirm, done
+
 
 
 UNSUB_CONFIRM_PAGE_TEMPLATE = """<!doctype html><html><head><title>Unsubscribe — {brand_name}</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>
@@ -7125,6 +7129,12 @@ p{color:#64748b;font-size:14px;line-height:1.6;margin:0;}
 </style></head><body><div class="card"><div class="logo">{logo_top}<span>{logo_bottom}</span></div><div class="check">&#10003;</div><h2>You've been unsubscribed</h2><p>{message}</p><div class="foot">You won't receive further emails from us. If this was a mistake, just reply to any previous email.</div></div></body></html>"""
 
 
+# legacy pre-rendered pages — the fallback when brand resolution itself is unavailable,
+# and the canonical Truck Provider rendering for legacy-owned content.
+UNSUB_CONFIRM_PAGE = UNSUB_CONFIRM_PAGE_TEMPLATE.replace("{brand_name}", "Truck Provider").replace("{logo_top}", "Truck").replace("{logo_bottom}", "Provider").replace("{brand_color}", "#4f46e5")
+UNSUB_PAGE = UNSUB_PAGE_TEMPLATE.replace("{brand_name}", "Truck Provider").replace("{logo_top}", "Truck").replace("{logo_bottom}", "Provider").replace("{brand_color}", "#4f46e5")
+
+
 @router.get("/api/unsub/{token}", response_class=HTMLResponse)
 def unsubscribe_get(token: str):
     # Stan's Dec 22 decision (supersedes Dec 11): GET/HEAD never change subscription state —
@@ -7142,10 +7152,12 @@ def unsubscribe_get(token: str):
             brand = workspace_brand_for_token(conn2, token)
         finally:
             conn2.close()
-        confirm_page, done_page = render_unsub_pages(brand)
+        try:
+            confirm_page, _done = render_unsub_pages(brand)
+        except Exception:
+            confirm_page = UNSUB_CONFIRM_PAGE  # brand rendering failed — legacy page still renders
         return HTMLResponse(confirm_page.replace("{token}", token))
-    _c, done_page = render_unsub_pages({"name": "Truck Provider", "logo_top": "Truck", "logo_bottom": "Provider", "color": "#4f46e5"})
-    return HTMLResponse(done_page.replace("{message}", "This unsubscribe link is invalid or has already been used."))
+    return HTMLResponse(UNSUB_PAGE.replace("{message}", "This unsubscribe link is invalid or has already been used."))
 
 
 def _unsub_kind_from_body(raw: bytes) -> str:
@@ -7168,10 +7180,13 @@ def unsubscribe_post(token: str, list_unsubscribe: str = Form(default="", alias=
     email = perform_unsubscribe(token, kind=kind)
     conn3 = connect()
     try:
-        brand = workspace_brand_for_token(conn3, token) if email else {"name": "Truck Provider", "logo_top": "Truck", "logo_bottom": "Provider", "color": "#4f46e5"}
+        brand = workspace_brand_for_token(conn3, token) if email else LEGACY_BRAND
     finally:
         conn3.close()
-    _c, done_page = render_unsub_pages(brand)
+    try:
+        _c, done_page = render_unsub_pages(brand)
+    except Exception:
+        done_page = UNSUB_PAGE
     if email:
         return HTMLResponse(done_page.replace("{message}", "The address associated with this link will no longer receive emails from us."))
     return HTMLResponse(done_page.replace("{message}", "This unsubscribe link is invalid or has already been used."))
