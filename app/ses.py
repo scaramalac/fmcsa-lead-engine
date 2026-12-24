@@ -10195,14 +10195,21 @@ def invalidate_inventory_cache(conn) -> None:
 
 
 @router.get("/api/ses/domain-health")
-def domain_health():
+def domain_health(workspace: str = ""):
     """Spec phase 8: consolidated per-domain deliverability health. Combines the daily
     auth-check cache (SPF/DKIM/DMARC against real SES selectors), per-domain bounce /
     complaint / unsubscribe rates from actual send events, controlled probe placement,
     monitoring confidence and concrete remediation. Read-only; never sends anything."""
     conn = connect()
     try:
-        rows = conn.execute("SELECT * FROM sender_accounts").fetchall()
+        wp = (workspace or "").strip()
+        if wp and wp != "all":
+            try:
+                rows = conn.execute("SELECT * FROM sender_accounts WHERE workspace_id=?", (int(wp),)).fetchall()
+            except Exception:
+                rows = []
+        else:
+            rows = conn.execute("SELECT * FROM sender_accounts").fetchall()
         domains: dict[str, dict] = {}
         for a in rows:
             em = (a["sender_email"] or "")

@@ -35,9 +35,9 @@ def fetch_bytes(url: str, timeout: int) -> bytes:
     for attempt in range(12):
         with httpx.Client(timeout=timeout, follow_redirects=True) as client:
             r = client.get(url)
-            if r.status_code == 429:
+            if r.status_code in (429, 500, 502, 503, 504):
                 wait = min(300, 20 * (attempt + 1))
-                log(f"429 throttled — waiting {wait}s before retry {attempt + 1}/12")
+                log(f"{r.status_code} throttled/unavailable — waiting {wait}s before retry {attempt + 1}/12")
                 _t.sleep(wait)
                 continue
             r.raise_for_status()
@@ -49,13 +49,35 @@ def download(refresh: bool = False) -> Path:
     if refresh or not CSV_PATH.exists():
         # power_units is text in the census; large fleets span 11..9000+ — take the
         # complement of the small-carrier cohort rather than enumerating every size.
+        # paged download: socrata 503s on very large single csv exports.
         where = (
             'classdef like "%AUTHORIZED FOR HIRE%" AND power_units is not null '
             'AND power_units not in("0","1","2","3","4","5","6","7","8","9","10","11","12","13","14")'
         )
-        url = resource_url(CENSUS_ID, "csv", {"$select": CENSUS_SELECT, "$where": where, "$limit": "2000000"})
-        log("downloading 15+ power-unit census cohort (large file — several minutes)")
-        CSV_PATH.write_bytes(fetch_bytes(url, 2400))
+        log("downloading 15+ power-unit census cohort (paged — several minutes)")
+        page_size = 50000
+        header_written = False
+        with open(CSV_PATH, "wb") as out:
+            offset = 0
+            while True:
+                params = {"$select": CENSUS_SELECT, "$where": where, "$limit": str(page_size),
+                          "$offset": str(offset), "$order": "dot_number"}
+                url = resource_url(CENSUS_ID, "csv", params)
+                chunk = fetch_bytes(url, 1200)
+                lines = chunk.split(b"\n", 1)
+                if not header_written:
+                    out.write(chunk if chunk.endswith(b"\n") else chunk + b"\n")
+                    header_written = True
+                    rows_in_page = chunk.count(b"\n") - 1
+                else:
+                    body = lines[1] if len(lines) > 1 else b""
+                    if body:
+                        out.write(body if body.endswith(b"\n") else body + b"\n")
+                    rows_in_page = chunk.count(b"\n") - 1
+                log(f"  page at offset {offset:,}: {rows_in_page:,} rows")
+                if rows_in_page < page_size:
+                    break
+                offset += page_size
     return CSV_PATH
 
 
