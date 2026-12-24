@@ -138,10 +138,12 @@ function params() {
 function currentWorkspaceId() {
   try {
     var el = document.getElementById('wsSelect');
-    if (el && el.value) {
-      var m = String(el.value).match(/^w(\d+)/);
-      if (m) return m[1];
+    var v = (el && el.value) ? String(el.value) : '';
+    if (!v) {
+      try { v = localStorage.getItem('wsContext') || ''; } catch (e2) {}
     }
+    var m = String(v).match(/^w(\d+)/);
+    if (m) return m[1];
   } catch (e) {}
   return '';
 }
@@ -2055,7 +2057,7 @@ function switchView(viewId, skipHash) {
     loadSesMessages();
     loadDueTasksStrip().catch(() => {});
     loadTodayPreview().catch(() => {});
-    fetch('/api/outreach/queue-summary').then(r => r.json()).then(s => {
+    fetch('/api/outreach/queue-summary' + (currentWorkspaceId() ? '?workspace=' + currentWorkspaceId() : '')).then(r => r.json()).then(s => {
       const el = $('queueSummary');
       if (!el) return;
       const stepBits = s.by_step.map(x => `<span class="qs-pill">step ${x.step}: <strong>${x.count}</strong></span>`).join('');
@@ -2783,8 +2785,10 @@ window.loadPostmaster = loadPostmaster;
         anchor.parentNode.insertBefore(host, anchor.nextSibling);
       }
       const data = await fetchJson('/api/workspaces');
-      const list = (data && data.workspaces) || [];
+      let list = (data && data.workspaces) || [];
       if (!list.length) { host.innerHTML = ''; return; }
+      const selWs = currentWorkspaceId();
+      if (selWs) list = list.filter(w => String(w.id) === String(selWs));
       let html = '<div class="crm-card" style="margin-top:12px"><div class="card-heading"><h3>Workspace campaigns</h3></div>';
       list.forEach(w => {
         html += '<div style="font-size:12px;font-weight:700;margin:8px 0 3px;color:' + esc(w.visual_color || '#4f46e5') + '">'

@@ -8637,17 +8637,18 @@ def placement_summary(conn: sqlite3.Connection) -> dict[str, Any]:
 
 
 @router.get("/api/ses/placement-probes")
-def placement_probes_history(page: int = 1, page_size: int = 25):
+def placement_probes_history(page: int = 1, page_size: int = 25, workspace: str = ""):
     """Full paginated probe history — ground-truth placement per sender identity."""
     conn = connect()
     try:
         page = max(1, int(page or 1))
         page_size = max(1, min(int(page_size or 25), 100))
-        total = conn.execute("SELECT count(*) FROM placement_probes").fetchone()[0] or 0
+        pws, pwp = workspace_replies_scope(conn, workspace, "sender_email")
+        total = conn.execute("SELECT count(*) FROM placement_probes WHERE 1=1" + pws, pwp).fetchone()[0] or 0
         rows_ = rows(
             conn,
-            "SELECT sender_email, result, folder, substr(sent_at,1,10) day, substr(sent_at,12,5) time, substr(coalesce(checked_at,''),12,5) checked_time FROM placement_probes ORDER BY id DESC LIMIT ? OFFSET ?",
-            (page_size, (page - 1) * page_size),
+            "SELECT sender_email, result, folder, substr(sent_at,1,10) day, substr(sent_at,12,5) time, substr(coalesce(checked_at,''),12,5) checked_time FROM placement_probes WHERE 1=1" + pws + " ORDER BY id DESC LIMIT ? OFFSET ?",
+            (*pwp, page_size, (page - 1) * page_size),
         )
         return {"rows": rows_, "total": total, "page": page, "page_size": page_size, "pages": max(1, (total + page_size - 1) // page_size)}
     finally:
@@ -8659,6 +8660,10 @@ def ses_analytics(period: str = "all", workspace: str = ""):
     since = _period_since(period)
     conn = connect()
     try:
+        if not legacy_workspace_view(workspace):
+            return {"totals": {}, "queue": {}, "funnel": {}, "per_template": [], "per_subject": [],
+                    "per_domain": [], "by_step": [], "by_state": [], "weekly": [], "by_hour": [],
+                    "workspace_empty": True, "period": period}
         aws_sql, aws_params = workspace_scope(conn, workspace)
         per_template = rows(
             conn,
@@ -9025,11 +9030,12 @@ def create_domain_identity(request: Request, payload: dict[str, Any]):
 
 
 @router.get("/api/ses/messages")
-def list_sent_messages(limit: int = 50):
+def list_sent_messages(limit: int = 50, workspace: str = ""):
     conn = connect()
     try:
         limit = max(1, min(limit, 200))
-        return {"rows": rows(conn, "SELECT sm.*, sa.sender_email sender_email FROM sent_messages sm LEFT JOIN sender_accounts sa ON sa.id=sm.sender_account_id ORDER BY sm.id DESC LIMIT ?", (limit,))}
+        mws, mp = workspace_scope(conn, workspace, "sm.sender_account_id")
+        return {"rows": rows(conn, "SELECT sm.*, sa.sender_email sender_email FROM sent_messages sm LEFT JOIN sender_accounts sa ON sa.id=sm.sender_account_id WHERE 1=1" + mws + " ORDER BY sm.id DESC LIMIT ?", (*mp, limit))}
     finally:
         conn.close()
 
@@ -9636,10 +9642,12 @@ def evaluate_campaign_stop_conditions(conn, now_ts: str | None = None) -> list[i
 
 
 @router.get("/api/ses/campaigns")
-def list_campaigns():
+def list_campaigns(workspace: str = ""):
     """Spec phase 12: campaign entities with live per-campaign funnel stats."""
     conn = connect()
     try:
+        if not legacy_workspace_view(workspace):
+            return {"campaigns": [], "workspace_empty": True}
         ensure_campaigns_schema(conn)
         rows_out = conn.execute("SELECT * FROM campaigns ORDER BY id DESC").fetchall()
         out = []
@@ -10646,15 +10654,17 @@ def ct_midnight_utc() -> str:
     return start
 
 @router.get("/api/ses/open-heatmap")
-def open_heatmap():
+def open_heatmap(workspace: str = ""):
     """Mailchimp STO foundation: human opens by hour-of-day (CT) and weekday, bot-filtered."""
     conn = connect()
     try:
+        hws, hp = workspace_scope(conn, workspace)
         rows_out = conn.execute(
             """
             SELECT opened_at FROM sent_messages
             WHERE opened_at IS NOT NULL AND coalesce(bot_open,0)=0 AND opened_at >= clockts('-45 days')
-            """
+            """ + hws,
+            hp,
         ).fetchall()
         # hour x weekday grid, times stored UTC — convert to CT (UTC-6 standard)
         grid = [[0] * 24 for _ in range(7)]
@@ -11060,7 +11070,7 @@ def api_ab_stats():
 
 
 @router.get("/api/ses/analytics-by-status")
-def analytics_by_status(days: int = 30):
+def analytics_by_status(days: int = 30, workspace: str = ""):
     conn = connect()
     try:
         if not FMCSA_DB_PATH.exists():
@@ -11087,9 +11097,9 @@ def analytics_by_status(days: int = 30):
                       sum(case when sm.complained_at is not null then 1 else 0 end) complaints,
                       sum(case when sm.replied_at is not null then 1 else 0 end) replies
                FROM sent_messages sm JOIN fmcsa.leads l ON l.dot_number = sm.dot_number
-               WHERE sm.status='sent' AND sm.created_at >= clockts(?)
+               WHERE sm.status='sent' AND sm.created_at >= clockts(?)""" + workspace_scope(conn, workspace, "sm.sender_account_id")[0] + """
                GROUP BY lower(coalesce(l.authority_status,''))""",
-            (cutoff,),
+            (cutoff, *workspace_scope(conn, workspace, "sm.sender_account_id")[1]),
         ).fetchall():
             sends = int(r["sends"] or 0)
             sk = _status_key(r["st"])
