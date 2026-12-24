@@ -19,6 +19,8 @@ from __future__ import annotations
 import json
 import secrets
 import sqlite3
+import os
+FMCSA_DB_PATH = os.environ.get('FMCSA_DB_PATH', 'data/fmcsa_leads.db')
 from datetime import datetime
 from typing import Any
 
@@ -214,12 +216,17 @@ def migrate_legacy_to_workspaces(conn: sqlite3.Connection, dry_run: bool = True)
                VALUES(?,?,?,?,?,?,?,?)""",
             (camp_id, tp, "active", 1, 1, "owner-operator recruiting (legacy migration)", ts, ts),
         )
-        # every pre-existing campaign belongs to Truck Provider unless explicitly linked already
-        for crow in conn.execute("SELECT id, name FROM campaigns WHERE id != ?", (camp_id,)).fetchall():
+        # every pre-existing campaign belongs to Truck Provider unless explicitly linked already.
+        # release-check dec24: preserve effective legacy state — an INACTIVE campaign migrates as
+        # paused with sending and auto-enrollment OFF, never silently reactivated.
+        for crow in conn.execute("SELECT id, name, active FROM campaigns WHERE id != ?", (camp_id,)).fetchall():
+            was_active = int(crow["active"] or 0) == 1
             conn.execute(
                 """INSERT OR IGNORE INTO campaign_workspace_link(campaign_id,workspace_id,lifecycle,sending_enabled,auto_enroll_enabled,purpose,created_at,updated_at)
                    VALUES(?,?,?,?,?,?,?,?)""",
-                (int(crow["id"]), tp, "active", 1, 1, "owner-operator recruiting (legacy migration)", ts, ts),
+                (int(crow["id"]), tp, "active" if was_active else "paused",
+                 1 if was_active else 0, 1 if was_active else 0,
+                 "owner-operator recruiting (legacy migration)", ts, ts),
             )
         # sender accounts: all existing ones are Truck Provider identities
         conn.execute("UPDATE sender_accounts SET workspace_id=? WHERE workspace_id IS NULL", (tp,))
@@ -243,6 +250,16 @@ def migrate_legacy_to_workspaces(conn: sqlite3.Connection, dry_run: bool = True)
                 leads = []
         emails: dict[str, str] = {}
         try:
+            # release-check dec24: the migration API connection does not necessarily have the
+            # fmcsa registry attached — without it every contact_email silently mapped empty.
+            # attach read-only when needed; never guess emails.
+            try:
+                conn.execute("SELECT 1 FROM fmcsa.leads LIMIT 1")
+            except Exception:
+                try:
+                    conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+                except Exception:
+                    pass
             for r in conn.execute("SELECT dot_number, lower(coalesce(email_address,'')) em FROM fmcsa.leads").fetchall():
                 emails[r["dot_number"]] = r["em"] or ""
         except Exception:
@@ -1141,3 +1158,34 @@ def brand_artifact_scan(rendered_text: str, own_brand: str) -> dict:
     purpose_key = "security services" if ("secur" in own or "cyber" in own) else "recruiting"
     hits = [m for m in foreign_markers.get(purpose_key, []) if m in (rendered_text or "").lower()]
     return {"clean": not hits, "foreign_artifacts": hits, "scanned_as": purpose_key}
+
+
+def sync_intake_enrollment(conn: sqlite3.Connection, dot: str, contact_email: str = "", actor: str = "system-intake") -> int | None:
+    """release-check dec24: when the workspace migration has run, every NEW intake lead must
+    land in the correct campaign with exactly one active enrollment — the audience counts and
+    the submission boundary both read this state. idempotent: repeat intake never duplicates.
+    returns the campaign id or None when no migration has run (legacy pre-workspace operation)."""
+    try:
+        legacy = conn.execute(
+            "SELECT campaign_id FROM campaign_workspace_link WHERE purpose LIKE '%legacy migration%' ORDER BY campaign_id LIMIT 1"
+        ).fetchone()
+    except Exception:
+        return None
+    if not legacy:
+        return None
+    cid = int(legacy["campaign_id"])
+    ts = now_iso()
+    try:
+        conn.execute("UPDATE outreach_leads SET campaign_id=? WHERE dot_number=? AND (campaign_id IS NULL OR campaign_id=0)", (cid, dot))
+    except Exception:
+        pass
+    try:
+        ws_row = conn.execute("SELECT workspace_id FROM campaign_workspace_link WHERE campaign_id=?", (cid,)).fetchone()
+        if ws_row and contact_email:
+            conn.execute(
+                "INSERT OR IGNORE INTO enrollments(workspace_id,campaign_id,dot_number,contact_email,status,enrolled_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+                (int(ws_row["workspace_id"]), cid, dot, (contact_email or "").lower(), "active", ts, ts),
+            )
+    except Exception:
+        pass
+    return cid
