@@ -3395,6 +3395,19 @@ def execute_authorized_submission(conn, settings, client, *, recipient: str, sub
             crow = conn.execute("SELECT campaign_id FROM outreach_leads WHERE dot_number=?", (dot_number,)).fetchone()
             if crow and crow["campaign_id"]:
                 campaign_id = int(crow["campaign_id"])
+            else:
+                # release-check dec24: migrated leads may carry their campaign identity in the
+                # enrollment ledger rather than the legacy lead row — resolve the correct
+                # campaign there before concluding none applies.
+                try:
+                    erow = conn.execute(
+                        "SELECT campaign_id FROM enrollments WHERE dot_number=? AND status IN ('active','positive') ORDER BY id DESC LIMIT 1",
+                        (dot_number,),
+                    ).fetchone()
+                    if erow and erow["campaign_id"]:
+                        campaign_id = int(erow["campaign_id"])
+                except Exception:
+                    pass
         except Exception:
             raise DispatchRefused("campaign_unknown: campaign state unreadable — fail closed")
     dec = dispatch_decision(conn, recipient=recipient, dot_number=dot_number,
@@ -3815,6 +3828,22 @@ def dispatch_decision(conn, recipient: str = "", dot_number: str = "", is_first_
         except Exception:
             # eligibility data unreadable — deny rather than guess (spec 01.2)
             return {"allow": False, "rule": "campaign_unknown", "reason": "campaign state unreadable", "next_eligible": None}
+        # release-check dec24 CRITICAL: the workspace lifecycle is authoritative at the final
+        # submission boundary — a portal pause/archive/draft must stop the worker, manual,
+        # retry and simultaneous paths identically. campaigns without any link are legacy
+        # pre-migration rows and keep their existing behavior.
+        try:
+            lrow = conn.execute("SELECT lifecycle, sending_enabled FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
+        except Exception:
+            lrow = "unreadable"
+        if lrow == "unreadable":
+            return {"allow": False, "rule": "workspace_unknown", "reason": "workspace link state unreadable — fail closed", "next_eligible": None}
+        if lrow is not None:
+            lc = (lrow["lifecycle"] or "").strip().lower()
+            if lc in ("paused", "archived", "draft"):
+                return {"allow": False, "rule": "workspace_" + lc, "reason": f"campaign {campaign_id} workspace lifecycle is {lc} — no submissions", "next_eligible": None}
+            if lc == "active" and not int(lrow["sending_enabled"] or 0):
+                return {"allow": False, "rule": "workspace_sending_off", "reason": f"campaign {campaign_id} sending disabled at workspace level", "next_eligible": None}
     # 3. recipient suppression — blocklist/unsubscribe/complaint/hard-bounce oracle
     if recipient:
         try:
@@ -4163,7 +4192,7 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     if not verdict["allow"]:
                         ts_ar = now_iso()
                         # hard stops (pause/hold/suppression/campaign) cancel; policy windows defer
-                        deferrable = verdict["rule"] in ("day_policy_first_touch", "day_policy_followup", "weekly_limit", "hold_first_touches", "hold_followups")
+                        deferrable = verdict["rule"] in ("day_policy_first_touch", "day_policy_followup", "weekly_limit", "hold_first_touches", "hold_followups", "campaign_paused", "workspace_paused", "workspace_archived", "workspace_draft", "workspace_sending_off")
                         if deferrable:
                             conn.execute("UPDATE send_queue SET status='pending',scheduled_at=substr(clockts('+1 day'),1,11)||'13:00:00Z',error=?,updated_at=? WHERE id=?", (verdict["rule"], ts_ar, claim["id"]))
                             conn.execute("UPDATE outreach_leads SET next_follow_up=substr(clockts('+1 day'),1,10),updated_at=? WHERE dot_number=? AND status IN ('queued','follow_up')", (ts_ar, claim["dot_number"]))
@@ -5471,6 +5500,11 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
                 if conn.execute("SELECT changes()").fetchone()[0] == 0:
                     continue
                 camp_id = assign_campaign(conn, dot, skey)
+                try:
+                    from app.workspaces import sync_intake_enrollment
+                    sync_intake_enrollment(conn, dot, em)
+                except Exception:
+                    pass
                 # spec 03: sequence resolution order — a valid explicit campaign sequence wins,
                 # then the permitted status mapping, then the approved default. an invalid explicit
                 # sequence never silently falls back: it produces a reviewable error event instead.
@@ -9625,15 +9659,30 @@ def create_campaign(payload: dict[str, Any], request: Request):
             raise HTTPException(status_code=422, detail="name required")
         ts = now_iso()
         cur = conn_ctx.execute(
-            "INSERT INTO campaigns(name,objective,statuses_include,statuses_exclude,min_fit,sequence_id,enrollment_limit,send_schedule,owner,active,version,created_at,updated_at,stop_conditions) VALUES(?,?,?,?,?,?,?,?,?,1,1,?,?,?)",
+            "INSERT INTO campaigns(name,objective,statuses_include,statuses_exclude,min_fit,sequence_id,enrollment_limit,send_schedule,owner,active,version,created_at,updated_at,stop_conditions) VALUES(?,?,?,?,?,?,?,?,?,0,1,?,?,?)",
             (name, payload.get("objective") or "", ",".join(payload.get("statuses_include") or []) if isinstance(payload.get("statuses_include"), list) else (payload.get("statuses_include") or ""),
              ",".join(payload.get("statuses_exclude") or []) if isinstance(payload.get("statuses_exclude"), list) else (payload.get("statuses_exclude") or ""),
              payload.get("min_fit") or "", payload.get("sequence_id"), payload.get("enrollment_limit"),
              payload.get("send_schedule") or "", payload.get("owner") or "", ts, ts,
              json.dumps(payload.get("stop_conditions")) if payload.get("stop_conditions") else ""),
         )
+        # release-check dec24 CRITICAL: the legacy creation route can never silently activate.
+        # every new campaign starts as an INACTIVE workspace-linked draft — no sending, no
+        # auto-enrollment, no approval. activation is exclusively the wizard/review flow.
+        try:
+            from app.workspaces import bootstrap_base_workspaces, ensure_workspace_schema
+            ensure_workspace_schema(conn_ctx)
+            ws_ids = bootstrap_base_workspaces(conn_ctx)
+            wid = int(payload.get("workspace_id") or 0) or int(ws_ids["truck-provider"])
+            conn_ctx.execute(
+                """INSERT OR IGNORE INTO campaign_workspace_link(campaign_id,workspace_id,lifecycle,sending_enabled,auto_enroll_enabled,purpose,created_at,updated_at)
+                   VALUES(?,?,?,?,?,?,?,?)""",
+                (int(cur.lastrowid), wid, "draft", 0, 0, (payload.get("objective") or "")[:120], ts, ts),
+            )
+        except Exception as _wle:
+            print(f"WORKSPACE LINK ERROR (campaign created inactive regardless): {_wle}", flush=True)
         conn_ctx.commit()
-        return {"ok": True, "id": cur.lastrowid}
+        return {"ok": True, "id": cur.lastrowid, "lifecycle": "draft", "active": False}
     finally:
         conn_ctx.close()
 
@@ -10605,12 +10654,39 @@ def open_heatmap():
         conn.close()
 
 
+
+def workspace_scope(conn: sqlite3.Connection, workspace_param: str, column: str = "sender_account_id") -> tuple[str, list]:
+    """Multi-workspace data separation: returns (sql_fragment, params) filtering
+    workspace-attributed rows to the SELECTED workspace's sender identities.
+    '' or 'all' -> no filtering (aggregate view). A workspace with no senders matches
+    nothing — cybersecurity never sees truck provider's data and vice versa.
+    rows with NULL attribution predate the workspace system and belong to the legacy
+    truck-provider operation — included only for workspace 1."""
+    wp = (workspace_param or "").strip()
+    if not wp or wp == "all":
+        return "", []
+    try:
+        wid = int(wp)
+    except Exception:
+        return "", []
+    try:
+        ids = [int(r[0]) for r in conn.execute("SELECT id FROM sender_accounts WHERE workspace_id=?", (wid,)).fetchall()]
+    except Exception:
+        ids = []
+    if not ids:
+        return f" AND 1=0", []  # no senders in this workspace — nothing is attributable to it
+    placeholders = ",".join("?" * len(ids) for _ in [0]) if False else ",".join(["?"] * len(ids))
+    if wid == 1:
+        return f" AND ({column} IN ({placeholders}) OR {column} IS NULL)", ids
+    return f" AND {column} IN ({placeholders})", ids
+
 @router.get("/api/ses/period-stats")
-def period_stats(period: str = "today"):
+def period_stats(period: str = "today", workspace: str = ""):
     conn = connect()
     try:
         if FMCSA_DB_PATH.exists():
             ensure_fmcsa_attached(conn)
+        ws_sql, ws_params = workspace_scope(conn, workspace)
         offset_hours = round((datetime.now() - datetime.utcnow()).total_seconds() / 3600)
         def ct_midnight(d: date) -> str:
             return (datetime(d.year, d.month, d.day) - timedelta(hours=offset_hours)).isoformat(timespec="seconds") + "Z"
@@ -10639,9 +10715,9 @@ def period_stats(period: str = "today"):
             SELECT count(*) sent,
                    sum(case when replied_at is not null then 1 else 0 end) replied,
                    sum(case when bounced_at is not null then 1 else 0 end) bounced
-            FROM sent_messages WHERE status='sent' AND created_at>=? AND created_at<?
+            FROM sent_messages WHERE status='sent' AND created_at>=? AND created_at<?""" + ws_sql + """
             """,
-            (since, until or "2999-01-01"),
+            (since, until or "2999-01-01", *ws_params),
         ).fetchone()
         # opens/clicks counted by when they HAPPENED (a click today on a send from
         # yesterday still counts as today's activity), human opens only
