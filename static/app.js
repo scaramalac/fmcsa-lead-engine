@@ -168,7 +168,16 @@ async function fetchJson(url, options) {
 async function loadStats() {
   try {
     const s = await fetchJson('/api/stats');
-    const cards = [
+    const widNow = (typeof currentWorkspaceId === 'function') ? currentWorkspaceId() : '';
+    const bigFleet = widNow && widNow !== '1';
+    const cards = bigFleet ? [
+      ['Large fleets indexed', fmtNum(s.fleet_15plus || 0), `15+ truck carriers · ${fmtNum(s.total_leads)} total in registry`],
+      ['50+ truck fleets', fmtNum(s.fleet_50plus || 0), 'Cybersecurity target audience'],
+      ['50+ with email', fmtNum(s.fleet_50plus_email || 0), 'Reachable by email today'],
+      ['15+ with email', fmtNum(s.fleet_15plus_email || 0), 'Expanded audience'],
+      ['Email + phone', fmtNum(s.email_phone), `${fmtNum(s.email_cell)} also have cell`],
+      ['Active authority', fmtNum(s.active_authority), `${fmtNum(s.states)} states represented`],
+    ] : [
       ['Carriers indexed', fmtNum(s.fleet_1_5), `single-truck carriers · ${fmtNum(s.total_leads)} total in registry`],
       ['Newest 3 months', fmtNum(s.new_3m), 'Cumulative qualifying-date cohort'],
       ['Last 6 months', fmtNum(s.new_6m), 'Cumulative qualifying-date cohort'],
