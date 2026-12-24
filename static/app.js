@@ -1539,8 +1539,9 @@ async function loadSesReplies() {
           <button class="button secondary reply-compose" data-id="${r.id}">Reply ✎</button>
           <button class="button secondary reply-ai-draft" data-id="${r.id}">AI draft</button>
         </div>
-        <div class="reply-compose-box hidden" data-id="${r.id}">
-          <textarea rows="4" placeholder="Write your reply — it threads into the same email conversation, sent from the same address they know…"></textarea>
+        <div class="reply-compose-box${r.positive_unworked && r.drafted_reply ? '' : ' hidden'}" data-id="${r.id}">
+          ${r.positive_unworked && r.drafted_reply ? '<div class="muted" style="font-size:12px;margin-bottom:4px">AI draft ready — review, edit if needed, send:</div>' : ''}
+          <textarea rows="4" placeholder="Write your reply — it threads into the same email conversation, sent from the same address they know…">${r.positive_unworked && r.drafted_reply ? esc(r.drafted_reply) : ''}</textarea>
           <div class="form-actions"><button class="button primary reply-send" data-id="${r.id}">Send reply</button><button class="button secondary reply-redraft" data-id="${r.id}" type="button">Regenerate ⟳</button><span class="reply-send-status muted"></span></div>
         </div>
       </div>`).join('');
@@ -3202,8 +3203,12 @@ async function loadInbox() {
     const q = inboxSearch.toLowerCase();
     rows = rows.filter(r => ((r.sender || '') + (r.subject || '') + (r.snippet || '') + (r.company_name || '')).toLowerCase().includes(q));
   }
-  // needs-reply: oldest waiting first
-  if (inboxFilter === 'needs') rows.sort((a, b) => ((b.positive_unworked || 0) - (a.positive_unworked || 0)) || (a.created_at || '').localeCompare(b.created_at || ''));
+  // operator-selectable sort (dec 23 stan): newest-first default everywhere; 'waiting longest'
+  // keeps the positive-first-then-oldest triage order for speed-to-lead work.
+  const sortMode = (document.getElementById('inboxSort') || {}).value || 'newest';
+  if (sortMode === 'waiting') rows.sort((a, b) => ((b.positive_unworked || 0) - (a.positive_unworked || 0)) || (a.created_at || '').localeCompare(b.created_at || ''));
+  else if (sortMode === 'oldest') rows.sort((a, b) => (a.created_at || '').localeCompare(b.created_at || ''));
+  else if (sortMode === 'company') rows.sort((a, b) => (a.company_name || a.sender || '').localeCompare(b.company_name || b.sender || '') || (b.created_at || '').localeCompare(a.created_at || ''));
   else rows.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
 
   if (!rows.length) {
@@ -3263,8 +3268,18 @@ async function selectInboxThread(id, skipListRefresh) {
       <button class="button secondary" id="threadDraftBtn" type="button">AI draft</button>
       ${r.dot_number ? `<button class="button secondary" id="threadTaskBtn" type="button">+ Task</button>` : ''}
       ${r.dot_number ? `<button class="button secondary" id="threadOpenLeadBtn" type="button">Open lead</button>` : ''}
+      ${r.dot_number ? `<button class="button secondary" id="threadLogCallBtn" type="button">Log call</button>` : ''}
       <button class="button secondary danger" id="threadDncBtn" type="button">Do not contact</button>
     </div>
+    ${r.dot_number ? `<div id="callLogBox" class="hidden" style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0;padding:8px;border:1px solid var(--border,#333);border-radius:8px">
+      <span class="muted" style="font-size:12px;align-self:center">Call outcome:</span>
+      <button class="button secondary small call-outcome" data-outcome="called — interested" data-status="interested">Interested</button>
+      <button class="button secondary small call-outcome" data-outcome="called — no answer" data-status="">No answer</button>
+      <button class="button secondary small call-outcome" data-outcome="called — call back later" data-status="">Call back later</button>
+      <button class="button secondary small call-outcome" data-outcome="called — not interested" data-status="not_interested">Not interested</button>
+      <button class="button secondary small call-outcome" data-outcome="called — wrong number" data-status="">Wrong number</button>
+      <span id="callLogStatus" class="muted" style="font-size:12px;align-self:center"></span>
+    </div>` : ''}
     <div class="thread-reply">
       <textarea id="threadReplyBox" rows="4" placeholder="Write a reply… (or generate an AI draft)"></textarea>
       <div style="display:flex;gap:8px;margin-top:6px"><button class="button primary" id="threadSendBtn" type="button">Send reply</button><span id="threadSendStatus" class="muted" style="align-self:center"></span></div>
@@ -3276,6 +3291,19 @@ async function selectInboxThread(id, skipListRefresh) {
         <div style="display:flex;gap:6px"><input id="smsInput" type="text" maxlength="300" placeholder="Text the carrier…" style="flex:1;padding:6px;border:1px solid var(--border,#444);border-radius:6px;background:var(--panel,#111);color:inherit"><button class="button secondary small" id="smsSendBtn" type="button">Send SMS</button></div>
       </div>
     </div>` : ''}`;
+  // speed-to-lead: positive replies with a ready AI draft open with the draft pre-filled —
+  // the operator reviews/edits and hits Send, no extra clicks. never auto-sends.
+  if (r.positive_unworked && (r.drafted_reply || '').trim()) {
+    const box = $('threadReplyBox');
+    if (box && !box.value.trim()) {
+      box.value = r.drafted_reply;
+      const hint = document.createElement('div');
+      hint.className = 'muted';
+      hint.style.cssText = 'font-size:12px;margin-top:4px';
+      hint.textContent = 'AI draft pre-filled — review, edit if needed, send.';
+      box.parentElement && box.parentElement.insertBefore(hint, box);
+    }
+  }
   const scroller = thread.querySelector('.thread-scroll');
   if (scroller) scroller.scrollTop = scroller.scrollHeight;
   if (window.innerWidth <= 900) thread.scrollIntoView({ block: 'start', behavior: 'smooth' });
@@ -3373,6 +3401,23 @@ async function selectInboxThread(id, skipListRefresh) {
     } catch (e) { showError(e.message); }
   });
 
+  $('threadLogCallBtn')?.addEventListener('click', () => {
+    $('callLogBox')?.classList.toggle('hidden');
+  });
+  document.querySelectorAll('.call-outcome').forEach(btn => btn.addEventListener('click', async () => {
+    const st = $('callLogStatus');
+    try {
+      btn.disabled = true;
+      const payload = {event_type: 'call_outcome', notes: btn.dataset.outcome, last_contacted_at: new Date().toISOString().slice(0,10)};
+      if (btn.dataset.status) payload.status = btn.dataset.status;
+      await postJson('/api/outreach/leads/' + encodeURIComponent(r.dot_number) + '/events', payload);
+      if (st) st.textContent = 'logged ✓';
+      showToast('Call logged: ' + btn.dataset.outcome);
+      setTimeout(() => $('callLogBox')?.classList.add('hidden'), 900);
+    } catch (e) { showError(e.message); }
+    finally { btn.disabled = false; }
+  }));
+
   // side panel: lead details
   const side = $('inboxSide');
   if (r.dot_number && /^\d+$/.test(String(r.dot_number))) {
@@ -3387,7 +3432,9 @@ async function selectInboxThread(id, skipListRefresh) {
         <div class="side-row"><span>Stage</span>${esc(lead.outreach_status || 'not in outreach')}</div>
         ${lead.duplicate_of ? `<div class="side-row"><span class="dup-badge">Duplicate of DOT ${esc(lead.duplicate_of)}</span></div>` : ''}
         ${lead.paused_until ? `<div class="side-row"><span class="paused-badge">Paused until ${esc(String(lead.paused_until).slice(0, 10))} — out of office</span></div>` : ''}
-        <div class="side-row"><span>Opens</span>${r.opens || 0} of ${r.sends || 0} sent</div>`;
+        ${lead.sequence_id ? `<div class="side-row"><span>Funnel</span>step ${Number(lead.current_step || 0)}${lead.next_follow_up ? ' · next ' + esc(String(lead.next_follow_up).slice(0, 10)) : ''}</div>` : ''}
+        <div class="side-row"><span>Opens</span>${r.opens || 0} of ${r.sends || 0} sent</div>
+        <div class="side-row" style="margin-top:8px"><a href="#leads/search" onclick="openDetail('${esc(String(r.dot_number))}');return false" style="font-size:12px">Open full CRM record →</a></div>`;
     } catch (e) {
       side.innerHTML = '<div class="empty">Lead details unavailable.</div>';
     }
@@ -3500,6 +3547,28 @@ async function loadAutomationSettings() {
         window._ssLoadProfiles && window._ssLoadProfiles();
       }
     } catch (e) { /* additive */ }
+    // permission import console (release audit 3): operator-facing controlled workflow —
+    // paste JSON records, preview validation/dedupe, then commit. primary-admin only server-side.
+    try {
+      const panel = $('targetingPanel');
+      if (panel && !$('permImportPanel')) {
+        const d = document.createElement('div');
+        d.id = 'permImportPanel';
+        d.style.margin = '10px 0';
+        d.innerHTML = `<details><summary style="cursor:pointer;font-weight:600;font-size:12px">permission import — record verified affirmative consent <span class="muted" style="font-weight:400;font-size:10px">(strict intake requires affirmative records; nothing is ever inferred)</span></summary>
+          <div style="margin-top:6px">
+            <div class="muted" style="font-size:10px;margin-bottom:3px">paste JSON array — each record: {"contact","source","proof_ref","effective_ts","expiry_ts"?, "channel"?, "purpose"?} — proof reference is REQUIRED for every row</div>
+            <textarea id="permImportInput" class="input" style="width:100%;height:80px;font-family:monospace;font-size:10px" placeholder='[{"contact":"carrier@example.com","source":"phone-verification","proof_ref":"call-log-881","effective_ts":"2026-12-22T00:00:00Z"}]'></textarea>
+            <div style="display:flex;gap:6px;margin-top:4px">
+              <button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._permImportPreview()">preview</button>
+              <button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._permImportCommit()">commit</button>
+              <span id="permImportOut" class="muted" style="font-size:11px"></span>
+            </div>
+            <div id="permImportDetail" style="font-size:10px;margin-top:4px;font-family:monospace;white-space:pre-wrap;max-height:150px;overflow:auto"></div>
+          </div></details>`;
+        panel.appendChild(d);
+      }
+    } catch (e) { /* additive */ }
     // allocation simulator (spec phase 3): dry-run requested-vs-effective per status
     try {
       const sim = await fetchJson('/api/ses/allocation-simulator');
@@ -3526,28 +3595,6 @@ async function loadAutomationSettings() {
           + `<button class="button secondary" style="padding:1px 8px;font-size:11px" onclick="window._simWhatif()">simulate</button></div>`;
         // prefill with current shares
         (sim.keys||[]).forEach(k => { const inp = document.getElementById('sim_' + k.key); if (inp && !inp.value) inp.value = k.requested_pct; });
-      }
-    } catch (e) { /* additive */ }
-    // permission import console (release audit 3): operator-facing controlled workflow —
-    // paste JSON records, preview validation/dedupe, then commit. primary-admin only server-side.
-    try {
-      const panel = $('targetingPanel');
-      if (panel && !$('permImportPanel')) {
-        const d = document.createElement('div');
-        d.id = 'permImportPanel';
-        d.style.margin = '10px 0';
-        d.innerHTML = `<details><summary style="cursor:pointer;font-weight:600;font-size:12px">permission import — record verified affirmative consent <span class="muted" style="font-weight:400;font-size:10px">(strict intake requires affirmative records; nothing is ever inferred)</span></summary>
-          <div style="margin-top:6px">
-            <div class="muted" style="font-size:10px;margin-bottom:3px">paste JSON array — each record: {"contact","source","proof_ref","effective_ts","expiry_ts"?, "channel"?, "purpose"?} — proof reference is REQUIRED for every row</div>
-            <textarea id="permImportInput" class="input" style="width:100%;height:80px;font-family:monospace;font-size:10px" placeholder='[{"contact":"carrier@example.com","source":"phone-verification","proof_ref":"call-log-881","effective_ts":"2026-12-22T00:00:00Z"}]'></textarea>
-            <div style="display:flex;gap:6px;margin-top:4px">
-              <button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._permImportPreview()">preview</button>
-              <button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._permImportCommit()">commit</button>
-              <span id="permImportOut" class="muted" style="font-size:11px"></span>
-            </div>
-            <div id="permImportDetail" style="font-size:10px;margin-top:4px;font-family:monospace;white-space:pre-wrap;max-height:150px;overflow:auto"></div>
-          </div></details>`;
-        panel.appendChild(d);
       }
     } catch (e) { /* additive */ }
     if ($('aqShareActive')) $('aqShareActive').value = m.aq_share_active || 70;
@@ -3724,6 +3771,14 @@ function wireInbox() {
     inboxSelected = null;
     loadInbox().catch(() => {});
   }));
+  const inboxSortEl = $('inboxSort');
+  if (inboxSortEl) {
+    try { inboxSortEl.value = localStorage.getItem('inboxSort') || 'newest'; } catch (e) {}
+    inboxSortEl.addEventListener('change', () => {
+      try { localStorage.setItem('inboxSort', inboxSortEl.value); } catch (e) {}
+      renderInboxList();
+    });
+  }
   $('inboxSearch')?.addEventListener('input', e => {
     inboxSearch = e.target.value.trim();
     loadInbox().catch(() => {});
@@ -3964,11 +4019,36 @@ async function loadStatusAnalytics() {
     const apDays = {today: 1, last7: 7, week: 7, month: 31, all: 3650}[($('anaPeriod') && $('anaPeriod').value) || 'all'] || 30;
     const d = await fetchJson('/api/ses/analytics-by-status?days=' + apDays);
     if (!d.rows || !d.rows.length) { host.innerHTML = '<div class="empty">No sends in the last 30 days yet.</div>'; return; }
-    host.innerHTML = '<table class="data-table"><thead><tr><th>Status</th><th>Sends</th><th>Bounces</th><th>Complaints</th><th>Replies</th><th>Positive</th><th>Bounce %</th><th>Reply %</th></tr></thead><tbody>' +
-      d.rows.map(r => `<tr><td>${esc(r.status)}</td><td>${r.sends}</td><td>${r.bounces}</td><td>${r.complaints}</td><td>${r.replies}</td><td>${r.positive}</td><td style="color:${r.bounce_rate > 3 ? 'var(--red,#c00)' : 'inherit'}">${r.bounce_rate}%</td><td>${r.reply_rate}%</td></tr>`).join('') +
+    host.innerHTML = '<table class="data-table"><thead><tr><th>Status</th><th>Sends</th><th>Bounces</th><th>Complaints</th><th>Replies</th><th>Positive</th><th>Pos/100</th><th>Bounce %</th><th>Reply %</th></tr></thead><tbody>' +
+      d.rows.map(r => `<tr><td>${esc(r.status)}</td><td>${r.sends}</td><td>${r.bounces}</td><td>${r.complaints}</td><td>${r.replies}</td><td>${r.positive}</td><td style="color:${r.positive_rate > 0 ? 'var(--green,#0a0)' : 'inherit'};font-weight:600">${r.positive_rate || 0}%</td><td style="color:${r.bounce_rate > 3 ? 'var(--red,#c00)' : 'inherit'}">${r.bounce_rate}%</td><td>${r.reply_rate}%</td></tr>`).join('') +
       '</tbody></table>';
   } catch (e) { host.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
 }
+
+async function loadSenderHealth() {
+  const host = $('senderHealth');
+  if (!host) return;
+  try {
+    const d = await fetchJson('/api/sender-health');
+    if (!d.senders || !d.senders.length) { host.innerHTML = '<div class="empty">No sender accounts configured.</div>'; return; }
+    const thrColor = s => s === 'above-0.3-danger' ? 'var(--red,#c00)' : s === 'above-0.1-warning' ? 'var(--amber,#b80)' : 'inherit';
+    const rows = d.senders.map(s => {
+      const w = s.d30 || {};
+      const rate = w.complaint_rate;
+      return `<tr>
+        <td>${esc(s.label || s.sender_email)}${s.enabled ? '' : ' <span class="muted">(off)</span>'}${s.throttled_until ? ' <span style="color:var(--amber,#b80)" title="throttled">⏸</span>' : ''}</td>
+        <td>${w.sends != null ? Number(w.sends).toLocaleString() : '—'}</td>
+        <td style="color:${w.bounce_rate > 3 ? 'var(--red,#c00)' : 'inherit'}">${w.bounce_rate != null ? w.bounce_rate + '%' : '—'}</td>
+        <td style="color:${thrColor(w.complaint_threshold_state)};font-weight:${w.complaint_threshold_state && w.complaint_threshold_state.startsWith('above') ? 600 : 400}">${rate != null ? rate + '%' : '—'}</td>
+        <td>${w.unsubscribes != null ? w.unsubscribes : '—'}</td>
+        <td>${w.replies != null ? w.replies : '—'}</td>
+      </tr>`;
+    }).join('');
+    host.innerHTML = '<table class="data-table"><thead><tr><th>Sender</th><th>Sends 30d</th><th>Bounce</th><th>Complaint</th><th>Unsub</th><th>Replies</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+      '<div class="muted" style="font-size:12px;margin-top:6px">complaint targets: below 0.1% (gmail) — 0.3%+ is danger. no delivery event = delivery unknown, never assumed.</div>';
+  } catch (e) { host.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+loadSenderHealth();
 
 async function loadStatusCounts() {
   const el = $('statusCountsStrip');

@@ -142,3 +142,138 @@ def test_positive_control_next_step_sends(prepared):
     a.db.commit()
     a.s.process_send_queue(1)
     assert a.calls == [EMAIL, EMAIL], a.calls  # the DIFFERENT step handoff succeeds
+
+
+def test_real_worker_vs_worker_concurrent_dispatch(audit, monkeypatch):
+    """dec23 audit 1B hardening: TWO REAL process_send_queue calls racing on separate database
+    connections — not a SQL-claim simulation. at most one provider handoff total, and the
+    logical-identity ledger shows exactly one accepted attempt."""
+    a = audit
+    a.prepare()
+    a.db.execute("UPDATE send_queue SET scheduled_at='2001-01-01T00:00:00Z' WHERE status='pending'")
+    a.db.commit()
+    import threading
+    lock = threading.Lock()
+    real_calls = []
+
+    class ThreadProvider:
+        def send_email(self, **kw):
+            with lock:
+                real_calls.append(kw["Destination"]["ToAddresses"][0])
+            return {"MessageId": f"race-{len(real_calls)}"}
+
+    monkeypatch.setattr(a.s, "ses_client", lambda *x, **k: ThreadProvider())
+    monkeypatch.setattr(a.s, "mail_client", lambda *x, **k: ThreadProvider())
+    errors = []
+
+    def run_worker():
+        try:
+            a.s.process_send_queue(1)
+        except Exception as e:
+            # sqlite contention errors are acceptable — duplicate handoff is not
+            errors.append(str(e)[:120])
+
+    t1 = threading.Thread(target=run_worker)
+    t2 = threading.Thread(target=run_worker)
+    t1.start(); t2.start(); t1.join(timeout=60); t2.join(timeout=60)
+    assert len(real_calls) <= 1, f"duplicate provider handoff under real concurrency: {real_calls}"
+    if real_calls:
+        n_accepted = a.db.execute("SELECT count(*) FROM send_attempts WHERE outcome='accepted'").fetchone()[0]
+        assert n_accepted == 1, n_accepted
+
+
+def test_manual_sendnow_vs_worker_race(audit, monkeypatch):
+    """dec23 audit 1B: manual versus worker — an operator's manual send of the same step racing
+    the worker produces at most one handoff. the loser's path must refuse or dedupe, never dial twice."""
+    a = audit
+    a.prepare()
+    a.db.execute("UPDATE send_queue SET scheduled_at='2001-01-01T00:00:00Z' WHERE status='pending'")
+    a.db.commit()
+    import threading
+    lock = threading.Lock()
+    real_calls = []
+
+    class ThreadProvider:
+        def send_email(self, **kw):
+            with lock:
+                real_calls.append(kw["Destination"]["ToAddresses"][0])
+            return {"MessageId": f"mvw-{len(real_calls)}"}
+
+    monkeypatch.setattr(a.s, "ses_client", lambda *x, **k: ThreadProvider())
+    monkeypatch.setattr(a.s, "mail_client", lambda *x, **k: ThreadProvider())
+
+    row = a.db.execute("SELECT * FROM send_queue WHERE status='pending'").fetchone()
+    lid = row["logical_id"] if "logical_id" in row.keys() else ""
+
+    def run_worker():
+        try:
+            a.s.process_send_queue(1)
+        except Exception:
+            pass
+
+    def run_manual():
+        try:
+            # the manual path: unified handoff for the same logical step on a separate connection
+            conn2 = a.s.connect()
+            try:
+                settings2 = a.s.ses_settings(conn2)
+                a.s.execute_authorized_submission(
+                    conn2, settings2, ThreadProvider(),
+                    recipient=row["recipient"], subject=row["subject"], body=row["body"],
+                    queue_id=int(row["id"]), dot_number=row["dot_number"],
+                    is_first_touch=int(row["step_order"] or 1) <= 1,
+                    logical_id=lid or "",
+                )
+            finally:
+                conn2.close()
+        except Exception:
+            pass  # refusal is the correct losing outcome
+
+    t1 = threading.Thread(target=run_worker)
+    t2 = threading.Thread(target=run_manual)
+    t1.start(); t2.start(); t1.join(timeout=60); t2.join(timeout=60)
+    assert len(real_calls) <= 1, f"manual+worker both handed off: {real_calls}"
+
+
+def test_manual_submission_path_positive_control(audit, monkeypatch):
+    """positive control keeping the race tests honest: the manual submission path they exercise
+    MUST succeed when unraced — a race test whose manual leg always errors proves nothing."""
+    a = audit
+    a.prepare()
+    a.db.execute("UPDATE send_queue SET scheduled_at='2001-01-01T00:00:00Z' WHERE status='pending'")
+    a.db.commit()
+    calls = []
+
+    class P:
+        def send_email(self, **kw):
+            calls.append(1)
+            return {"MessageId": "pc-1"}
+
+    row = a.db.execute("SELECT * FROM send_queue WHERE status='pending'").fetchone()
+    lid = row["logical_id"] if "logical_id" in row.keys() else ""
+    conn2 = a.s.connect()
+    try:
+        settings2 = a.s.ses_settings(conn2)
+        # the primitive now centrally inspects the FINAL artifact (round-5 A3: inspection
+        # "after substitutions and footer generation"), exactly like the worker does at handoff.
+        # the queue row stores pre-finalized content, so finalize it through the same production
+        # finalizer the worker uses — raw rows are not deliverable messages by design.
+        final_body = a.s.apply_compliance_footer(
+            (row["body"] or "").replace("{{unsubscribe_url}}", "https://portal.example.test/api/unsub/tok"),
+            settings2, "https://portal.example.test/api/unsub/tok")
+        # round-5 A2: the primitive refuses senderless handoffs when sender accounts exist —
+        # never falling back to global credentials. real callers pass the account their picker
+        # selected; do the same through the production picker.
+        acct = a.s.pick_sender_account(conn2, settings2)
+        assert acct is not None, "fixture must have an enabled sender account"
+        a.s.execute_authorized_submission(
+            conn2, settings2, P(),
+            recipient=row["recipient"], subject=row["subject"], body=final_body,
+            queue_id=int(row["id"]), dot_number=row["dot_number"],
+            is_first_touch=int(row["step_order"] or 1) <= 1,
+            account_dict=dict(acct),
+            logical_id=lid or "",
+        )
+    finally:
+        conn2.close()
+    assert calls == [1], "manual path must succeed unraced"

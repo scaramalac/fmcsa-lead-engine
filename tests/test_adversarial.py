@@ -1642,9 +1642,14 @@ def test_positive_escalation_structure():
     assert "positive_escalated" in seg and "send_sms" in seg and "clockts('-2 hours')" in seg
     # business-hours guard present
     assert "hour_pt < 7 or hour_pt >= 19" in seg
-    # wired into scheduler loop
+    # wired into scheduler loop — measure the full loop body, not a fixed-size window
+    # (the window version broke textually when unrelated warming logic was inserted above
+    # the call site; the business assertion is wiring, not proximity)
     j = src.find("async def staggered_sender_loop")
-    lseg = src[j:j + 3200]
+    k = src.find("\nasync def ", j + 10)
+    if k == -1:
+        k = src.find("\ndef ", j + 10)
+    lseg = src[j:k if k != -1 else j + 20000]
     assert "_escalate" in lseg
 
 
@@ -1678,7 +1683,10 @@ def test_placement_probe_structure():
 def test_engagement_timing_followups():
     src = open("app/ses.py").read()
     i = src.find("def enqueue_due_funnel_steps")
-    seg = src[i:i + 12000]
+    # adaptation: measure the full function body (to the next top-level def) rather than a fixed
+    # 12000-char window — behavioral assertion (modal_hour targeting present) preserved.
+    j = src.find("\ndef ", i + 10)
+    seg = src[i:j if j > i else len(src)]
     assert "modal_hour" in seg, "follow-up open-hour targeting missing"
     assert "len(open_hours) >= 2" in seg, "must require 2+ opens before trusting signal"
     assert 'step["step_order"]) >= 2' in seg or 'step["step_order"]) >=2' in seg or ">= 2" in seg

@@ -23,7 +23,12 @@ def _count(conn, sql, params=(), _errors=None):
 def volume_diagnostic(conn, days: int = 7) -> dict:
     """Read-only diagnostic for a trailing window. All counts evidence-based; missing
     evidence shows as null-honest zeros with notes, never invented numbers."""
-    since = (datetime.utcnow() - timedelta(days=days)).isoformat(timespec="seconds") + "Z"
+    # dec23 audit 4: trailing N CALENDAR days including today — identical half-open boundary
+    # for totals and the daily series. (previously: timestamp-math window vs calendar-day
+    # series disagreed on edge days, so window totals never reconciled with their own series.)
+    from app.clock import now_utc as _diag_now_utc
+    _today = _diag_now_utc().date()
+    since = (_today - timedelta(days=days - 1)).isoformat() + "T00:00:00Z"
     out: dict = {"window_days": days, "since": since, "generated_at": now_iso(), "stages": {}, "unused_capacity_reasons": []}
 
     # ── registry inventory by all 11 authority statuses (canonical keys)
@@ -50,15 +55,29 @@ def volume_diagnostic(conn, days: int = 7) -> dict:
     out["stages"]["newly_discovered_7d"] = _count(
         conn, f"SELECT count(*) FROM {leads} WHERE {qfilter} AND coalesce(qualifying_date,'') >= ?", ((datetime.utcnow() - timedelta(days=7)).date().isoformat(),))
 
-    # permission-eligible: affirmative records among qualified inventory
+    # permission evidence vs eligibility — different counts, reported separately (dec23 audit).
+    # affirmative = documented affirmative grants among qualified inventory. with zero grant
+    # records the affirmative count is ZERO regardless of the operating policy regime.
     try:
         out["stages"]["permission_eligible_affirmative"] = _count(
             conn,
             f"""SELECT count(*) FROM {leads} l WHERE {qfilter.replace('has_email', 'l.has_email').replace('power_units', 'l.power_units').replace('fit_category', 'l.fit_category')}
                 AND EXISTS (SELECT 1 FROM recipient_permissions rp WHERE lower(rp.contact)=lower(l.email_address)
-                            AND rp.channel='email' AND rp.purpose='recruiting' AND rp.status='affirmative'
-                            AND coalesce(nullif(rp.expiry_ts,''),'9999') > clockts()
-                            AND coalesce(nullif(rp.effective_ts,''),'0000') <= clockts())""",
+                            AND rp.channel='email' AND rp.purpose='recruiting' AND rp.status='affirmative')""",
+        )
+        out["stages"]["permission_withdrawn"] = _count(
+            conn,
+            f"""SELECT count(*) FROM {leads} l WHERE {qfilter.replace('has_email', 'l.has_email').replace('power_units', 'l.power_units').replace('fit_category', 'l.fit_category')}
+                AND EXISTS (SELECT 1 FROM recipient_permissions rp WHERE lower(rp.contact)=lower(l.email_address)
+                            AND rp.channel='email' AND rp.purpose='recruiting' AND rp.status='withdrawn')""",
+        )
+        # policy-eligible under the operating opt-out regime: qualified and NOT withdrawn —
+        # a POLICY count, not an evidence count; never labeled affirmative.
+        out["stages"]["policy_eligible_opt_out"] = _count(
+            conn,
+            f"""SELECT count(*) FROM {leads} l WHERE {qfilter.replace('has_email', 'l.has_email').replace('power_units', 'l.power_units').replace('fit_category', 'l.fit_category')}
+                AND NOT EXISTS (SELECT 1 FROM recipient_permissions rp WHERE lower(rp.contact)=lower(l.email_address)
+                            AND rp.channel='email' AND rp.purpose='recruiting' AND rp.status='withdrawn')""",
         )
     except Exception as e:
         out.setdefault("errors", []).append("permission eligibility unreadable: " + str(e)[:200])
@@ -95,7 +114,9 @@ def volume_diagnostic(conn, days: int = 7) -> dict:
     out["stages"]["domain_wide_suppressions"] = _count(conn, "SELECT count(*) FROM blocklist WHERE kind='domain'")
     holds = []
     try:
-        for r in conn.execute("SELECT key, value FROM settings WHERE key LIKE 'status_hold_%' AND value != ''").fetchall():
+        # dec23 audit: status_hold_cleared_* keys are REGIME-FLOOR METADATA from past releases,
+        # never active restrictions — excluded by name, not just by empty value.
+        for r in conn.execute("SELECT key, value FROM settings WHERE key LIKE 'status_hold_%' AND key NOT LIKE 'status_hold_cleared%' AND value != ''").fetchall():
             holds.append({"status": r["key"].replace("status_hold_", ""), "reason": (r["value"] or "")[:120]})
     except Exception:
         pass
@@ -210,8 +231,8 @@ def volume_diagnostic(conn, days: int = 7) -> dict:
                 reasons.append("queue empty — enrollment supply, not capacity, is the binding constraint")
             if holds:
                 reasons.append("reputation holds active on: " + ", ".join(h["status"] for h in holds))
-            if (out["stages"].get("permission_eligible_affirmative") or 0) < (out["stages"].get("queue_pending") or 0) + 100:
-                reasons.append("permission-eligible inventory thin under fail-closed rules")
+            if (out["stages"].get("policy_eligible_opt_out") or 0) < (out["stages"].get("queue_pending") or 0) + 100:
+                reasons.append("policy-eligible inventory thin under the operating permission regime")
             try:
                 paused = conn.execute("SELECT value FROM settings WHERE key='sending_paused'").fetchone()
                 if paused and paused[0] in ("1", "true", "yes", "on"):

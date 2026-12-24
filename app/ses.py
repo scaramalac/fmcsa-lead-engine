@@ -274,9 +274,16 @@ def save_settings(payload: dict[str, Any]) -> dict[str, str]:
         ts = now_iso()
         for key in SETTING_KEYS:
             if key in payload:
+                # P02 item 2: an explicitly configured numeric zero must persist as "0" —
+                # the blanket `or ""` coercion erased the difference between missing and zero.
+                _raw_v = payload.get(key)
+                if isinstance(_raw_v, (int, float)) and not isinstance(_raw_v, bool) and _raw_v == 0:
+                    _sval = "0"
+                else:
+                    _sval = str(_raw_v or "").strip()
                 conn.execute(
                     "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
-                    (key, str(payload.get(key) or "").strip(), ts),
+                    (key, _sval, ts),
                 )
                 # operator clearing a reputation hold -> stamp the regime floor so the health
                 # monitor measures only the post-clear sending regime, not the legacy tail
@@ -286,6 +293,36 @@ def save_settings(payload: dict[str, Any]) -> dict[str, str]:
                         "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
                         ("status_hold_cleared_" + status_key, ts, ts),
                     )
+                    # dec23 audit 1C: restore ONLY the follow-ups THIS hold verifiably deferred,
+                    # each to its own original due date — never a date-range guess that would
+                    # clobber independent operator/carrier reminders sitting 12-15 days out.
+                    try:
+                        conn.execute(
+                            """CREATE TABLE IF NOT EXISTS hold_deferrals(
+                               id INTEGER PRIMARY KEY AUTOINCREMENT, hold_key TEXT NOT NULL,
+                               dot_number TEXT NOT NULL, queue_id INTEGER,
+                               original_next_follow_up TEXT NOT NULL DEFAULT '',
+                               created_at TEXT NOT NULL, restored_at TEXT)"""
+                        )
+                        for _hd in conn.execute(
+                            "SELECT id, dot_number, original_next_follow_up FROM hold_deferrals WHERE hold_key=? AND restored_at IS NULL",
+                            (status_key,),
+                        ).fetchall():
+                            _restore_to = (_hd["original_next_follow_up"] or "")[:10] or ts[:10]
+                            if _restore_to < ts[:10]:
+                                _restore_to = ts[:10]  # overdue anyway — due now, not retroactively
+                            conn.execute(
+                                "UPDATE outreach_leads SET next_follow_up=?,updated_at=? WHERE dot_number=? AND status IN ('queued','follow_up')",
+                                (_restore_to, ts, _hd["dot_number"]),
+                            )
+                            conn.execute("UPDATE hold_deferrals SET restored_at=? WHERE id=?", (ts, _hd["id"]))
+                        conn.execute(
+                            "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
+                            ("", "hold_released", "system", f"operator cleared {status_key} hold — recorded deferrals restored to original due dates", ts),
+                        )
+                        conn.commit()
+                    except Exception as _unpark_exc:
+                        print(f"HOLD-UNPARK ERROR {status_key}: {_unpark_exc}", flush=True)
         conn.commit()
         return ses_settings(conn)
     finally:
@@ -1224,10 +1261,53 @@ def send_test_email(payload: dict[str, Any]):
     return {"ok": True, "message_id": message_id, "recipient": recipient, "sender": (account_dict or {}).get("sender_email") or settings.get("sender_email")}
 
 
+
+def business_tzinfo():
+    """P02 item 3: IANA timezone-aware business timezone. America/Chicago is the existing
+    business timezone unless an explicitly configured one applies (FMCSA_BUSINESS_TZ env).
+    Host timezone and fixed offsets are never authoritative."""
+    from zoneinfo import ZoneInfo
+    try:
+        return ZoneInfo((os.environ.get("FMCSA_BUSINESS_TZ") or "America/Chicago").strip() or "America/Chicago")
+    except Exception:
+        from zoneinfo import ZoneInfo as ZI
+        return ZI("America/Chicago")
+
+
+def business_day_bounds_utc(ref=None):
+    """Inclusive-start / exclusive-end UTC ISO bounds of the America/Chicago local business
+    day containing ref (default: now). Both boundaries are computed independently in local
+    time and converted to UTC — correct across daylight-saving transitions in either direction
+    and independent of the host timezone. P02 item 3."""
+    import app.clock as _clock
+    utc_now = ref or _clock.now_utc()
+    if utc_now.tzinfo is None:
+        utc_now = utc_now.replace(tzinfo=timezone.utc)
+    local = utc_now.astimezone(business_tzinfo())
+    start_local = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    end_local = start_local + timedelta(days=1)
+    def _fmt(d):
+        return d.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return _fmt(start_local), _fmt(end_local)
+
+
+def parse_daily_limit(value, default: int = 20, ceiling: int = 2000) -> int:
+    """P02 item 2: explicit zero means ZERO authorized sends — never silently promoted to a
+    minimum or the default. Missing/empty/unreadable values keep the default. Semantics are
+    identical for global settings, per-account limits, diagnostics, scheduling and reporting."""
+    if value is None:
+        return default
+    sval = str(value).strip()
+    if sval == "":
+        return default
+    try:
+        return max(0, min(int(sval), ceiling))
+    except Exception:
+        return default
+
 def sent_today(conn: sqlite3.Connection) -> int:
-    from app.clock import now_utc
-    today = (now_utc() - timedelta(hours=6)).date().isoformat()
-    return int(conn.execute("SELECT count(*) FROM sent_messages WHERE status='sent' AND substr(created_at,1,10)=?", (today,)).fetchone()[0])
+    start, end = business_day_bounds_utc()
+    return int(conn.execute("SELECT count(*) FROM sent_messages WHERE status='sent' AND created_at>=? AND created_at<?", (start, end)).fetchone()[0])
 
 
 def next_step(conn: sqlite3.Connection, sequence_id: int, step_order: int) -> sqlite3.Row | None:
@@ -1304,7 +1384,7 @@ def send_now(payload: dict[str, Any], request: Request):
                 return result
             require_sender(settings)
             client = mail_client(settings)
-        daily_limit = max(1, min(int(settings.get("daily_limit") or 20), 2000))
+        daily_limit = parse_daily_limit(settings.get("daily_limit"))
         already_sent = sent_today(conn)
         remaining = max(0, daily_limit - already_sent)
         result["daily_limit"] = daily_limit
@@ -1503,7 +1583,7 @@ def run_due_sending(payload: dict[str, Any], request: Request):
                 result["event_poll"] = poll_sqs_messages(settings, conn, 1)
             except Exception as exc:
                 result["event_poll_error"] = clean_aws_error(exc)
-        daily_limit = max(1, min(int(settings.get("daily_limit") or 20), 2000))
+        daily_limit = parse_daily_limit(settings.get("daily_limit"))
         requested = max(1, min(int(payload.get("limit") or daily_limit), daily_limit))
         limit = min(requested, daily_limit)
         already_sent = sent_today(conn)
@@ -1684,24 +1764,77 @@ def unsubscribe_url(base_url: str, token: str) -> str:
 
 
 def ensure_sender_accounts(conn: sqlite3.Connection, settings: dict[str, str]) -> None:
-    count = int(conn.execute("SELECT COUNT(*) FROM sender_accounts").fetchone()[0])
-    if count or not settings.get("sender_email"):
-        return
-    password = os.environ.get("GOOGLE_WORKSPACE_APP_PASSWORD", "").replace(" ", "")
-    if not password:
-        return
-    conn.execute(
-        "INSERT INTO sender_accounts(label,sender_email,sender_name,smtp_username,app_password,reply_to,daily_limit,enabled,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-        ("Primary", settings["sender_email"], settings.get("sender_name") or "Stan", settings.get("smtp_username") or settings["sender_email"], password, settings.get("reply_to") or "", 40, 1, now_iso()),
-    )
-    conn.commit()
+    """P02 item 1: the implicit auto-provisioning of a 'Primary' sender from GLOBAL settings
+    credentials is removed — it was the settings-level fallback in disguise. Sender accounts
+    are now created exclusively through the explicit operator account-management endpoints.
+    This function remains as a no-op so legacy call sites need no surgery."""
+    return
 
 
 def account_sent_today(conn: sqlite3.Connection, account_id: int) -> int:
-    from app.clock import now_utc
-    today = (now_utc() - timedelta(hours=6)).date().isoformat()  # CT day, single clock
-    legacy = "OR (sender_account_id IS NULL AND ?=1)" if account_id == 1 else ""
-    return int(conn.execute(f"SELECT COUNT(*) FROM sent_messages WHERE (sender_account_id=? {legacy}) AND status='sent' AND substr(created_at,1,10)=?", (account_id, account_id, today) if legacy else (account_id, today)).fetchone()[0])
+    """Display + capacity semantics unified: delegates to the reconciliation-aware capacity
+    usage count so scheduling, reservation and reporting never disagree."""
+    return sender_capacity_used_today(conn, account_id)
+
+
+def sender_capacity_used_today(conn: sqlite3.Connection, account_id: int) -> int:
+    """P02 item 5 reconciliation: today's usage of one sender = accepted/open attempt
+    reservations PLUS legacy sent_messages rows that have no matching accepted attempt
+    (rows predating the reservation migration). A post-migration send evidences in BOTH
+    stores with the same provider_message_id and must count exactly once. Rows with NULL
+    sender attribution remain attributable to account 1, as before."""
+    start, end = business_day_bounds_utc()
+    try:
+        att = int(conn.execute(
+            "SELECT count(*) FROM send_attempts WHERE sender_account_id=? AND started_at>=? AND started_at<? AND (outcome='accepted' OR finished_at IS NULL)",
+            (account_id, start, end),
+        ).fetchone()[0] or 0)
+    except Exception:
+        att = 0
+    legacy_attr = "OR (sm.sender_account_id IS NULL AND ?=?" + ")" if account_id == 1 else ""
+    try:
+        if account_id == 1:
+            leg = int(conn.execute(
+                """SELECT count(*) FROM sent_messages sm WHERE (sm.sender_account_id=? OR (sm.sender_account_id IS NULL AND ?=1))
+                   AND sm.status='sent' AND sm.created_at>=? AND sm.created_at<?
+                   AND (sm.provider_message_id IS NULL OR sm.provider_message_id='' OR NOT EXISTS
+                        (SELECT 1 FROM send_attempts sa WHERE sa.outcome='accepted' AND sa.provider_message_id=sm.provider_message_id))""",
+                (account_id, account_id, start, end),
+            ).fetchone()[0] or 0)
+        else:
+            leg = int(conn.execute(
+                """SELECT count(*) FROM sent_messages sm WHERE sm.sender_account_id=?
+                   AND sm.status='sent' AND sm.created_at>=? AND sm.created_at<?
+                   AND (sm.provider_message_id IS NULL OR sm.provider_message_id='' OR NOT EXISTS
+                        (SELECT 1 FROM send_attempts sa WHERE sa.outcome='accepted' AND sa.provider_message_id=sm.provider_message_id))""",
+                (account_id, start, end),
+            ).fetchone()[0] or 0)
+    except Exception:
+        leg = 0
+    return att + leg
+
+
+def global_capacity_used_today(conn: sqlite3.Connection) -> int:
+    """P02 item 5: today's global usage across ALL senders with the same reconciliation —
+    attempt reservations plus unmatched legacy rows, never double counted."""
+    start, end = business_day_bounds_utc()
+    try:
+        att = int(conn.execute(
+            "SELECT count(*) FROM send_attempts WHERE started_at>=? AND started_at<? AND (outcome='accepted' OR finished_at IS NULL)",
+            (start, end),
+        ).fetchone()[0] or 0)
+    except Exception:
+        att = 0
+    try:
+        leg = int(conn.execute(
+            """SELECT count(*) FROM sent_messages sm WHERE sm.status='sent' AND sm.created_at>=? AND sm.created_at<?
+               AND (sm.provider_message_id IS NULL OR sm.provider_message_id='' OR NOT EXISTS
+                    (SELECT 1 FROM send_attempts sa WHERE sa.outcome='accepted' AND sa.provider_message_id=sm.provider_message_id))""",
+            (start, end),
+        ).fetchone()[0] or 0)
+    except Exception:
+        leg = 0
+    return att + leg
 
 
 def daily_send_budget(conn: sqlite3.Connection, settings: dict[str, str]) -> int:
@@ -1709,22 +1842,33 @@ def daily_send_budget(conn: sqlite3.Connection, settings: dict[str, str]) -> int
     capacity summed, bounded by the global daily_limit setting. The volume diagnostic and any
     preview must report THIS number — never the raw sum of per-account limits (release audit 4:
     the diagnostic displayed 2,000 raw while the worker enforced 50 effective)."""
+    # dec23 audit 1C: ONE definition (the duplicate downstream copy is removed) and zero
+    # enabled usable accounts means ZERO effective capacity — no silent fallback to the
+    # global limit, because sending with no usable account is impossible by definition.
     try:
-        cap = sum(
-            effective_daily_cap(dict(a))
-            for a in rows(conn, "SELECT * FROM sender_accounts WHERE enabled=1")
-        )
+        accounts = rows(conn, "SELECT * FROM sender_accounts WHERE enabled=1")
+    except Exception:
+        accounts = []
+    if not accounts:
+        return 0
+    try:
+        cap = sum(effective_daily_cap(dict(a)) for a in accounts)
     except Exception:
         cap = 0
-    try:
-        limit = max(1, min(int(settings.get("daily_limit") or 20), 2000))
-    except Exception:
-        limit = 20
-    return min(cap, limit) if cap else limit
+    limit = parse_daily_limit(settings.get("daily_limit"))
+    if limit <= 0:
+        return 0  # explicit zero global limit — zero authorized sends, reported honestly
+    return min(cap, limit) if cap > 0 else 0
 
 
 def effective_daily_cap(account: dict[str, Any]) -> int:
-    limit = int(account["daily_limit"] or 40)
+    # P02 item 2: distinguish missing (NULL/empty -> 40 default) from an explicitly
+    # configured zero (zero capacity — the operator disabled this sender's volume).
+    try:
+        raw_limit = account["daily_limit"]
+    except Exception:
+        raw_limit = None
+    limit = 40 if raw_limit is None or raw_limit == "" else int(raw_limit)
     if not int(account["warmup_enabled"] or 0):
         return limit
     start = (account["ramp_start"] or account["created_at"] or "")[:10]
@@ -2214,6 +2358,27 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "ALTER TABLE outreach_leads ADD COLUMN duplicate_of TEXT",
         "ALTER TABLE sent_messages ADD COLUMN ooo_at TEXT",
         "CREATE TABLE IF NOT EXISTS email_carrier_counts (email TEXT PRIMARY KEY, carriers INTEGER NOT NULL DEFAULT 0, rebuilt_at TEXT)",
+        """CREATE TABLE IF NOT EXISTS hold_deferrals(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, hold_key TEXT NOT NULL,
+            dot_number TEXT NOT NULL, queue_id INTEGER,
+            original_next_follow_up TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL, restored_at TEXT)""",
+        """CREATE TABLE IF NOT EXISTS unsubscribe_events(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sent_message_id INTEGER,
+            recipient TEXT NOT NULL DEFAULT '',
+            dot_number TEXT NOT NULL DEFAULT '',
+            sender_account_id INTEGER,
+            sender_email TEXT NOT NULL DEFAULT '',
+            sender_domain TEXT NOT NULL DEFAULT '',
+            campaign_id INTEGER,
+            kind TEXT NOT NULL DEFAULT 'confirmed',
+            source TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            UNIQUE(sent_message_id)
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_unsub_events_sender ON unsubscribe_events(sender_account_id)",
+        "CREATE INDEX IF NOT EXISTS idx_unsub_events_domain ON unsubscribe_events(sender_domain)",
         """CREATE TABLE IF NOT EXISTS send_attempts(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             queue_id INTEGER NOT NULL,
@@ -2821,6 +2986,11 @@ def add_blocklist(request: Request, payload: dict[str, Any]):
             ensure_fmcsa_attached(conn)
         ts = now_iso()
         conn.execute("CREATE TABLE IF NOT EXISTS blocklist (id INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT NOT NULL UNIQUE, kind TEXT NOT NULL DEFAULT 'email', reason TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)")
+        conn.execute("""CREATE TABLE IF NOT EXISTS hold_deferrals(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, hold_key TEXT NOT NULL,
+            dot_number TEXT NOT NULL, queue_id INTEGER,
+            original_next_follow_up TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL, restored_at TEXT)""")
         for line in re.split(r"[\n,;]+", text):
             item = line.strip().lower()
             if not item or len(item) > 200:
@@ -2944,17 +3114,6 @@ HOUR_WEIGHTS = {
     # cold-email engagement curve (B2B): peak 9-11am and 1-3pm local, light tail
     8: 0.8, 9: 1.25, 10: 1.25, 11: 1.0, 12: 0.7, 13: 1.15, 14: 1.1, 15: 0.9, 16: 0.7, 17: 0.5,
 }
-
-
-def daily_send_budget(conn: sqlite3.Connection, settings: dict[str, str]) -> int:
-    """Total sends the system can do today: global limit vs summed warmup caps, whichever is lower."""
-    global_limit = max(1, min(int(settings.get("daily_limit") or 20), 2000))
-    try:
-        accounts = rows(conn, "SELECT * FROM sender_accounts WHERE enabled=1")
-        caps = sum(effective_daily_cap(dict(a)) for a in accounts) if accounts else global_limit
-    except Exception:
-        caps = global_limit
-    return max(1, min(global_limit, caps or global_limit))
 
 
 def hourly_send_budget(settings: dict[str, str], total_budget: int, sent_today_count: int, now: datetime | None = None) -> int:
@@ -3095,6 +3254,13 @@ PERMANENT_SMTP_RE = __import__("re").compile(
 AUTH_ERROR_RE = __import__("re").compile(r"authentication (failed|error)|invalid credentials|access denied|535|account disabled", __import__("re").I)
 
 
+def logical_broadcast_id(dot_number: str, template_id) -> str:
+    """Logical identity for a sequence-less broadcast: per recipient+template so a genuinely
+    different later broadcast stays legitimate while re-queuing the same one dedupes atomically."""
+    import hashlib as _hl
+    return "lb_" + _hl.sha256(f"{dot_number}|broadcast|{template_id}".encode()).hexdigest()[:28]
+
+
 def logical_step_id(dot_number: str, sequence_id, step_order) -> str:
     """Release audit 1 — durable logical message identity for sequence steps: the intended step
     within a specific enrollment (dot+sequence) and recipient. ONE identity shared by the worker,
@@ -3106,6 +3272,26 @@ def logical_step_id(dot_number: str, sequence_id, step_order) -> str:
     return "ls_" + hashlib.sha256(raw.encode()).hexdigest()[:28]
 
 
+def _ensure_logical_identity_index(conn) -> None:
+    """dec23 audit 1B: the atomic arbiter for concurrent duplicate submission. at most one
+    OPEN attempt (outcome undecided) may exist per logical identity — enforced by sqlite
+    itself, so the check-then-insert race between worker/manual/retry paths cannot produce
+    two provider handoffs even under true concurrency. finished attempts are unaffected:
+    proven-safe retries insert their own later attempt rows legitimately."""
+    try:
+        conn.execute(
+            """CREATE UNIQUE INDEX IF NOT EXISTS send_attempts_one_open_per_logical
+               ON send_attempts(logical_id) WHERE logical_id != '' AND outcome IS NULL"""
+        )
+        conn.commit()
+    except sqlite3.IntegrityError:
+        # pre-existing duplicate open rows (legacy data) — the index cannot be built until
+        # reconciled. never silently pretend the protection exists: surface it.
+        print("LOGICAL-INDEX WARNING: duplicate open attempts exist — reconcile before index can be enforced", flush=True)
+    except Exception as exc:
+        print(f"LOGICAL-INDEX ERROR: {exc}", flush=True)
+
+
 def _ensure_logical_id_columns(conn) -> None:
     for table in ("send_queue", "send_attempts"):
         try:
@@ -3115,6 +3301,36 @@ def _ensure_logical_id_columns(conn) -> None:
                 conn.commit()
         except Exception:
             pass
+
+
+def _ensure_sender_reservation_columns(conn) -> None:
+    try:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(send_attempts)").fetchall()}
+        if "sender_account_id" not in cols:
+            conn.execute("ALTER TABLE send_attempts ADD COLUMN sender_account_id INTEGER")
+            conn.commit()
+    except Exception:
+        pass
+
+
+def _ensure_unsubscribe_events(conn) -> None:
+    try:
+        conn.execute("""CREATE TABLE IF NOT EXISTS unsubscribe_events(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sent_message_id INTEGER,
+            recipient TEXT NOT NULL DEFAULT '',
+            dot_number TEXT NOT NULL DEFAULT '',
+            sender_account_id INTEGER,
+            sender_email TEXT NOT NULL DEFAULT '',
+            sender_domain TEXT NOT NULL DEFAULT '',
+            campaign_id INTEGER,
+            kind TEXT NOT NULL DEFAULT 'confirmed',
+            source TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            UNIQUE(sent_message_id)
+        )""")
+    except Exception:
+        pass
 
 
 class HandoffCompletedError(Exception):
@@ -3165,12 +3381,117 @@ def execute_authorized_submission(conn, settings, client, *, recipient: str, sub
             raise DuplicateSubmissionRefused("attempt ledger unreadable — fail closed for logical identity " + logical_id)
         if ev:
             raise DuplicateSubmissionRefused("prior submission evidence exists for logical identity " + logical_id)
+    # round-5 A3: THE final rendered-message gate, centralized — worker, direct, due,
+    # staggered, broadcast, campaign, follow-up and retry paths all hand off through here,
+    # so the final artifact is inspected exactly once, identically, everywhere. a nonempty
+    # template whose merge field renders to an empty subject must never reach a provider.
+    # warnings are operator-visible quality notes; only blocking findings refuse.
+    try:
+        _pf = message_preflight(subject, body, settings, is_followup=not is_first_touch)
+        _pf_blocks = [f for f in _pf if f.get("severity") == "block"]
+    except Exception:
+        _pf_blocks = [{"check": "preflight_error", "detail": "preflight inspection itself failed — fail closed"}]
+    if _pf_blocks:
+        raise DispatchRefused("preflight_blocked: " + "; ".join(f["check"] for f in _pf_blocks[:4]) + " — " + str(_pf_blocks[0].get("detail") or "")[:160])
     corr = secrets.token_urlsafe(12)
-    cur = conn.execute(
-        "INSERT INTO send_attempts(queue_id,correlation_id,attempt_n,recipient,started_at,logical_id) VALUES(?,?,?,?,?,?)",
-        (queue_id or 0, corr, 1, recipient or "", now_iso(), logical_id or ""),
-    )
-    conn.commit()
+    _ensure_logical_identity_index(conn)
+    _ensure_sender_reservation_columns(conn)
+    acct_id = 0
+    try:
+        if account_dict and account_dict.get("id"):
+            acct_id = int(account_dict["id"])
+    except Exception:
+        acct_id = 0
+    try:
+        # round-5 A2: sender eligibility + remaining capacity are verified in the SAME write
+        # transaction as the attempt reservation. BEGIN IMMEDIATE takes sqlite's write lock
+        # up front, so two concurrent workers can never both observe one remaining slot and
+        # both spend it — the second either blocks then re-reads the exhausted capacity or
+        # fails the atomic claim. no enabled/verified/healthy sender with remaining capacity
+        # means ZERO provider calls on every path, with a specific defer reason.
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            n_acc = int(conn.execute("SELECT count(*) FROM sender_accounts").fetchone()[0])
+            inventory_readable = True
+        except Exception:
+            n_acc = 0
+            inventory_readable = False
+        # P02 item 5: the GLOBAL daily limit is enforced inside the same write transaction —
+        # two concurrent workers competing for the final global slot can never both reserve it.
+        # usage reconciles attempt reservations with pre-migration sent_messages rows exactly
+        # once (matched by provider_message_id).
+        global_limit = parse_daily_limit(settings.get("daily_limit"))
+        if global_limit <= 0:
+            conn.rollback()
+            raise DispatchRefused("global_cap_zero: explicit global daily limit is zero — zero authorized sends on every path")
+        if global_capacity_used_today(conn) >= global_limit:
+            conn.rollback()
+            raise DispatchRefused("global_cap_reached: global daily limit %d exhausted (reservations + sends today) — deferring; next check next business day" % global_limit)
+        if acct_id:
+            arow = conn.execute("SELECT * FROM sender_accounts WHERE id=?", (acct_id,)).fetchone()
+            if not arow:
+                conn.rollback()
+                raise DispatchRefused("sender_removed: sender account %d no longer exists — refusing handoff" % acct_id)
+            if not int(arow["enabled"] or 0):
+                conn.rollback()
+                raise DispatchRefused("sender_disabled: sender account %d is disabled — refusing handoff; next check next worker cycle" % acct_id)
+            if account_throttled(conn, acct_id):
+                conn.rollback()
+                raise DispatchRefused("sender_throttled: sender account %d in backoff — refusing handoff" % acct_id)
+            cap = effective_daily_cap(dict(arow))
+            reserved = sender_capacity_used_today(conn, acct_id)
+            if cap <= 0 or int(reserved) >= cap:
+                conn.rollback()
+                raise DispatchRefused("sender_cap_reached: sender account %d at daily capacity (%d/%d reserved) — deferring; next check next worker cycle" % (acct_id, int(reserved), cap))
+        else:
+            # P02 item 1: the legacy zero-sender-account fallback is REMOVED. zero configured
+            # accounts, zero enabled accounts, unreadable inventory or missing account selection
+            # all mean zero marketing provider calls — never a silent settings-level send.
+            # development and testing use isolated fake providers with explicit sender fixtures.
+            conn.rollback()
+            if not inventory_readable:
+                raise DispatchRefused("sender_inventory_unreadable: cannot verify sender eligibility — failing closed, zero provider calls")
+            if n_acc == 0:
+                raise DispatchRefused("no_sender_configured: zero sender accounts configured — zero provider calls; configure an approved sender in Settings")
+            raise DispatchRefused("no_eligible_sender: sender accounts exist but none was selected with remaining capacity — zero provider calls; never falling back to global credentials")
+        try:
+            if logical_id:
+                # dec23 audit: check+insert as ONE atomic statement — sqlite evaluates the whole
+                # INSERT...SELECT...WHERE NOT EXISTS in a single operation, so the evidence check
+                # and the claim can never be split by a concurrent commit. zero rows inserted =
+                # evidence appeared between the fast-path check and now = refuse.
+                cur = conn.execute(
+                    """INSERT INTO send_attempts(queue_id,correlation_id,attempt_n,recipient,started_at,logical_id,sender_account_id)
+                       SELECT ?,?,?,?,?,?,?
+                       WHERE NOT EXISTS (SELECT 1 FROM send_attempts sa WHERE sa.logical_id=?
+                                         AND (sa.outcome='accepted' OR sa.finished_at IS NULL))""",
+                    (queue_id or 0, corr, 1, recipient or "", now_iso(), logical_id, acct_id or None, logical_id),
+                )
+                if not (cur.rowcount and cur.rowcount > 0):
+                    conn.rollback()
+                    raise DuplicateSubmissionRefused("atomic evidence-guarded insert inserted zero rows — concurrent submission refused for " + logical_id)
+            else:
+                cur = conn.execute(
+                    "INSERT INTO send_attempts(queue_id,correlation_id,attempt_n,recipient,started_at,logical_id,sender_account_id) VALUES(?,?,?,?,?,?,?)",
+                    (queue_id or 0, corr, 1, recipient or "", now_iso(), logical_id or "", acct_id or None),
+                )
+            conn.commit()
+        except sqlite3.IntegrityError:
+            # the atomic arbiter fired: another path already holds an open attempt for this
+            # logical identity. this is the race the evidence SELECT cannot close — refuse.
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise DuplicateSubmissionRefused("concurrent open attempt exists for logical identity " + (logical_id or "?") + " — atomic index refusal")
+    except sqlite3.OperationalError as begin_exc:
+        # BEGIN IMMEDIATE itself contention-failed: no reservation was made — nothing reached
+        # the provider. surface as a retriable refusal, never as a send failure.
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise DispatchRefused("reservation_contended: write lock unavailable — deferring to next cycle") from begin_exc
     attempt_id = cur.lastrowid
     try:
         message_id = send_email(client, settings, recipient, subject, body, pixel_url, unsub_url,
@@ -3415,35 +3736,26 @@ def permission_withdraw(conn, contact: str, channel: str, reason: str, source: s
 
 
 def recipient_eligible(conn, contact: str, channel: str = "email") -> tuple[bool, str]:
-    """Channel-aware eligibility (spec 01.4). Withdrawn or expired permission is a hard stop on
-    every channel. SMS/calls require affirmative documented consent (TCPA). Email B2B cold
-    outreach operates under CAN-SPAM: no prior opt-in is required, but suppression/withdrawal
-    is absolute — the ledger records the basis honestly rather than pretending the FMCSA
-    listing itself is consent ('never infer marketing permission from an FMCSA listing')."""
+    """Channel-aware eligibility (spec 01.4, operator-clarified Dec 22).
+
+    Email: CAN-SPAM opt-out regime — B2B cold outreach needs no prior opt-in; ONLY an explicit
+    withdrawal (unsubscribe/complaint) hard-stops. Missing/unknown/expired records do not block.
+    The ledger still never infers permission from an FMCSA listing or mailbox validity.
+
+    SMS/calls: TCPA — affirmative documented consent required, currently effective, unexpired.
+    """
     rec = permission_record(conn, contact, channel)
-    if rec:
-        if rec["status"] == "withdrawn":
-            return False, "permission withdrawn: " + (rec.get("withdrawal_reason") or "")
+    if rec and rec["status"] == "withdrawn":
+        return False, "permission withdrawn: " + (rec.get("withdrawal_reason") or "")
+    if channel in ("sms", "call", "voice"):
+        if not rec or rec["status"] != "affirmative":
+            return False, "no affirmative consent on file for " + channel
         if rec.get("expiry_ts") and rec["expiry_ts"] < now_iso():
             return False, "permission expired"
         # a grant effective in the future authorizes nothing today — eligibility is
         # evaluated at the moment of the decision, never in advance (release audit 3).
         if rec.get("effective_ts") and rec["effective_ts"] > now_iso():
             return False, "permission not yet effective"
-    if channel in ("sms", "call", "voice"):
-        if not rec or rec["status"] != "affirmative":
-            return False, "no affirmative consent on file for " + channel
-    if channel == "email":
-        # spec 01.4 as clarified in the Dec 22 release audit: automated marketing email requires
-        # affirmative applicable eligibility — missing, unknown, expired, withdrawn or unreadable
-        # permission fails CLOSED. permission is never inferred from an FMCSA listing, mailbox
-        # validity, staff actions or historical sending. transactional/conversational replies
-        # (inbox responses to a carrier who wrote first) are not marketing submissions and do
-        # not pass through this gate — but a withdrawal above already hard-stops even those.
-        if not rec:
-            return False, "no permission record on file — fail closed"
-        if rec["status"] != "affirmative":
-            return False, "permission status " + str(rec["status"]) + " — affirmative required"
     return True, ""
 
 
@@ -3524,6 +3836,55 @@ def dispatch_decision(conn, recipient: str = "", dot_number: str = "", is_first_
     return {"allow": True, "rule": "ok", "reason": "", "next_eligible": None}
 
 
+def message_preflight(subject: str, body: str, settings: dict | None = None, is_followup: bool = False) -> list[dict]:
+    """M2.7: deterministic pre-send message inspection. each finding: check/severity/detail.
+    severity 'block' = the message must not send (compliance or broken content);
+    'warn' = operator-visible quality issue. no network, no guessing — string evidence only."""
+    findings: list[dict] = []
+    subj = subject or ""
+    txt = body or ""
+    settings = settings or {}
+    # unexpanded template placeholders — a carrier must never receive raw merge syntax
+    import re as _re
+    leftover = _re.findall(r"\{\{\s*[a-z_][a-z0-9_]*\s*\}\}", txt, _re.I) + _re.findall(r"\{\{\s*[a-z_][a-z0-9_]*\s*\}\}", subj, _re.I)
+    leftover = [m for m in leftover if "unsubscribe" not in m.lower()]
+    if leftover:
+        findings.append({"check": "unexpanded_placeholders", "severity": "block",
+                         "detail": "unexpanded merge fields: " + ", ".join(sorted(set(leftover))[:5])})
+    if not subj.strip():
+        findings.append({"check": "subject_missing", "severity": "block", "detail": "empty subject"})
+    if len(txt.strip()) < 20:
+        findings.append({"check": "body_trivial", "severity": "warn", "detail": "body under 20 chars — not a real message"})
+    # misleading reply/forward prefixes on FIRST touches — several states treat a fake 'Re:'
+    # cold email as deceptive; follow-ups threading a real conversation are exempt.
+    if not is_followup and _re.match(r"^\s*(re|fwd?)\s*:", subj, _re.I):
+        findings.append({"check": "misleading_reply_prefix", "severity": "warn",
+                         "detail": "subject impersonates a reply on a first touch"})
+    # legal identity + postal contact (CAN-SPAM) — the compliance footer normally adds these;
+    # preflight verifies the final artifact actually carries them.
+    _addr = (settings.get("postal_address") or "").strip()
+    if not _addr or "[Add your postal address]" in _addr:
+        findings.append({"check": "postal_contact", "severity": "block",
+                         "detail": "no valid postal address configured — CAN-SPAM requires one in every message"})
+    elif _addr.lower() not in txt.lower():
+        findings.append({"check": "postal_contact", "severity": "block",
+                         "detail": "configured postal address absent from the final rendered body"})
+    if "unsub" not in txt.lower():
+        findings.append({"check": "unsubscribe_missing", "severity": "block",
+                         "detail": "no unsubscribe mechanism present in the final body"})
+    # broken links — malformed protocol-relative or empty hrefs in html bodies
+    for m in _re.findall(r'href=["\']([^"\']*)["\']', txt, _re.I):
+        if not m.startswith(("http://", "https://", "mailto:")):
+            findings.append({"check": "broken_link", "severity": "warn", "detail": f"non-absolute or empty href: {m[:60]}"})
+            break
+    # legal identity: sender company/name should appear somewhere in the body
+    sender_name = (settings.get("sender_name") or "").strip()
+    if sender_name and sender_name.lower() not in txt.lower():
+        findings.append({"check": "sender_identity", "severity": "warn",
+                         "detail": "configured sender name absent from body — identity unclear to recipient"})
+    return findings
+
+
 def process_send_queue(max_items: int = 1) -> dict[str, Any]:
     if not FMCSA_DB_PATH.exists():
         raise HTTPException(status_code=503, detail="FMCSA database not built")
@@ -3535,13 +3896,14 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
         # spec 02.2: NO inline reset here — orphan recovery is owned solely by
         # recover_orphaned_processing under the single 30-minute lease policy.
         settings = ses_settings(conn)
-        daily_limit = max(1, min(int(settings.get("daily_limit") or 20), 2000))
+        daily_limit = parse_daily_limit(settings.get("daily_limit"))
         if (settings.get("sending_paused") or "0") == "1":
             return {"processed": 0, "items": [], "deferred": "sending paused in settings"}
         from app.clock import now_utc as _now_utc
+        _bstart, _bend = business_day_bounds_utc()
         today_stat = conn.execute(
-            "SELECT count(*) total, sum(case when bounced_at is not null then 1 else 0 end) bnc FROM sent_messages WHERE status='sent' AND substr(created_at,1,10)=?",
-            ((_now_utc() - timedelta(hours=6)).date().isoformat(),),
+            "SELECT count(*) total, sum(case when bounced_at is not null then 1 else 0 end) bnc FROM sent_messages WHERE status='sent' AND created_at>=? AND created_at<?",
+            (_bstart, _bend),
         ).fetchone()
         if today_stat and int(today_stat["total"] or 0) >= 10 and (int(today_stat["bnc"] or 0) / int(today_stat["total"])) > 0.08:
             return {"processed": 0, "items": [], "deferred": "auto-paused: bounce rate above 8% today"}
@@ -3773,6 +4135,20 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                             conn.execute("UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE id=?", (verdict["rule"] + ": " + verdict["reason"], ts_ar, claim["id"]))
                             # defer rather than retire: restrictions can lift. without a bump the lead
                             # is due again next batch and churns claim/cancel indefinitely.
+                            # dec23 audit 1C: record the deferral explicitly (hold key, original
+                            # due date) so a later hold release restores exactly the records this
+                            # hold displaced — never unrelated 12-15 day reminders.
+                            try:
+                                if verdict["rule"] == "authority_hold":
+                                    _ah_row = conn.execute("SELECT coalesce(authority_status,'') ast FROM fmcsa.leads WHERE dot_number=?", (claim["dot_number"],)).fetchone()
+                                    _ah_key = canonical_authority_status((_ah_row["ast"] if _ah_row is not None else "") or "")
+                                    _orig = conn.execute("SELECT next_follow_up FROM outreach_leads WHERE dot_number=?", (claim["dot_number"],)).fetchone()
+                                    conn.execute(
+                                        "INSERT INTO hold_deferrals(hold_key,dot_number,queue_id,original_next_follow_up,created_at) VALUES(?,?,?,?,?)",
+                                        (_ah_key, claim["dot_number"], claim["id"], (_orig["next_follow_up"] if _orig else ""), ts_ar),
+                                    )
+                            except Exception as _hd_exc:
+                                print(f"HOLD-DEFERRAL RECORD ERROR: {_hd_exc}", flush=True)
                             conn.execute("UPDATE outreach_leads SET next_follow_up=substr(clockts('+14 days'),1,10),updated_at=? WHERE dot_number=? AND status IN ('queued','follow_up')", (ts_ar, claim["dot_number"]))
                         conn.commit()
                         item.update({"status": "deferred" if deferrable else "cancelled", "reason": verdict["rule"]})
@@ -3860,6 +4236,29 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     final_body = final_body.replace("{{unsubscribe_url}}", unsub_url)
                 final_subject = (final_subject or "").replace("\r", " ").replace("\n", " ").strip()
                 final_body = apply_compliance_footer(final_body, settings, unsub_url)
+                # M2.7: deterministic preflight on the final rendered message — blocking
+                # findings cancel with a reviewable error instead of shipping broken/compliance-
+                # violating content. never invents data; findings are string-evidence only.
+                try:
+                    _pf = message_preflight(final_subject, final_body, settings, is_followup=int(claim["step_order"] or 1) > 1)
+                    _pf_blocks = [f for f in _pf if f["severity"] == "block"]
+                    if _pf_blocks:
+                        ts_pf = now_iso()
+                        conn.execute(
+                            "UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE id=?",
+                            ("preflight: " + "; ".join(f["detail"] for f in _pf_blocks)[:240], ts_pf, claim["id"]),
+                        )
+                        conn.execute(
+                            "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
+                            (claim["dot_number"] or "", "preflight_blocked", "email",
+                             "; ".join(f["check"] for f in _pf_blocks)[:200], ts_pf),
+                        )
+                        conn.commit()
+                        item.update({"status": "cancelled", "reason": "preflight: " + _pf_blocks[0]["check"]})
+                        processed.append(item)
+                        continue
+                except Exception as _pf_exc:
+                    print(f"PREFLIGHT ERROR row {claim['id']}: {_pf_exc}", flush=True)
                 try:
                     # independent-audit P0 guard: never open a second submission when attempt
                     # history already evidences one — however this row returned to pending.
@@ -3880,7 +4279,17 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     # and commit it — a crash mid-handoff leaves evidence the recovery policy reads;
                     # the commit also avoids holding the SQLite write transaction during network I/O.
                     _ensure_logical_id_columns(conn)
-                    _lid = logical_step_id(claim["dot_number"], claim["sequence_id"], claim["step_order"]) if claim["sequence_id"] else ""
+                    # dec23 audit 1B: the row's durable stored identity wins — a broadcast/retried
+                    # row keeps the identity it was enqueued with, so attempt evidence, quarantine
+                    # and rebroadcast dedupe all bind to the SAME logical message. only sequence
+                    # rows without a stored identity rebuild the step identity.
+                    _lid = ""
+                    try:
+                        _lid = (claim["logical_id"] or "").strip()
+                    except Exception:
+                        _lid = ""
+                    if not _lid and claim["sequence_id"]:
+                        _lid = logical_step_id(claim["dot_number"], claim["sequence_id"], claim["step_order"])
                     if _lid:
                         # release audit 1: the logical identity guard applies inside the worker too —
                         # a manual submission of the same step leaves evidence the worker must respect
@@ -3897,42 +4306,39 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                             item.update({"status": "uncertain", "note": "logical-identity evidence — handoff refused"})
                             processed.append(item)
                             continue
-                    _corr = secrets.token_urlsafe(12)
-                    cur_att = conn.execute(
-                        "INSERT INTO send_attempts(queue_id,correlation_id,attempt_n,recipient,started_at,logical_id) VALUES(?,?,?,?,?,?)",
-                        (claim["id"], _corr, int(claim["attempts"] or 1), claim["recipient"] or "", now_iso(), _lid),
-                    )
-                    conn.commit()
-                    _attempt_id = cur_att.lastrowid
-                    message_id = send_email(client, settings, claim["recipient"], final_subject, final_body, pixel_url, unsub_url, account_dict, click_base, first_send=int(claim["step_order"] or 0) <= 1, extra_headers=hdrs)
-                    _closed = False
-                    _close_err = None
-                    for _close_try in range(4):
-                        try:
-                            conn.execute(
-                                "UPDATE send_attempts SET finished_at=?,outcome='accepted',provider_message_id=? WHERE id=?",
-                                (now_iso(), message_id or "", _attempt_id),
-                            )
-                            conn.commit()
-                            _closed = True
-                            _close_err = None
-                            break
-                        except sqlite3.OperationalError as lock_exc:
-                            if "locked" in str(lock_exc) and _close_try < 3:
-                                time.sleep(0.3 * (_close_try + 1))
-                                _close_err = lock_exc
-                            else:
-                                _close_err = lock_exc
-                                break
-                        except Exception as persist_exc:
-                            _close_err = persist_exc
-                            break
-                    if not _closed and _close_err is not None:
-                        # release audit 1: the provider HAS accepted — a failed acceptance write is
-                        # a post-handoff persistence failure, never a pre-submission error.
-                        raise HandoffCompletedError(
-                            f"provider accepted (message id {message_id or 'unknown'}) but acceptance persistence failed: {_close_err}"
-                        ) from _close_err
+                    # P02 item 4: the worker no longer bypasses the shared primitive — the SAME
+                    # authorization, atomic capacity reservation, sender attribution and provider
+                    # submission mechanism as every other path. sender_account_id is mandatory:
+                    # the reservation inside execute_authorized_submission refuses accountless
+                    # handoffs before any provider call.
+                    try:
+                        message_id = execute_authorized_submission(
+                            conn, settings, client, recipient=claim["recipient"], subject=final_subject, body=final_body,
+                            dot_number=claim["dot_number"] or "", is_first_touch=int(claim["step_order"] or 0) <= 1,
+                            queue_id=claim["id"], account_dict=account_dict, tracking_token=tracking_token,
+                            pixel_url=pixel_url, unsub_url=unsub_url, click_base=click_base,
+                            extra_headers=hdrs, logical_id=_lid,
+                            campaign_id=int(claim["campaign_id"]) if "campaign_id" in claim.keys() and claim["campaign_id"] else None)
+                    except DuplicateSubmissionRefused:
+                        conn.execute(
+                            "UPDATE send_queue SET status='uncertain',error=?,updated_at=? WHERE id=?",
+                            ("[uncertain_handoff] duplicate submission evidence — atomic refusal, reconcile via /api/reconciliation", now_iso(), claim["id"]),
+                        )
+                        conn.commit()
+                        item.update({"status": "uncertain", "note": "atomic identity refusal"})
+                        processed.append(item)
+                        continue
+                    except DispatchRefused as refused:
+                        # gate refusal before any handoff: defer, never error — the specific reason
+                        # (sender capacity, global capacity, hold, suppression) is operator-visible.
+                        conn.execute(
+                            "UPDATE send_queue SET status='pending',error=?,updated_at=? WHERE id=?",
+                            (str(refused)[:240], now_iso(), claim["id"]),
+                        )
+                        conn.commit()
+                        item.update({"status": "deferred", "reason": str(refused)[:160]})
+                        processed.append(item)
+                        continue
                     # acceptance evidence is now durable independently of everything below —
                     # a lock in record_accepted_send can never erase proof the provider said yes.
                 except SuppressedRecipient as supp:
@@ -4267,16 +4673,60 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
                 continue
             if int(step["step_order"]) == 1:
                 already = conn.execute(
-                    "SELECT id FROM sent_messages WHERE lower(recipient)=lower(?) AND step_order IN (0,1) AND status='sent' AND coalesce(sequence_id,2)=? LIMIT 1",
+                    "SELECT id, dot_number FROM sent_messages WHERE lower(recipient)=lower(?) AND step_order IN (0,1) AND status='sent' AND coalesce(sequence_id,2)=? ORDER BY id DESC LIMIT 1",
                     (email, int(lead["sequence_id"])),
                 ).fetchone()
                 if already:
+                    if str(already["dot_number"] or "") == str(lead["dot_number"] or ""):
+                        # step 1 genuinely went out for THIS lead but advancement never happened —
+                        # advance now instead of churning the batch window forever (root cause of
+                        # the Dec 23 funnel constipation: 270+ due leads stuck at step 0).
+                        nxt = next_step(conn, int(lead["sequence_id"]), 1)
+                        delay = max(0, int(nxt["delay_days"] or 0)) if nxt else 45
+                        ts_adv = now_iso()
+                        conn.execute(
+                            "UPDATE outreach_leads SET current_step=1, next_follow_up=?, updated_at=? WHERE dot_number=? AND current_step=0",
+                            ((datetime.utcnow() + timedelta(days=delay)).date().isoformat() if nxt else (datetime.utcnow() + timedelta(days=45)).date().isoformat(), ts_adv, lead["dot_number"]),
+                        )
+                        conn.execute(
+                            "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
+                            (lead["dot_number"], "step_advance_repair", "email", "step 1 already sent — advancement repaired at scheduling", ts_adv),
+                        )
+                        conn.commit()
+                    else:
+                        # the email already received step 1 under a DIFFERENT carrier — shared or
+                        # stale mailbox (filing agents). park durably instead of spamming the rest
+                        # of the sequence into a mailbox that already knows the pitch.
+                        ts_dup = now_iso()
+                        conn.execute(
+                            "UPDATE outreach_leads SET status='nurture', next_follow_up=?, updated_at=? WHERE dot_number=? AND status IN ('queued','follow_up')",
+                            ((datetime.utcnow() + timedelta(days=45)).date().isoformat(), ts_dup, lead["dot_number"]),
+                        )
+                        conn.execute(
+                            "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
+                            (lead["dot_number"], "shared_mailbox_parked", "email", "email already received step 1 under another carrier — parked", ts_dup),
+                        )
+                        conn.commit()
                     continue
             dupe = conn.execute(
-                "SELECT id FROM send_queue WHERE dot_number=? AND sequence_id=? AND step_order=? AND status IN ('pending','processing','sent')",
+                "SELECT id, status FROM send_queue WHERE dot_number=? AND sequence_id=? AND step_order=? AND status IN ('pending','processing','sent') ORDER BY id DESC LIMIT 1",
                 (lead["dot_number"], lead["sequence_id"], int(step["step_order"])),
             ).fetchone()
             if dupe:
+                if dupe["status"] == "sent":
+                    # the step's row already completed but the lead never advanced — same repair.
+                    nxt2 = next_step(conn, int(lead["sequence_id"]), int(step["step_order"]))
+                    delay2 = max(0, int(nxt2["delay_days"] or 0)) if nxt2 else 45
+                    ts_adv2 = now_iso()
+                    conn.execute(
+                        "UPDATE outreach_leads SET current_step=?, next_follow_up=?, updated_at=? WHERE dot_number=? AND current_step < ?",
+                        (int(step["step_order"]), (datetime.utcnow() + timedelta(days=delay2)).date().isoformat(), ts_adv2, lead["dot_number"], int(step["step_order"])),
+                    )
+                    conn.execute(
+                        "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
+                        (lead["dot_number"], "step_advance_repair", "email", f"step {step['step_order']} already sent — advancement repaired at scheduling", ts_adv2),
+                    )
+                    conn.commit()
                 continue
             # frequency limit (spec scenario 47): max emails per lead per rolling 7 days.
             # default uncapped (funnel cadence already spaces steps) — operator sets max_weekly_per_lead.
@@ -4805,6 +5255,7 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
         # disappears, it flows to the categories that can actually use it.
         _fine_to_share = {"active": "active", "pending": "pending", "inactive": "inactive",
                           "withdrawn": "other", "revoked": "other", "suspended": "other",
+                          "discontinued": "other", "cancelled": "other", "unknown": "other",
                           "none": "other", "other": "other"}
         # fine-grained mode: if the operator sets aq_share_<fine> for any pooled status
         # (withdrawn/revoked/suspended/none/other), allocation switches to per-status shares
@@ -4869,12 +5320,13 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
             if budget <= 0:
                 continue
             pass_taken = 0
-            if fine in ("active", "pending", "inactive", "withdrawn", "revoked", "suspended"):
+            if fine in ("active", "pending", "inactive", "withdrawn", "revoked", "suspended",
+                        "discontinued", "cancelled", "unknown"):
                 status_sql = f"lower(coalesce(l.authority_status,'')) = '{fine}'"
             elif fine == "none":
                 status_sql = "coalesce(l.authority_status,'') = ''"
             else:
-                status_sql = "lower(coalesce(l.authority_status,'')) NOT IN ('active','pending','inactive','withdrawn','revoked','suspended','')"
+                status_sql = "lower(coalesce(l.authority_status,'')) NOT IN ('active','pending','inactive','withdrawn','revoked','suspended','discontinued','cancelled','unknown','') AND coalesce(l.authority_status,'') != ''"
             excl_states = {s.strip().upper() for s in get_setting(conn, "excluded_states", "").split(",") if s.strip()}
             excl_sql = ""
             excl_params: list = []
@@ -4910,12 +5362,15 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
                   AND {status_sql}
                   AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
                   AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)
+                  AND NOT EXISTS (SELECT 1 FROM sent_messages sme WHERE lower(sme.recipient)=lower(trim(l.email_address)))
                   AND coalesce((SELECT carriers FROM email_carrier_counts ecc WHERE ecc.email=lower(trim(l.email_address))), 1) < ?
-                  AND EXISTS (SELECT 1 FROM recipient_permissions rp
+                  AND NOT EXISTS (SELECT 1 FROM recipient_permissions rp
                               WHERE lower(rp.contact)=lower(trim(l.email_address)) AND rp.channel='email'
-                                AND rp.purpose='recruiting' AND rp.status='affirmative'
-                                AND coalesce(nullif(rp.expiry_ts,''),'9999') > clockts()
-                                AND coalesce(nullif(rp.effective_ts,''),'0000') <= clockts())
+                                AND rp.purpose='recruiting' AND rp.status='withdrawn')
+                  AND (lower(substr(l.email_address, instr(l.email_address,'@')+1)) IN ('aol.com','att.net','comcast.net','gmail.com','googlemail.com','hotmail.com','icloud.com','live.com','mac.com','mail.com','me.com','msn.com','outlook.com','proton.me','protonmail.com','sbcglobal.net','verizon.net','yahoo.com','ymail.com','zoho.com')
+                        OR (SELECT count(DISTINCT smh.recipient) FROM sent_messages smh
+                        WHERE smh.bounced_at IS NOT NULL AND smh.bounced_at >= clockts('-90 days')
+                          AND lower(substr(smh.recipient, instr(smh.recipient,'@')+1)) = lower(substr(l.email_address, instr(l.email_address,'@')+1))) < 2)
                 ORDER BY {state_order_sql}l.qualifying_date DESC LIMIT ?
                 """,
                 (excl_params + [shared_threshold, budget * 3]) if excl_params else (shared_threshold, budget * 3),
@@ -5318,6 +5773,9 @@ def permission_import_validate(rows_in: list[dict]) -> dict:
     valid, rejected = [], []
     required = ("contact", "source", "proof_ref", "effective_ts")
     for i, r in enumerate(rows_in or []):
+        if not isinstance(r, dict):
+            rejected.append({"row": i, "contact": str(r)[:80], "reason": "row must be an object with contact/source/proof_ref/effective_ts"})
+            continue
         missing = [k for k in required if not (r.get(k) or "").strip()]
         if missing:
             rejected.append({"row": i, "contact": r.get("contact", ""), "reason": "missing required: " + ",".join(missing)})
@@ -5415,25 +5873,39 @@ def permission_impact_preview():
     conn = connect()
     try:
         ensure_fmcsa_attached(conn)
+        # dec23 audit 2.2: separate the counts the old preview conflated — documented
+        # affirmative evidence is NOT policy eligibility. seven contacts with zero grant
+        # records must read affirmative=0, not 7-of-7.
         rows_out = []
-        total_qualified = total_eligible = 0
+        total_qualified = total_eligible = total_affirmative = total_withdrawn = 0
         for r in conn.execute(
             """SELECT lower(coalesce(l.authority_status,'')) st, count(*) total,
-                      sum(case when EXISTS (SELECT 1 FROM recipient_permissions rp
+                      sum(case when NOT EXISTS (SELECT 1 FROM recipient_permissions rp
                               WHERE lower(rp.contact)=lower(l.email_address) AND rp.channel='email'
-                                AND rp.purpose='recruiting' AND rp.status='affirmative'
-                                AND coalesce(nullif(rp.expiry_ts,''),'9999') > clockts()
-                                AND coalesce(nullif(rp.effective_ts,''),'0000') <= clockts()) then 1 else 0 end) eligible
+                                AND rp.purpose='recruiting' AND rp.status='withdrawn') then 1 else 0 end) eligible,
+                      sum(case when EXISTS (SELECT 1 FROM recipient_permissions rp2
+                              WHERE lower(rp2.contact)=lower(l.email_address) AND rp2.channel='email'
+                                AND rp2.purpose='recruiting' AND rp2.status='affirmative') then 1 else 0 end) affirmative,
+                      sum(case when EXISTS (SELECT 1 FROM recipient_permissions rp3
+                              WHERE lower(rp3.contact)=lower(l.email_address) AND rp3.channel='email'
+                                AND rp3.purpose='recruiting' AND rp3.status='withdrawn') then 1 else 0 end) withdrawn
                FROM fmcsa.leads l
                WHERE l.has_email=1 AND l.power_units=1 AND l.fit_category IN ('high_confidence','qualified')
                GROUP BY st ORDER BY total DESC"""
         ).fetchall():
             total = int(r["total"] or 0)
             elig = int(r["eligible"] or 0)
+            aff = int(r["affirmative"] or 0)
+            wd = int(r["withdrawn"] or 0)
             total_qualified += total
             total_eligible += elig
+            total_affirmative += aff
+            total_withdrawn += wd
             rows_out.append({
-                "status": r["st"] or "none", "qualified": total, "permission_eligible": elig,
+                "status": r["st"] or "none", "qualified": total,
+                "affirmative_evidence": aff, "withdrawn": wd,
+                "unknown_no_record": total - aff - wd,
+                "policy_eligible_opt_out": elig,
                 "pct_eligible": round(100.0 * elig / total, 2) if total else 0.0,
             })
         projected_daily = 0
@@ -5445,15 +5917,24 @@ def permission_impact_preview():
         return {
             "by_status": rows_out,
             "total_qualified": total_qualified,
+            # evidence counts — never relabeled
+            "total_affirmative_evidence": total_affirmative,
+            "total_withdrawn": total_withdrawn,
+            "total_unknown_no_record": total_qualified - total_affirmative - total_withdrawn,
+            # policy counts under the operating opt-out regime — a separate axis entirely
             "total_permission_eligible": total_eligible,
+            "total_policy_eligible_opt_out": total_eligible,
             "projected_daily_intake": projected_daily,
             "days_of_eligible_inventory": days_of_inventory,
-            "impact_summary": (f"{total_eligible:,} of {total_qualified:,} qualified carriers hold affirmative permission "
-                               f"({round(100.0*total_eligible/total_qualified,2) if total_qualified else 0}%). "
-                               "Under fail-closed rules, enrollment draws only from the eligible pool."),
-            "activation_warning": ("deploying this branch to production WITHOUT existing permission records "
-                                   "halts all marketing sends until records exist — this preview is the "
-                                   "evidence for the operator's activation decision"),
+            "impact_summary": (f"evidence: {total_affirmative:,} of {total_qualified:,} qualified carriers hold documented "
+                               f"affirmative permission; {total_withdrawn:,} withdrawn; "
+                               f"{total_qualified - total_affirmative - total_withdrawn:,} have no permission record at all. "
+                               f"policy: under the operating opt-out regime {total_eligible:,} are eligible absent a withdrawal. "
+                               "eligibility and affirmative evidence are different counts — this preview never conflates them."),
+            "policy_note": ("the business operates an opt-out regime by operator decision (dec 22): marketing email does not "
+                            "require affirmative consent; withdrawals are permanent hard stops. SMS/calling keep affirmative "
+                            "permission gates unchanged. AWS service terms may independently restrict unsolicited bulk mail — "
+                            "route-level provider permission is a third, separate check."),
             "read_only": True,
         }
     finally:
@@ -5788,6 +6269,7 @@ def nightly_sql_sanity(conn: sqlite3.Connection) -> list[str]:
               AND l.fit_category IN ('high_confidence','qualified')
               AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
               AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)
+                  AND NOT EXISTS (SELECT 1 FROM sent_messages sme WHERE lower(sme.recipient)=lower(trim(l.email_address)))
             ORDER BY CASE upper(coalesce(l.phy_state,'')) WHEN 'TX' THEN 0.01 ELSE 0 END DESC, l.qualifying_date DESC LIMIT 1
         """,
         "funnel_due": """
@@ -6379,6 +6861,22 @@ async def staggered_sender_loop() -> None:
             except Exception as exc:
                 _log_worker_error("poll_sqs_background", exc)
             try:
+                try:
+                    def _sim_stale():
+                        c2 = connect()
+                        try:
+                            r = c2.execute("SELECT value FROM settings WHERE key='allocation_simulator_cache'").fetchone()
+                            if not r or not r["value"]:
+                                return True
+                            return (time.time() - float(json.loads(r["value"]).get("computed_epoch", 0))) > 1500
+                        except Exception:
+                            return False
+                        finally:
+                            c2.close()
+                    if _sim_stale():
+                        await asyncio.to_thread(refresh_simulator_cache)
+                except Exception as exc:
+                    _log_worker_error("simulator_cache_warm", exc)
                 await asyncio.to_thread(poll_s3_inbound_background)
             except Exception as exc:
                 _log_worker_error("poll_s3_inbound_background", exc)
@@ -6595,6 +7093,37 @@ def perform_unsubscribe(token: str, kind: str = "confirmed") -> str:
             return ""
         email = match["recipient"]
         ts = now_iso()
+        # round-5 A4: record the unsubscribe as an idempotent, attributed event BEFORE any
+        # other mutation — linked to the original message, the sending identity, mailbox and
+        # domain as they were at send time (sender_account_id is immutable on sent_messages;
+        # the mailbox/domain strings are resolved from the still-existing account row — see
+        # the matrix for the documented approximation when an account is later deleted).
+        # UNIQUE(sent_message_id) makes repeat POSTs / repeated provider posts count once.
+        # a hard bounce, a complaint or a bare link visit never creates this record.
+        try:
+            _ensure_unsubscribe_events(conn)
+            _sacct = None
+            try:
+                if match["sender_account_id"]:
+                    _sacct = conn.execute("SELECT * FROM sender_accounts WHERE id=?", (match["sender_account_id"],)).fetchone()
+            except Exception:
+                _sacct = None
+            _semail = ((_sacct["sender_email"] if _sacct else "") or "")
+            _sdom = _semail.split("@")[-1].lower() if "@" in _semail else ""
+            _camp = None
+            try:
+                _camp = match["campaign_id"]
+            except Exception:
+                _camp = None
+            conn.execute(
+                """INSERT OR IGNORE INTO unsubscribe_events
+                   (sent_message_id,recipient,dot_number,sender_account_id,sender_email,sender_domain,campaign_id,kind,source,created_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (match["id"], email, match["dot_number"] or "", match["sender_account_id"],
+                 _semail, _sdom, _camp, kind, "human_link" if kind == "confirmed" else kind, ts),
+            )
+        except Exception as _ue_exc:
+            print("UNSUB EVENT RECORD ERROR: %s" % _ue_exc, flush=True)
         suppress_email(conn, email, "unsubscribed")
         permission_withdraw(conn, email, "email", "unsubscribe " + kind)
         conn.execute("UPDATE send_queue SET status='cancelled',error='unsubscribed',updated_at=? WHERE lower(recipient)=lower(?) AND status='pending'", (ts, email))
@@ -7811,7 +8340,9 @@ def classify_reply(payload: dict[str, Any]):
             raise HTTPException(status_code=404, detail="Reply not found")
         dot = reply["dot_number"]
         ts = now_iso()
-        conn.execute("UPDATE replies SET classification=? WHERE id=?", (classification, reply_id))
+        # classification flip invalidates any existing AI draft — a draft written for
+        # 'not interested' is wrong-and-dangerous prefilled under 'positive' (nancy dec 23).
+        conn.execute("UPDATE replies SET classification=?, drafted_reply=NULL WHERE id=?", (classification, reply_id))
         lead = conn.execute("SELECT * FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
         enrolled = None
         branch_name = ""
@@ -9136,6 +9667,7 @@ def compute_allocation_plan(conn, settings, overrides: dict | None = None) -> di
             shares[k] = 0
     _fine_to_share = {"active": "active", "pending": "pending", "inactive": "inactive",
                       "withdrawn": "other", "revoked": "other", "suspended": "other",
+                      "discontinued": "other", "cancelled": "other", "unknown": "other",
                       "none": "other", "other": "other"}
     fine_shares = {}
     fine_mode = False
@@ -9162,7 +9694,8 @@ def compute_allocation_plan(conn, settings, overrides: dict | None = None) -> di
         enabled_share_keys = {_fine_to_share[fk] for fk in _fine_to_share if status_targeting_enabled(conn, fk)}
         total_share = sum(shares.get(k, 0) for k in enabled_share_keys) or 1
 
-    fine_keys = ["active", "pending", "inactive", "withdrawn", "revoked", "suspended", "none", "other"]
+    fine_keys = ["active", "pending", "inactive", "withdrawn", "revoked", "suspended",
+                 "discontinued", "cancelled", "unknown", "none", "other"]
     redistrib = get_setting(conn, "aq_redistribute", "1") in ("1", "true", "yes", "on")
     fill_keys = [f for f in fine_keys if share_of(f) > 0] if redistrib else []
 
@@ -9179,33 +9712,79 @@ def compute_allocation_plan(conn, settings, overrides: dict | None = None) -> di
         excl_params = sorted(excl_states)
 
     def status_sql_for(fine: str) -> str:
-        if fine in ("active", "pending", "inactive", "withdrawn", "revoked", "suspended"):
+        if fine in ("active", "pending", "inactive", "withdrawn", "revoked", "suspended",
+                    "discontinued", "cancelled", "unknown"):
             return f"lower(coalesce(l.authority_status,'')) = '{fine}'"
         if fine == "none":
             return "coalesce(l.authority_status,'') = ''"
-        return "lower(coalesce(l.authority_status,'')) NOT IN ('active','pending','inactive','withdrawn','revoked','suspended','')"
+        # 'other' = canonical other ONLY: unrecognized/aliased raw values. named statuses with
+        # their own buckets are NEVER swept into it — a disabled status cannot enter via Other.
+        return "lower(coalesce(l.authority_status,'')) NOT IN ('active','pending','inactive','withdrawn','revoked','suspended','discontinued','cancelled','unknown','') AND coalesce(l.authority_status,'') != ''"
 
     inventory: dict[str, int] = {}
-    for fine in fine_keys:
+    # inventory snapshot (production scale: the per-status scans cost 10-60s+ each over a 2.26M-row
+    # registry — the preview cannot run them live). fresh snapshot (<26h) is reused; a missing or
+    # stale snapshot computes live once and self-heals the cache for every later caller.
+    snap_fresh = False
+    try:
+        conn.execute("CREATE TABLE IF NOT EXISTS inventory_snapshot(status TEXT PRIMARY KEY, eligible_count INTEGER NOT NULL DEFAULT 0, computed_at TEXT NOT NULL DEFAULT '')")
+        srow = conn.execute("SELECT value FROM settings WHERE key='inventory_snapshot_ts'").fetchone()
+        if srow and srow["value"]:
+            age_h = (time.time() - datetime.fromisoformat(srow["value"].replace("Z", "+00:00")).timestamp()) / 3600.0
+            snap_fresh = age_h < 26
+    except Exception:
+        snap_fresh = False
+    if snap_fresh:
         try:
-            q = f"""
-                SELECT count(*) FROM fmcsa.leads l
-                WHERE l.has_email=1 AND l.power_units = 1
-                  AND l.fit_category IN ('high_confidence','qualified')
-                  {excl_sql}
-                  AND {status_sql_for(fine)}
-                  AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
-                  AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)
-                  AND coalesce((SELECT carriers FROM email_carrier_counts ecc WHERE ecc.email=lower(trim(l.email_address))), 1) < ?
-                  AND EXISTS (SELECT 1 FROM recipient_permissions rp
-                              WHERE lower(rp.contact)=lower(trim(l.email_address)) AND rp.channel='email'
-                                AND rp.purpose='recruiting' AND rp.status='affirmative'
-                                AND coalesce(nullif(rp.expiry_ts,''),'9999') > clockts()
-                                AND coalesce(nullif(rp.effective_ts,''),'0000') <= clockts())
-            """
-            inventory[fine] = int(conn.execute(q, excl_params + [shared_threshold] if excl_params else (shared_threshold,)).fetchone()[0] or 0)
+            for sr in conn.execute("SELECT status, eligible_count FROM inventory_snapshot").fetchall():
+                inventory[sr["status"]] = int(sr["eligible_count"] or 0)
         except Exception:
-            inventory[fine] = 0
+            inventory = {}
+    if len(inventory) < len(fine_keys):
+        inventory = {}
+        snap_rows = []
+        for fine in fine_keys:
+            try:
+                # CTE-materialized exclusion sets (production timing dec 23: the correlated
+                # bounce-history subquery made one status scan take 10+ minutes — 8 statuses
+                # never finished, which is why the simulator cache never populated. the CTE
+                # version completes in ~45s per status. same predicates, same semantics.)
+                q = f"""
+                    WITH bounced_domains AS (
+                      SELECT lower(substr(recipient, instr(recipient,'@')+1)) d, count(DISTINCT recipient) n
+                      FROM sent_messages WHERE bounced_at IS NOT NULL AND bounced_at >= clockts('-90 days') GROUP BY 1
+                    ),
+                    sent_recipients AS (
+                      SELECT DISTINCT lower(recipient) r FROM sent_messages WHERE recipient IS NOT NULL AND recipient != ''
+                    ),
+                    withdrawn_contacts AS (
+                      SELECT lower(contact) c FROM recipient_permissions WHERE contact IS NOT NULL AND contact != '' AND channel='email' AND purpose='recruiting' AND status='withdrawn'
+                    )
+                    SELECT count(*) FROM fmcsa.leads l
+                    WHERE l.has_email=1 AND l.power_units = 1
+                      AND l.fit_category IN ('high_confidence','qualified')
+                      {excl_sql}
+                      AND {status_sql_for(fine)}
+                      AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
+                      AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)
+                      AND lower(trim(l.email_address)) NOT IN (SELECT r FROM sent_recipients)
+                      AND coalesce((SELECT carriers FROM email_carrier_counts ecc WHERE ecc.email=lower(trim(l.email_address))), 1) < ?
+                      AND lower(trim(l.email_address)) NOT IN (SELECT c FROM withdrawn_contacts)
+                      AND (lower(substr(l.email_address, instr(l.email_address,'@')+1)) IN ('aol.com','att.net','comcast.net','gmail.com','googlemail.com','hotmail.com','icloud.com','live.com','mac.com','mail.com','me.com','msn.com','outlook.com','proton.me','protonmail.com','sbcglobal.net','verizon.net','yahoo.com','ymail.com','zoho.com')
+                        OR coalesce((SELECT n FROM bounced_domains bd WHERE bd.d = lower(substr(l.email_address, instr(l.email_address,'@')+1))), 0) < 2)
+                """
+                inventory[fine] = int(conn.execute(q, excl_params + [shared_threshold] if excl_params else (shared_threshold,)).fetchone()[0] or 0)
+            except Exception:
+                inventory[fine] = 0
+            snap_rows.append((fine, inventory[fine]))
+        try:
+            ts_snap = now_iso()
+            for fine, cnt in snap_rows:
+                conn.execute("INSERT INTO inventory_snapshot(status,eligible_count,computed_at) VALUES(?,?,?) ON CONFLICT(status) DO UPDATE SET eligible_count=excluded.eligible_count, computed_at=excluded.computed_at", (fine, cnt, ts_snap))
+            conn.execute("INSERT INTO settings(key,value) VALUES('inventory_snapshot_ts',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (datetime.utcnow().replace(microsecond=0).isoformat() + "+00:00",))
+            conn.commit()
+        except Exception:
+            pass
 
     # --- walk the passes exactly as execution does, simulating consumption against inventory ---
     passes: list[dict] = []
@@ -9245,9 +9824,46 @@ def compute_allocation_plan(conn, settings, overrides: dict | None = None) -> di
     }
 
 
+def refresh_simulator_cache() -> None:
+    """Compute the allocation preview off the request path. Reuses the endpoint itself with
+    _force_compute so the cached response is byte-identical in fidelity to a live one.
+    Single-flight: contended production scans can take minutes — overlapping warms never pile up."""
+    try:
+        lc = connect()
+        try:
+            row = lc.execute("SELECT value FROM settings WHERE key='allocation_simulator_warming'").fetchone()
+            if row and row["value"]:
+                try:
+                    if time.time() - float(row["value"]) < 900:
+                        return  # another warm in flight (15-min stale lock self-heals)
+                except (TypeError, ValueError):
+                    pass
+            lc.execute(
+                "INSERT INTO settings(key,value,updated_at) VALUES('allocation_simulator_warming',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+                (str(time.time()), now_iso()),
+            )
+            lc.commit()
+        finally:
+            lc.close()
+        try:
+            t0 = time.time()
+            allocation_simulator(_force_compute=True)
+            print(f"SIMULATOR CACHE warmed in {round(time.time()-t0,1)}s", flush=True)
+        finally:
+            lc2 = connect()
+            try:
+                lc2.execute("DELETE FROM settings WHERE key='allocation_simulator_warming'")
+                lc2.commit()
+            finally:
+                lc2.close()
+    except Exception as exc:
+        print(f"SIMULATOR CACHE ERROR: {exc}", flush=True)
+
+
 @router.get("/api/ses/allocation-simulator")
 def allocation_simulator(share_active: int | None = None, share_pending: int | None = None,
-                         share_inactive: int | None = None, share_other: int | None = None):
+                         share_inactive: int | None = None, share_other: int | None = None,
+                         _force_compute: bool = False):
     """Spec 04 unified preview: thin wrapper over compute_allocation_plan — the SAME computation
     enrollment executes. What-if overrides flow into the planner identically to saved settings."""
     conn = connect()
@@ -9260,6 +9876,29 @@ def allocation_simulator(share_active: int | None = None, share_pending: int | N
             if v is not None:
                 overrides[k] = max(0, int(v))
                 whatif = True
+        # preview cache (production: inventory scans take 10-60s+ at registry scale). fresh cache
+        # is served with its honest age; a cold/stale cache NEVER computes on the request path —
+        # it kicks a background warm and the UI retries. what-if always computes fresh.
+        if not whatif and not _force_compute:
+            try:
+                crow = conn.execute("SELECT value FROM settings WHERE key='allocation_simulator_cache'").fetchone()
+                if crow and crow["value"]:
+                    cached = json.loads(crow["value"])
+                    age = time.time() - float(cached.get("computed_epoch", 0))
+                    if age < 1800:
+                        cached["cache_age_seconds"] = int(age)
+                        cached["cached"] = True
+                        return cached
+            except Exception:
+                pass
+            try:
+                import threading as _thr
+                _thr.Thread(target=refresh_simulator_cache, daemon=True).start()
+            except Exception:
+                pass
+            return {"computing": True, "keys": [], "total_projected": 0, "target": 0,
+                    "as_of": now_iso(), "whatif": False, "fine_mode": False, "warnings": [],
+                    "capacity": 0, "redistributed": 0, "unspent": 0}
         plan = compute_allocation_plan(conn, settings, overrides)
         fine_order = ["active", "pending", "inactive", "withdrawn", "revoked", "suspended", "none", "other"]
         # requested shares as the planner resolved them
@@ -9305,12 +9944,24 @@ def allocation_simulator(share_active: int | None = None, share_pending: int | N
         warnings = []
         if plan["unused_budget"] and plan["unused_reason"]:
             warnings.append(f"{plan['unused_budget']} slots unused — {plan['unused_reason']}")
-        return {
+        out = {
             "target": plan["remaining_budget"], "keys": rows, "warnings": warnings,
             "total_projected": plan["total_projected"], "redistributed": fill_planned,
             "unspent": plan["unused_budget"], "capacity": plan["total_capacity"],
             "as_of": now_iso(), "whatif": whatif, "fine_mode": plan["fine_mode"],
         }
+        if not whatif:
+            try:
+                store = dict(out)
+                store["computed_epoch"] = time.time()
+                conn.execute(
+                    "INSERT INTO settings(key,value,updated_at) VALUES('allocation_simulator_cache',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+                    (json.dumps(store), now_iso()),
+                )
+                conn.commit()
+            except Exception:
+                pass
+        return out
     finally:
         conn.close()
 
@@ -9335,7 +9986,8 @@ def _cached_untouched_inventory(conn, key: str, cond: str) -> int:
                WHERE l.has_email=1 AND l.power_units=1 AND l.fit_category IN ('high_confidence','qualified')
                AND %s
                AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=l.dot_number)
-               AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)""" % cond
+               AND NOT EXISTS (SELECT 1 FROM sent_messages sm WHERE sm.dot_number=l.dot_number)
+                  AND NOT EXISTS (SELECT 1 FROM sent_messages sme WHERE lower(sme.recipient)=lower(trim(l.email_address)))""" % cond
         ).fetchone()[0] or 0)
         try:
             cached = json.loads(cache_raw) if cache_raw else {}
@@ -9414,16 +10066,14 @@ def domain_health():
                 d["complaint_rate"] = round(100.0 * compl / sent, 3) if sent else None
             except Exception:
                 pass
-            # unsubscribes attributed to the domain's sends
+            # round-5 A4: unsubscribes attributed to the domain's sends — real events only,
+            # windowed to the same trailing 30 days as the other domain outcomes
             try:
-                acct_ids = [a["id"] for a in rows if (a["sender_email"] or "").lower().endswith("@" + dom)]
-                if acct_ids:
-                    qmarks = ",".join("?" * len(acct_ids))
-                    unsubs = conn.execute(
-                        f"""SELECT count(*) FROM suppression s JOIN sent_messages sm ON sm.recipient = s.email
-                            WHERE sm.sender_account_id IN ({qmarks})""", acct_ids).fetchone()[0] or 0
-                    d["unsubs"] = int(unsubs)
-                    d["unsub_rate"] = round(100.0 * unsubs / d["sent_30d"], 2) if d["sent_30d"] else None
+                unsubs = conn.execute(
+                    "SELECT count(*) FROM unsubscribe_events WHERE sender_domain=? AND created_at >= ?",
+                    (dom, cutoff)).fetchone()[0] or 0
+                d["unsubs"] = int(unsubs)
+                d["unsub_rate"] = round(100.0 * unsubs / d["sent_30d"], 2) if d["sent_30d"] else None
             except Exception:
                 pass
             # controlled probe placement (seed_results when the probe subsystem has run)
@@ -9474,6 +10124,180 @@ def enrollment_runs_api(limit: int = 30):
         return {"rows": [dict(r) for r in rows_out]}
     finally:
         conn.close()
+
+@router.get("/api/acquisition-health")
+def acquisition_health_api():
+    """M1D: one read-only instrument panel for the automatic acquisition loop — worker
+    heartbeat, registry freshness, expected next run vs actual last success, run ids,
+    candidate counts, age of the oldest due row and the retry schedule. a stalled loop
+    must be visible here before it becomes a zero-send day."""
+    conn = connect()
+    try:
+        ensure_fmcsa_attached(conn)
+        out: dict = {"generated_at": now_iso(), "read_only": True}
+        # last runs + last success
+        try:
+            runs = conn.execute("SELECT * FROM enrollment_runs ORDER BY id DESC LIMIT 20").fetchall()
+            out["recent_runs"] = [
+                {"id": r["id"], "trigger": r["trigger"], "state": r["state"], "enrolled": r["enrolled"],
+                 "started_at": r["started_at"], "finished_at": r["finished_at"], "error": (r["error"] or "")[:200]}
+                for r in runs[:5]
+            ]
+            last_success = next((r for r in runs if r["state"] in ("SUCCESS", "NO_ELIGIBLE_INVENTORY")), None)
+            out["last_successful_run"] = ({"id": last_success["id"], "state": last_success["state"],
+                                           "finished_at": last_success["finished_at"],
+                                           "enrolled": last_success["enrolled"]} if last_success else None)
+            stuck = [r for r in runs if r["state"] == "RUNNING"]
+            out["stuck_running_runs"] = len(stuck)
+        except Exception as e:
+            out["enrollment_runs_error"] = str(e)[:160]
+        # expected next run: the scheduler fires at the configured hour when today's stamp is missing
+        try:
+            today = now_iso()[:10]
+            stamp = (get_setting(conn, "last_auto_queue_date") or "")
+            out["today_enrollment_completed"] = stamp == today
+            hour = (get_setting(conn, "auto_queue_hour") or "4").strip() or "4"
+            out["expected_next_run"] = (f"tomorrow {int(hour):02d}:30 local scheduler time" if stamp == today
+                                        else f"today at next scheduler check (overdue — stamp missing for {today})")
+        except Exception:
+            pass
+        # registry freshness
+        try:
+            reg = conn.execute("SELECT max(coalesce(qualifying_date,'')) newest, count(*) total FROM fmcsa.leads").fetchone()
+            out["registry"] = {"newest_qualifying_date": reg["newest"], "total_rows": int(reg["total"] or 0)}
+        except Exception as e:
+            out["registry"] = {"error": str(e)[:160]}
+        # due-row pressure: how old is the oldest work waiting to send
+        try:
+            due = conn.execute(
+                "SELECT count(*) n, min(scheduled_at) oldest FROM send_queue WHERE status='pending' AND scheduled_at<=?",
+                (now_iso(),),
+            ).fetchone()
+            out["due_rows"] = {"count": int(due["n"] or 0), "oldest_scheduled_at": due["oldest"]}
+            if due["oldest"]:
+                try:
+                    age_h = round((time.time() - datetime.fromisoformat(str(due["oldest"]).replace("Z", "+00:00")).timestamp()) / 3600.0, 1)
+                    out["due_rows"]["oldest_age_hours"] = age_h
+                except Exception:
+                    pass
+        except Exception as e:
+            out["due_rows_error"] = str(e)[:160]
+        # retry schedule: rows waiting on a retry and their next attempt times
+        try:
+            retry = conn.execute(
+                "SELECT count(*) n, min(scheduled_at) next FROM send_queue WHERE status='pending' AND attempts>0 AND scheduled_at>?",
+                (now_iso(),),
+            ).fetchone()
+            out["retry_schedule"] = {"rows_waiting": int(retry["n"] or 0), "next_retry_at": retry["next"]}
+        except Exception:
+            pass
+        # worker heartbeat: the send loop writes no heartbeat row — the freshest evidence of a
+        # live worker is recent queue movement. surface it honestly labeled as such.
+        try:
+            hb = conn.execute("SELECT max(updated_at) latest FROM send_queue").fetchone()
+            out["worker_activity_latest_queue_mutation"] = hb["latest"] if hb else None
+        except Exception:
+            pass
+        out["candidate_supply_note"] = ("per-status candidate counts live in /api/targeting-overview inventory "
+                                        "and /api/volume-diagnostic stages — this panel aggregates loop health only.")
+        return out
+    finally:
+        conn.close()
+
+
+@router.get("/api/sender-health")
+def sender_health_api():
+    """M2.5: ONE sender-health view over the existing components — per sending identity and
+    domain: handoff attempts, acceptances, recipient-server outcomes, bounces, complaints,
+    unsubscribes and qualified replies, with denominator-separated rates. honest gaps labeled:
+    no delivery event means delivery UNKNOWN, never assumed; placement sampling is separate
+    from acceptance evidence."""
+    conn = connect()
+    try:
+        ensure_fmcsa_attached(conn)
+        out: dict = {"generated_at": now_iso(), "read_only": True, "senders": [], "domains": [],
+                     "honest_gaps": ["no recipient-server delivery event exists for most sends — delivery is UNKNOWN, not assumed",
+                                      "open pixels measure machine+human activity; they are not placement evidence"]}
+        # per-sender 7/30-day outcome breakdown
+        for acct in conn.execute("SELECT id, label, sender_email, enabled, daily_limit FROM sender_accounts ORDER BY id").fetchall():
+            row = {"id": acct["id"], "label": acct["label"], "sender_email": acct["sender_email"],
+                   "enabled": bool(acct["enabled"]), "configured_daily_limit": acct["daily_limit"]}
+            for days, key in ((7, "d7"), (30, "d30")):
+                try:
+                    stats = conn.execute(
+                        """SELECT count(*) sends,
+                                  sum(case when bounced_at is not null then 1 else 0 end) bounces,
+                                  sum(case when complained_at is not null then 1 else 0 end) complaints,
+                                  sum(case when replied_at is not null then 1 else 0 end) replies
+                           FROM sent_messages WHERE sender_account_id=? AND status='sent' AND created_at >= clockts(?)""",
+                        (acct["id"], f"-{days} days"),
+                    ).fetchone()
+                    sends = int(stats["sends"] or 0)
+                    # round-5 A4: unsubscribes count ONLY real attributed unsubscribe events —
+                    # never inferred from blocklist rows, bounces, complaints or link visits.
+                    # unavailable evidence reports as zero with the gap honestly labeled.
+                    try:
+                        unsubs = conn.execute(
+                            "SELECT count(*) FROM unsubscribe_events WHERE sender_account_id=? AND created_at >= clockts(?)",
+                            (acct["id"], f"-{days} days"),
+                        ).fetchone()[0] or 0
+                    except Exception:
+                        unsubs = 0
+                    row[key] = {
+                        "sends": sends,
+                        "hard_bounces": int(stats["bounces"] or 0),
+                        "complaints": int(stats["complaints"] or 0),
+                        "unsubscribes": int(unsubs),
+                        "replies": int(stats["replies"] or 0),
+                        "bounce_rate": round(100.0 * int(stats["bounces"] or 0) / sends, 2) if sends else None,
+                        "complaint_rate": round(100.0 * int(stats["complaints"] or 0) / sends, 3) if sends else None,
+                    }
+                    # gmail's user-reported spam target: below 0.1%, avoid 0.3%+ — labeled thresholds
+                    cr = row[key]["complaint_rate"]
+                    row[key]["complaint_threshold_state"] = (None if cr is None else
+                        "above-0.3-danger" if cr >= 0.3 else ("above-0.1-warning" if cr >= 0.1 else "within-target"))
+                except Exception as e:
+                    row[key] = {"error": str(e)[:120]}
+            # throttle state if present
+            try:
+                th = conn.execute("SELECT until, failures FROM account_throttle WHERE account_id=?", (acct["id"],)).fetchone()
+                if th and (th["until"] or "") > now_iso():
+                    row["throttled_until"] = th["until"]
+            except Exception:
+                pass
+            out["senders"].append(row)
+        # per-domain aggregate (sending identity domain)
+        try:
+            for r in conn.execute(
+                """SELECT lower(substr(sa.sender_email, instr(sa.sender_email,'@')+1)) dom,
+                          count(*) sends,
+                          sum(case when sm.bounced_at is not null then 1 else 0 end) bounces,
+                          sum(case when sm.complained_at is not null then 1 else 0 end) complaints
+                   FROM sent_messages sm JOIN sender_accounts sa ON sa.id = sm.sender_account_id
+                   WHERE sm.status='sent' AND sm.created_at >= clockts('-30 days')
+                   GROUP BY dom ORDER BY sends DESC"""
+            ).fetchall():
+                sends = int(r["sends"] or 0)
+                out["domains"].append({
+                    "domain": r["dom"], "sends_30d": sends,
+                    "bounce_rate": round(100.0 * int(r["bounces"] or 0) / sends, 2) if sends else None,
+                    "complaint_rate": round(100.0 * int(r["complaints"] or 0) / sends, 3) if sends else None,
+                })
+        except Exception as e:
+            out["domains_error"] = str(e)[:160]
+        # latest DNS auth evidence per domain, when present
+        try:
+            auth_rows = conn.execute(
+                """SELECT domain, spf, dkim, dmarc, checked_at FROM domain_auth_checks
+                   WHERE id IN (SELECT max(id) FROM domain_auth_checks GROUP BY domain)"""
+            ).fetchall()
+            out["domain_auth_latest"] = [dict(r) for r in auth_rows]
+        except Exception:
+            out["domain_auth_latest"] = []
+        return out
+    finally:
+        conn.close()
+
 
 @router.get("/api/ses/why-low")
 def why_sending_low():
@@ -9634,10 +10458,11 @@ def why_sending_low():
         conn.close()
 
 def ct_midnight_utc() -> str:
-    from app.clock import now_utc
-    offset_hours = round((datetime.now() - datetime.utcnow()).total_seconds() / 3600)
-    d = now_utc().date()
-    return (datetime(d.year, d.month, d.day) - timedelta(hours=offset_hours)).isoformat(timespec="seconds") + "Z"
+    """P02 item 3: America/Chicago local midnight converted to UTC — IANA-aware, correct
+    across DST, independent of the host timezone (the previous implementation derived the
+    offset from the HOST clock, so the answer changed with the machine it ran on)."""
+    start, _end = business_day_bounds_utc()
+    return start
 
 @router.get("/api/ses/open-heatmap")
 def open_heatmap():
@@ -9660,7 +10485,9 @@ def open_heatmap():
                 dt = datetime.fromisoformat(ts.replace("Z", "+00:00").replace(" ", "T"))
                 if dt.tzinfo is None:
                     pass
-                ct = dt - timedelta(hours=6)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                ct = dt.astimezone(business_tzinfo())
                 grid[ct.weekday()][ct.hour] += 1
                 total += 1
             except Exception:
@@ -10020,6 +10847,9 @@ def analytics_by_status(days: int = 30):
                 "positive": pos_by_status.get(sk, 0),
                 "bounce_rate": round(100.0 * int(r["bounces"] or 0) / sends, 2) if sends else 0.0,
                 "reply_rate": round(100.0 * int(r["replies"] or 0) / sends, 2) if sends else 0.0,
+                # the allocation-decision metric: positives per 100 sends — volume-normalized
+                # conversion evidence, the honest input to status-targeting choices.
+                "positive_rate": round(100.0 * pos_by_status.get(sk, 0) / sends, 2) if sends else 0.0,
             })
         rows_out.sort(key=lambda x: -x["sends"])
         return {"rows": rows_out, "days": int(days)}

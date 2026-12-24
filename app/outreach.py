@@ -1798,13 +1798,9 @@ def create_broadcast(request: Request, payload: dict):
                     continue
             except Exception:
                 pass
-            prior = conn.execute(
-                "SELECT id FROM send_queue WHERE dot_number=? AND step_order=98 AND template_id=? AND status IN ('pending','processing','sent')",
-                (dot, template_id),
-            ).fetchone()
-            if prior:
-                skipped += 1
-                continue
+            from app.ses import logical_broadcast_id, _ensure_logical_id_columns
+            _ensure_logical_id_columns(conn)
+            _lb = logical_broadcast_id(dot, template_id)
             ld = {"legal_name": lead["legal_name"], "company_officer": lead["company_officer"], "phy_state": lead["phy_state"]}
             extra = {"sender_name": "Stan", "sender_postal_address": "Truck Provider, 601 N East, Gardner, IL 60424"}
             try:
@@ -1816,11 +1812,19 @@ def create_broadcast(request: Request, payload: dict):
                 body = render_text(template["body"] or "", ld, extra)
             if "{{unsubscribe_url}}" not in body:
                 body = body.rstrip() + "\n\nUnsubscribe: {{unsubscribe_url}}"
-            conn.execute(
-                "INSERT INTO send_queue(dot_number,template_id,sequence_id,step_order,recipient,subject,body,scheduled_at,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                (dot, template_id, None, 98, em, subject, body, ts, "pending", ts, ts),
+            # atomic identity-guarded insert — no separate prior-check race; a re-queued identical
+            # broadcast dedupes, a genuinely different template passes as a legitimate later message
+            cur = conn.execute(
+                """INSERT INTO send_queue(dot_number,template_id,sequence_id,step_order,recipient,subject,body,scheduled_at,status,created_at,updated_at,logical_id)
+                   SELECT ?,?,?,?,?,?,?,?,?,?,?,?
+                   WHERE NOT EXISTS (SELECT 1 FROM send_queue sq WHERE sq.logical_id=? AND sq.status IN ('pending','processing','uncertain'))
+                     AND NOT EXISTS (SELECT 1 FROM send_attempts sa WHERE sa.logical_id=? AND (sa.outcome='accepted' OR sa.finished_at IS NULL))""",
+                (dot, template_id, None, 98, em, subject, body, ts, "pending", ts, ts, _lb, _lb, _lb),
             )
-            queued += 1
+            if cur.rowcount and cur.rowcount > 0:
+                queued += 1
+            else:
+                skipped += 1
         conn.execute(
             "INSERT INTO broadcasts(template_id,audience,tag,recipients,created_at) VALUES(?,?,?,?,?)",
             (template_id, audience, tag_filter, queued, ts),

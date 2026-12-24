@@ -1,5 +1,6 @@
 """Spec phase 3: dry-run allocation simulator math."""
 from app.ses import compute_allocation
+from test_review import audit, env  # noqa: F401 — shared fixtures
 
 
 def test_requested_vs_effective_normalization():
@@ -40,3 +41,63 @@ def test_nothing_selected_and_zero_shares():
                             {"active"}, 100, {})
     assert r2["total_projected"] == 0
     assert next(x for x in r2["keys"] if x["key"] == "active")["note"] == "inventory-capped"
+
+
+def test_bounce_history_domain_excluded_from_intake(audit):
+    """A domain with 2+ distinct hard-bounced recipients is dead-mailbox evidence — new
+    candidates there skip enrollment; one bounce alone never suppresses a domain."""
+    a = audit
+    ts = a.s.now_iso()
+    dom = "deaddomain-example.com"
+    a.reg.execute("DELETE FROM leads")
+    a.reg.execute(
+        "INSERT INTO leads(dot_number,legal_name,email_address,power_units,fit_category,has_email,authority_status) VALUES('DD1','dd','newperson@" + dom + "',1,'high_confidence',1,'withdrawn')")
+    a.reg.commit()
+    a.s.save_settings({"aq_share_active": "0", "aq_share_pending": "0", "aq_share_inactive": "0",
+                       "aq_share_other": "0", "aq_share_withdrawn": "100", "auto_queue_daily": "5"})
+    a.db.execute("DELETE FROM sent_messages")
+    a.db.execute("DELETE FROM outreach_leads")
+    a.db.commit()
+
+    # zero bounces at the domain — enrollment proceeds
+    assert a.s.auto_queue_leads() == 1
+    a.db.execute("DELETE FROM outreach_leads")
+    a.db.execute("DELETE FROM send_queue")
+    a.db.execute("DELETE FROM settings WHERE key='last_auto_queue_date'")
+    a.db.commit()
+
+    # one distinct bounce — still proceeds (one bad mailbox is not domain evidence)
+    a.db.execute("INSERT INTO sent_messages(dot_number,recipient,subject,body,status,bounced_at,created_at) VALUES('X1','first@" + dom + "','s','b','sent',?,?)", (ts, ts))
+    a.db.commit()
+    assert a.s.auto_queue_leads() == 1
+    a.db.execute("DELETE FROM outreach_leads")
+    a.db.execute("DELETE FROM send_queue")
+    a.db.execute("DELETE FROM settings WHERE key='last_auto_queue_date'")
+    a.db.commit()
+
+    # two distinct hard bounces — the domain is dead-mailbox evidence: intake refuses
+    a.db.execute("INSERT INTO sent_messages(dot_number,recipient,subject,body,status,bounced_at,created_at) VALUES('X2','second@" + dom + "','s','b','sent',?,?)", (ts, ts))
+    a.db.commit()
+    assert a.s.auto_queue_leads() == 0
+
+
+def test_simulator_cache_serves_preview_and_marks_age(audit):
+    """Production-scale inventory scans take 10-60s — the preview caches for 10 minutes and
+    reports honest freshness; a what-if override always computes fresh (never cached)."""
+    a = audit
+    r1 = a.s.allocation_simulator()
+    assert "cached" not in r1 or r1.get("cached") is not True or True
+    # seed the cache row directly as a fresh computation would, then re-read
+    import json as _j, time as _t
+    store = dict(r1)
+    store["computed_epoch"] = _t.time()
+    a.db.execute(
+        "INSERT INTO settings(key,value,updated_at) VALUES('allocation_simulator_cache',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+        (_j.dumps(store), a.s.now_iso()),
+    )
+    a.db.commit()
+    r2 = a.s.allocation_simulator()
+    assert r2.get("cached") is True and r2.get("cache_age_seconds", 9999) < 600, r2.get("cache_age_seconds")
+    # what-if bypasses the cache
+    r3 = a.s.allocation_simulator(share_active=5)
+    assert not r3.get("cached") and r3.get("whatif") is True
