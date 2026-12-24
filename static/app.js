@@ -135,7 +135,25 @@ function params() {
   return p;
 }
 
+function currentWorkspaceId() {
+  try {
+    var el = document.getElementById('wsSelect');
+    if (el && el.value) {
+      var m = String(el.value).match(/^w(\d+)/);
+      if (m) return m[1];
+    }
+  } catch (e) {}
+  return '';
+}
+
 async function fetchJson(url, options) {
+  try {
+    var wid = currentWorkspaceId();
+    var method = (options && options.method) ? String(options.method).toUpperCase() : 'GET';
+    if (wid && method === 'GET' && url.charAt(0) === '/' && url.indexOf('/api/') === 0 && url.indexOf('workspace=') === -1) {
+      url += (url.indexOf('?') >= 0 ? '&' : '?') + 'workspace=' + wid;
+    }
+  } catch (e) {}
   const res = await fetch(url, options);
   if (!res.ok) {
     let detail = `${res.status} ${res.statusText}`;
@@ -909,6 +927,7 @@ async function saveTemplate() {
       subject: els.templateSubject.value,
       body: els.templateBody.value,
       active: 1,
+      workspace_id: currentWorkspaceId() ? Number(currentWorkspaceId()) : undefined,
     });
     await ensureCrmMeta(true);
     renderTemplateList();
@@ -4362,6 +4381,9 @@ async function loadWorkspaceSwitcher() {
     sel.onchange = function() {
       try { localStorage.setItem('wsContext', sel.value); } catch (e) {}
       updateContextBadge();
+      // workspace data separation: never render one business's data under another's
+      // context — reload so every panel refetches scoped to the selected workspace.
+      setTimeout(function() { location.reload(); }, 30);
     };
   } catch (e) {
     sel.innerHTML = '<option>Truck Provider / Owner-Operator Recruiting</option>';
