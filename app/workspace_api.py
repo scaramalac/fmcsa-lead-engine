@@ -10,9 +10,9 @@ from fastapi import APIRouter, HTTPException, Request
 
 from app.outreach import OUTREACH_DB_PATH
 from app.workspaces import (
-    bootstrap_base_workspaces, campaign_senders, create_campaign, duplicate_campaign_structure,
-    enroll_contact, ensure_workspace_schema, migrate_legacy_to_workspaces, require_workspace_role,
-    rollback_workspace_migration, shared_frequency_check, user_role,
+    archive_campaign, bootstrap_base_workspaces, campaign_senders, create_campaign, duplicate_campaign_structure,
+    enroll_contact, ensure_workspace_schema, migrate_legacy_to_workspaces, pause_campaign,
+    require_workspace_role, restore_campaign_to_draft, rollback_workspace_migration, shared_frequency_check, user_role,
 )
 
 router = APIRouter()
@@ -211,5 +211,50 @@ def frequency_check_api(campaign_id: int, email_addr: str, request: Request):
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc))
         return shared_frequency_check(conn, email_addr, int(link["workspace_id"]))
+    finally:
+        conn.close()
+
+
+@router.post("/api/campaigns/{campaign_id}/pause")
+def pause_campaign_api(campaign_id: int, request: Request):
+    email = actor_email(request)
+    conn = connect()
+    try:
+        try:
+            return pause_campaign(conn, campaign_id, email)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/api/campaigns/{campaign_id}/archive")
+def archive_campaign_api(campaign_id: int, request: Request):
+    email = actor_email(request)
+    conn = connect()
+    try:
+        try:
+            return archive_campaign(conn, campaign_id, email)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/api/campaigns/{campaign_id}/restore")
+def restore_campaign_api(campaign_id: int, request: Request):
+    email = actor_email(request)
+    conn = connect()
+    try:
+        try:
+            return restore_campaign_to_draft(conn, campaign_id, email)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
     finally:
         conn.close()

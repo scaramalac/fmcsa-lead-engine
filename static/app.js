@@ -2751,8 +2751,65 @@ window.loadPostmaster = loadPostmaster;
         });
       }
       panel.innerHTML = html;
+      renderWorkspaceCampaigns(panel);
     } catch (e) { /* additive */ }
   }
+  // round-5 B1: workspace-scoped campaign management — lifecycle badges + server-side actions.
+  async function renderWorkspaceCampaigns(anchor) {
+    try {
+      let host = $('wsCampaignsPanel');
+      if (!host) {
+        host = document.createElement('div');
+        host.id = 'wsCampaignsPanel';
+        anchor.parentNode.insertBefore(host, anchor.nextSibling);
+      }
+      const data = await fetchJson('/api/workspaces');
+      const list = (data && data.workspaces) || [];
+      if (!list.length) { host.innerHTML = ''; return; }
+      let html = '<div class="crm-card" style="margin-top:12px"><div class="card-heading"><h3>Workspace campaigns</h3></div>';
+      list.forEach(w => {
+        html += '<div style="font-size:12px;font-weight:700;margin:8px 0 3px;color:' + esc(w.visual_color || '#4f46e5') + '">'
+          + esc(w.name) + (w.configured ? '' : ' <span class="ws-badge unconfigured">unconfigured</span>')
+          + (w.status !== 'active' ? ' <span class="ws-badge paused">' + esc(w.status) + '</span>' : '') + '</div>';
+        (w.campaigns || []).forEach(c => {
+          html += '<div style="display:flex;gap:10px;align-items:center;padding:5px 0;border-bottom:1px solid var(--border,#333);font-size:12px">'
+            + '<span style="font-weight:600;min-width:150px">' + esc(c.name) + '</span>'
+            + '<span class="ws-badge ' + esc(c.lifecycle) + '">' + esc(c.lifecycle).toUpperCase() + '</span>'
+            + '<span class="muted">' + (c.active_enrollments || 0) + ' enrolled</span>'
+            + '<span class="muted" style="flex:1">' + esc((c.purpose || '').slice(0, 50)) + '</span>'
+            + (window._isAdmin
+               ? '<button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._wsDuplicateCampaign(' + c.id + ')">duplicate</button>'
+               + (c.lifecycle === 'active' ? '<button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._wsPauseCampaign(' + c.id + ')">pause</button>' : '')
+               + (c.lifecycle === 'paused' || c.lifecycle === 'active' ? '<button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._wsArchiveCampaign(' + c.id + ')">archive</button>' : '')
+               + (c.lifecycle === 'archived' ? '<button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._wsRestoreCampaign(' + c.id + ')">restore to draft</button>' : '')
+               : '')
+            + '</div>';
+        });
+      });
+      host.innerHTML = html + '</div>';
+    } catch (e) { /* workspace api absent on older backends — additive panel stays empty */ }
+  }
+  window._wsDuplicateCampaign = async function(id) {
+    try {
+      const r = await fetchJson('/api/campaigns/' + id + '/duplicate', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' });
+      showToast('Duplicated as draft — no enrollments or approvals carried');
+      renderCampaigns();
+    } catch (e) { showToast(e.message); }
+  };
+  window._wsPauseCampaign = async function(id) {
+    if (!confirm('Pause this campaign? In-flight enrollments keep their state; no new sends prepare.')) return;
+    try { await fetchJson('/api/campaigns/' + id + '/pause', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' }); renderCampaigns(); }
+    catch (e) { showToast(e.message); }
+  };
+  window._wsArchiveCampaign = async function(id) {
+    if (!confirm('Archive this campaign? History stays attributed; restore returns to draft.')) return;
+    try { await fetchJson('/api/campaigns/' + id + '/archive', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' }); renderCampaigns(); }
+    catch (e) { showToast(e.message); }
+  };
+  window._wsRestoreCampaign = async function(id) {
+    try { await fetchJson('/api/campaigns/' + id + '/restore', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' }); showToast('Restored to draft'); renderCampaigns(); }
+    catch (e) { showToast(e.message); }
+  };
   window.renderCampaigns = renderCampaigns;
   window._toggleCampaign = async function(id) {
     // spec phase 17: confirmation for consequential changes — pausing a campaign
