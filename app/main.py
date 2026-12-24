@@ -498,6 +498,10 @@ def api_stats():
         stats = {
             "total_leads": one("SELECT count(*) FROM leads"),
             "fleet_1_5": one("SELECT count(*) FROM leads WHERE power_units = 1"),
+            "fleet_15plus": one("SELECT count(*) FROM leads WHERE power_units >= 15"),
+            "fleet_50plus": one("SELECT count(*) FROM leads WHERE power_units >= 50"),
+            "fleet_50plus_email": one("SELECT count(*) FROM leads WHERE power_units >= 50 AND has_email=1"),
+            "fleet_15plus_email": one("SELECT count(*) FROM leads WHERE power_units >= 15 AND has_email=1"),
             "active_authority": one("SELECT count(*) FROM leads WHERE authority_status='Active'"),
             "email_phone": one("SELECT count(*) FROM leads WHERE has_email=1 AND has_phone=1"),
             "email_cell": one("SELECT count(*) FROM leads WHERE has_email=1 AND has_cell=1"),

@@ -9,6 +9,8 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 
 from app.outreach import OUTREACH_DB_PATH
+from app.workspaces import FMCSA_DB_PATH
+from app.ses import now_iso
 from app.workspaces import (
     archive_campaign, wizard_start, wizard_update, wizard_review, wizard_complete, bootstrap_base_workspaces, campaign_senders, create_campaign, duplicate_campaign_structure,
     enroll_contact, ensure_workspace_schema, migrate_legacy_to_workspaces, pause_campaign,
@@ -374,6 +376,81 @@ def wizard_preview_api(campaign_id: int, step_order: int, request: Request):
             "sendable_preview": not blocking,
             "note": "synthetic sample data only — preview never sends, enrolls or records evidence",
         }
+    finally:
+        conn.close()
+
+
+@router.post("/api/campaigns/{campaign_id}/audience-fill")
+def audience_fill_api(campaign_id: int, request: Request, min_trucks: int = 50, max_rows: int = 100000):
+    """Fill the campaign pipeline from the registry, biggest fleets first — enrollment
+    records only, never sends. Capacity at send time is governed by the workspace's own
+    configured senders; this tranche sizes the visible pipeline to what the operation
+    can actually work. Idempotent: the enrollment unique key prevents duplicates."""
+    email = actor_email(request)
+    conn = connect()
+    try:
+        link = conn.execute("SELECT * FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
+        if not link:
+            raise HTTPException(status_code=404, detail="campaign not found")
+        try:
+            require_workspace_role(conn, int(link["workspace_id"]), email, "operator")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        from pathlib import Path as _P
+        fmcsa_path = _P(str(FMCSA_DB_PATH))
+        if not fmcsa_path.is_absolute():
+            fmcsa_path = _P(__file__).resolve().parent.parent / str(FMCSA_DB_PATH)
+        if not fmcsa_path.exists():
+            raise HTTPException(status_code=503, detail="registry not built")
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(fmcsa_path),))
+        wid = int(link["workspace_id"])
+        # capacity-proportional tranche: 30 pipeline days at the workspace's own sender
+        # capacity, floor of 200 so an unconfigured workspace can still build its reviewable
+        # pipeline — enrollment is not sending, and nothing sends while unconfigured.
+        cap = 0
+        try:
+            for r in conn.execute("SELECT daily_limit, enabled FROM sender_accounts WHERE workspace_id=? AND enabled=1", (wid,)).fetchall():
+                cap += int(r["daily_limit"] or 0)
+        except Exception:
+            cap = 0
+        tranche = max(200, cap * 30)
+        tranche = min(tranche, max_rows)
+        already = int(conn.execute("SELECT count(*) FROM enrollments WHERE campaign_id=?", (campaign_id,)).fetchone()[0] or 0)
+        remaining = max(0, tranche - already)
+        inserted = 0
+        if remaining:
+            ts = now_iso()
+            supp_sql = ""
+            try:
+                conn.execute("SELECT 1 FROM suppressions LIMIT 1")
+                supp_sql = " AND NOT EXISTS(SELECT 1 FROM suppressions s WHERE lower(s.email)=lower(l.email_address))"
+            except Exception:
+                pass
+            rows_out = conn.execute(
+                """
+                SELECT l.dot_number, l.email_address, l.power_units FROM fmcsa.leads l
+                WHERE l.power_units >= ? AND l.email_address IS NOT NULL AND l.email_address != ''
+                  AND NOT EXISTS(SELECT 1 FROM enrollments e WHERE e.campaign_id=? AND e.dot_number=l.dot_number)
+                """ + supp_sql + """
+                ORDER BY l.power_units DESC, l.dot_number ASC
+                LIMIT ?
+                """,
+                (int(min_trucks), campaign_id, remaining),
+            ).fetchall()
+            for r in rows_out:
+                try:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO enrollments(workspace_id,campaign_id,dot_number,contact_email,status,enrolled_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+                        (wid, campaign_id, r["dot_number"], (r["email_address"] or "").lower(), "active", ts, ts),
+                    )
+                    inserted += 1
+                except Exception:
+                    pass
+            conn.commit()
+        total = int(conn.execute("SELECT count(*) FROM enrollments WHERE campaign_id=?", (campaign_id,)).fetchone()[0] or 0)
+        return {"ok": True, "inserted": inserted, "total_enrolled": total, "tranche": tranche,
+                "capacity_per_day": cap, "min_trucks": int(min_trucks),
+                "note": "enrollment only — nothing sends until senders are configured, the campaign is approved and sending is enabled"}
     finally:
         conn.close()
 
