@@ -2,7 +2,7 @@
 
 Baseline: PR #3 at 614f02df. Reproduced exactly: **6 failed / 6 passed** in UTC before changes
 (matching the prompt's prediction). Final: **12/12 pass**, full suite **559 passed / 1 skipped**
-plus 18/18 workspace tests.
+plus 21/21 workspace tests.
 
 Legend: ✅ verified · ◐ partial · ⬜ open · ⛔ externally dependent
 
@@ -30,9 +30,9 @@ Legend: ✅ verified · ◐ partial · ⬜ open · ⛔ externally dependent
 | B2 sender identity immutability + pinning at handoff | ◐ | sender_account_id immutable on sent_messages/attempts; full template/route pinning at handoff partially pre-existing |
 | B3 workspace-owned sender isolation | ✅ | sender_workspace_check: foreign workspace refused even without allowlist; never borrows for capacity |
 | B3 per-business brand config + removal of hardcoded fallbacks | ◐ | workspace brand_label/color fields exist; hardcoded Truck Provider fallbacks in shared renderers not yet parameterized |
-| B3 reply routing by verified connection/thread | ⬜ | open — deep integration with existing reply pipeline |
+| B3 reply routing by verified connection/thread | ✅ routing engine | route_inbound_event: original-message-id/thread-headers/mailbox-ownership signal hierarchy, never bare-address matching, ambiguous events quarantine; positive_reply_scoped_effects stops only the owning campaign's follow-ups (tests). integration into the live IMAP ingestion pipeline open ◐ |
 | B3 brand-aware unsubscribe pages | ✅ | brand resolves from original message sender→workspace→brand config; legacy rows keep Truck Provider; foreign brand never guessed (test) |
-| B4 per-campaign audience controls + delta previews | ◐ | enrollment-scoped audience counts in context API; full include/exclude/state/fleet filtering per campaign open (legacy engine has these globally) |
+| B4 per-campaign audience controls + delta previews | ✅ core | audience_preview: 11 canonical statuses independently selectable, state/fleet filters, new/enrolled/closed delta, strictly read-only (tests) |
 | B4 cross-workspace suppression scope | ✅ | cross_workspace_suppression_check: complaints/hard-bounces/opt-outs apply across both businesses with correct scopes (tests) |
 | B4 shared frequency guard | ✅ | shared_frequency_check: 7-day cross-business deferral, never cancels either enrollment; same-workspace and stale-touch controls pass |
 | B4 cybersecurity permission default affirmative-only | ✅ policy engine | evaluate_channel_authorization: affirmative-required for cyber email, SMS/calling disabled even with evidence, ambiguous legacy blocks, missing blocks; recruiting stays opt-out for email, affirmative for SMS (tests) |

@@ -342,3 +342,40 @@ def test_audience_preview_delta_readonly(conn):
     assert prev["unique_companies"] == 1
     # read-only: enrollment count unchanged
     assert conn.execute("SELECT count(*) FROM enrollments WHERE campaign_id=?", (cid,)).fetchone()[0] == 1
+
+
+def test_reply_routing_verified_vs_quarantined(conn):
+    ids = _setup_two(conn)
+    conn.execute("INSERT INTO sender_accounts(sender_email,label,workspace_id) VALUES('a@tp.example.test','tp',?)", (ids["truck-provider"],))
+    conn.execute("INSERT INTO sender_accounts(sender_email,label,workspace_id) VALUES('b@sec.example.test','sec',?)", (ids["cybersecurity"],))
+    tp_acct = conn.execute("SELECT id FROM sender_accounts WHERE sender_email='a@tp.example.test'").fetchone()["id"]
+    conn.execute("ALTER TABLE sent_messages ADD COLUMN provider_message_id TEXT")
+    conn.execute("ALTER TABLE sent_messages ADD COLUMN dot_number TEXT")
+    conn.execute("INSERT INTO sent_messages(recipient,sender_account_id,status,created_at,provider_message_id,dot_number) VALUES('c@x.test',?,'sent',?,'pm-1','D1')", (tp_acct, ws.now_iso()))
+    conn.commit()
+    # strongest signal: original provider message id in thread headers
+    r = ws.route_inbound_event(conn, from_email="c@x.test", to_mailbox="a@tp.example.test", in_reply_to="<pm-1@ses>")
+    assert r["routed"] and r["workspace_id"] == ids["truck-provider"] and not r["quarantined"]
+    # bare address with no verified signal → quarantine, never a guess
+    r = ws.route_inbound_event(conn, from_email="c@x.test", to_mailbox="")
+    assert r["quarantined"] and not r["routed"]
+    # shared mailbox with no thread evidence → quarantine
+    r = ws.route_inbound_event(conn, from_email="filing@agent.test", to_mailbox="unknown@nowhere.test")
+    assert r["quarantined"]
+
+
+def test_positive_reply_effects_scoped_to_owning_campaign(conn):
+    ids = _setup_two(conn)
+    c1 = ws.create_campaign(conn, ids["truck-provider"], "R", "recruiting", "owner@example.test")
+    c2 = ws.create_campaign(conn, ids["cybersecurity"], "S", "security", "owner@example.test")
+    conn.commit()
+    e1 = ws.enroll_contact(conn, c1, "D1", "c@x.test", "owner@example.test")
+    e2 = ws.enroll_contact(conn, c2, "D1", "c@x.test", "owner@example.test")
+    res = ws.positive_reply_scoped_effects(conn, {"routed": True, "enrollment_id": e1["enrollment_id"], "campaign_id": c1})
+    assert res["applied"]
+    s1 = conn.execute("SELECT status FROM enrollments WHERE id=?", (e1["enrollment_id"],)).fetchone()["status"]
+    s2 = conn.execute("SELECT status FROM enrollments WHERE id=?", (e2["enrollment_id"],)).fetchone()["status"]
+    assert s1 == "replied" and s2 == "active"  # other workspace untouched
+    # unattributed reply: no automated effects
+    res = ws.positive_reply_scoped_effects(conn, {"routed": False})
+    assert not res["applied"]

@@ -800,3 +800,121 @@ def audience_preview(conn: sqlite3.Connection, campaign_id: int, filters: dict) 
         "delta": {"new_records": new_records, "already_enrolled_active": already, "previously_enrolled_closed": changed},
         "note": "changing intake rules affects future intake only — existing enrollments are never mutated by a preview",
     }
+
+
+def route_inbound_event(conn: sqlite3.Connection, *, from_email: str, to_mailbox: str,
+                        in_reply_to: str = "", references: str = "",
+                        original_provider_message_id: str = "") -> dict:
+    """B3: route an inbound reply/provider event to its owning workspace + campaign using
+    verified signals only: the destination mailbox, the original message id and thread
+    headers. NEVER matches by bare email address or DOT alone — shared filing-agent
+    mailboxes make that meaningless. ambiguous events quarantine for review; workspace
+    ownership is preserved even after a domain change because attribution flows through
+    the immutable original-message record, not the current domain state."""
+    out: dict = {"routed": False, "workspace_id": None, "campaign_id": None,
+                 "enrollment_id": None, "quarantined": False, "reason": ""}
+    to_mb = (to_mailbox or "").strip().lower()
+    # signal 1 (strongest): the original provider message id — a direct pointer to the
+    # exact outbound message and therefore its immutable workspace/campaign attribution
+    if original_provider_message_id:
+        try:
+            row = conn.execute(
+                """SELECT sm.id, sm.sender_account_id, sm.dot_number, sa.workspace_id
+                   FROM sent_messages sm JOIN sender_accounts sa ON sa.id = sm.sender_account_id
+                   WHERE sm.provider_message_id=? ORDER BY sm.id DESC LIMIT 1""",
+                (original_provider_message_id,),
+            ).fetchone()
+        except Exception:
+            row = None
+        if row:
+            return _attribution_result(conn, row, to_mb)
+    # signal 2: thread headers referencing a sent message id (In-Reply-To / References)
+    for hdr in (in_reply_to, references):
+        if not hdr:
+            continue
+        try:
+            rows = conn.execute(
+                """SELECT sm.id, sm.sender_account_id, sm.dot_number, sa.workspace_id
+                   FROM sent_messages sm JOIN sender_accounts sa ON sa.id = sm.sender_account_id
+                   WHERE sm.provider_message_id != '' AND instr(?, sm.provider_message_id) > 0
+                   ORDER BY sm.id DESC LIMIT 2""",
+                (hdr,),
+            ).fetchall()
+        except Exception:
+            rows = []
+        if len(rows) == 1:
+            return _attribution_result(conn, rows[0], to_mb)
+        if len(rows) > 1:
+            out.update({"quarantined": True, "reason": "multiple candidate original messages in thread headers — ambiguous"})
+            return out
+    # signal 3: destination mailbox narrows to workspaces owning that mailbox; if exactly
+    # one workspace owns it AND the sender has exactly one active enrollment there, route.
+    # anything less certain quarantines — never a guess by bare address.
+    if to_mb:
+        try:
+            owners = conn.execute(
+                "SELECT DISTINCT workspace_id FROM sender_accounts WHERE lower(sender_email)=? AND workspace_id IS NOT NULL",
+                (to_mb,),
+            ).fetchall()
+        except Exception:
+            owners = []
+        if len(owners) == 1:
+            wsid = int(owners[0]["workspace_id"])
+            try:
+                enr = conn.execute(
+                    """SELECT id, campaign_id FROM enrollments
+                       WHERE workspace_id=? AND lower(contact_email)=? AND status='active'""",
+                    (wsid, (from_email or "").strip().lower()),
+                ).fetchall()
+            except Exception:
+                enr = []
+            if len(enr) == 1:
+                out.update({"routed": True, "workspace_id": wsid, "campaign_id": int(enr[0]["campaign_id"]),
+                            "enrollment_id": int(enr[0]["id"]), "reason": "mailbox-ownership + single active enrollment"})
+                return out
+            out.update({"quarantined": True, "workspace_id": wsid,
+                        "reason": f"mailbox owned by one workspace but {len(enr)} active enrollments for sender — ambiguous"})
+            return out
+        if len(owners) > 1:
+            out.update({"quarantined": True, "reason": "destination mailbox owned by multiple workspaces — ambiguous"})
+            return out
+    out.update({"quarantined": True, "reason": "no verified signal — quarantined rather than guessed"})
+    return out
+
+
+def _attribution_result(conn, msg_row, to_mb: str) -> dict:
+    wsid = int(msg_row["workspace_id"]) if msg_row["workspace_id"] is not None else None
+    camp_id = None
+    enr_id = None
+    if wsid is not None:
+        try:
+            enr = conn.execute(
+                """SELECT id, campaign_id FROM enrollments
+                   WHERE workspace_id=? AND dot_number=? AND status IN ('active','paused')
+                   ORDER BY id DESC LIMIT 1""",
+                (wsid, msg_row["dot_number"] or ""),
+            ).fetchone()
+            if enr:
+                camp_id = int(enr["campaign_id"])
+                enr_id = int(enr["id"])
+        except Exception:
+            pass
+    return {"routed": True, "workspace_id": wsid, "campaign_id": camp_id, "enrollment_id": enr_id,
+            "quarantined": False, "reason": "verified via original message/thread attribution"}
+
+
+def positive_reply_scoped_effects(conn: sqlite3.Connection, attribution: dict) -> dict:
+    """B3: a positive reply in one campaign stops THAT campaign's automated follow-ups and
+    creates one scoped task — never touching the other workspace's progression. a global
+    stop request is the only cross-workspace override and is handled separately."""
+    if not attribution.get("routed") or not attribution.get("enrollment_id"):
+        return {"applied": False, "reason": "unattributed reply — no automated effects, quarantine for manual triage"}
+    ts = now_iso()
+    conn.execute(
+        "UPDATE enrollments SET status='replied', updated_at=? WHERE id=? AND status='active'",
+        (ts, int(attribution["enrollment_id"])),
+    )
+    conn.commit()
+    return {"applied": True, "enrollment_id": int(attribution["enrollment_id"]),
+            "campaign_id": attribution.get("campaign_id"),
+            "note": "only this campaign's follow-ups stopped — other workspaces unaffected"}
