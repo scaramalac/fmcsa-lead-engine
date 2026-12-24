@@ -427,9 +427,9 @@ def test_wizard_edit_after_completion_invalidates(conn):
     conn.commit()
     w = ws.wizard_start(conn, ids["cybersecurity"], "owner@example.test", "Sec", "security services")
     cid = w["campaign_id"]
-    rev_before = conn.execute("SELECT max(revision) mr FROM campaign_versions WHERE campaign_id=?", (cid,)).fetchone()["mr"]
+    rev_before = conn.execute("SELECT max(revision) mr FROM campaign_revisions WHERE campaign_id=?", (cid,)).fetchone()["mr"]
     ws.wizard_update(conn, cid, "owner@example.test", "audience", {"statuses": ["active"]})
-    rev_after = conn.execute("SELECT max(revision) mr FROM campaign_versions WHERE campaign_id=?", (cid,)).fetchone()["mr"]
+    rev_after = conn.execute("SELECT max(revision) mr FROM campaign_revisions WHERE campaign_id=?", (cid,)).fetchone()["mr"]
     assert rev_after > rev_before  # every material edit bumps the revision
 
 
@@ -493,3 +493,15 @@ def test_wizard_complete_route_not_shadowed_by_step_route():
 def test_audience_preview_endpoint_exists():
     import app.workspace_api as wapi
     assert hasattr(wapi, "audience_preview_api")
+
+
+def test_no_table_collision_with_legacy_campaign_versions():
+    """regression: the legacy campaign system already owns a table named campaign_versions
+    (version/snapshot/changed_by shape) — the workspace revision ledger must use its own
+    distinct table so production databases with the legacy table never collide."""
+    import inspect
+    import app.workspaces as wsmod
+    src = inspect.getsource(wsmod)
+    assert "campaign_revisions" in src
+    assert "INSERT INTO campaign_versions" not in src
+    assert "FROM campaign_versions" not in src
