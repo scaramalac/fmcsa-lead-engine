@@ -275,6 +275,21 @@ def wizard_start_api(workspace_id: int, payload: dict, request: Request):
         conn.close()
 
 
+@router.post("/api/campaigns/{campaign_id}/wizard/complete")
+def wizard_complete_api(campaign_id: int, payload: dict, request: Request):
+    email = actor_email(request)
+    conn = connect()
+    try:
+        try:
+            return wizard_complete(conn, campaign_id, email, int(payload.get("confirm_revision") or 0))
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
 @router.post("/api/campaigns/{campaign_id}/wizard/{step}")
 def wizard_update_api(campaign_id: int, step: str, payload: dict, request: Request):
     email = actor_email(request)
@@ -301,21 +316,6 @@ def wizard_review_api(campaign_id: int, request: Request):
             raise HTTPException(status_code=403, detail=str(exc))
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
-    finally:
-        conn.close()
-
-
-@router.post("/api/campaigns/{campaign_id}/wizard/complete")
-def wizard_complete_api(campaign_id: int, payload: dict, request: Request):
-    email = actor_email(request)
-    conn = connect()
-    try:
-        try:
-            return wizard_complete(conn, campaign_id, email, int(payload.get("confirm_revision") or 0))
-        except PermissionError as exc:
-            raise HTTPException(status_code=403, detail=str(exc))
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
     finally:
         conn.close()
 
@@ -374,5 +374,32 @@ def wizard_preview_api(campaign_id: int, step_order: int, request: Request):
             "sendable_preview": not blocking,
             "note": "synthetic sample data only — preview never sends, enrolls or records evidence",
         }
+    finally:
+        conn.close()
+
+
+@router.get("/api/campaigns/{campaign_id}/audience-preview")
+def audience_preview_api(campaign_id: int, request: Request, statuses: str = "", state: str = "",
+                         min_power_units: int | None = None, max_power_units: int | None = None):
+    """read-only audience delta: new records vs already-enrolled vs previously-closed for the
+    proposed filters. never enrolls, never writes — inspect overlap BEFORE deciding."""
+    email = actor_email(request)
+    conn = connect()
+    try:
+        from app.workspaces import audience_preview, require_workspace_role
+        link = conn.execute("SELECT workspace_id FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
+        if not link:
+            raise HTTPException(status_code=404, detail="campaign not found")
+        try:
+            require_workspace_role(conn, int(link["workspace_id"]), email, "viewer")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        filters = {
+            "statuses": [s.strip().lower() for s in statuses.split(",") if s.strip()] or None,
+            "state": state or None,
+            "min_power_units": min_power_units,
+            "max_power_units": max_power_units,
+        }
+        return audience_preview(conn, campaign_id, filters)
     finally:
         conn.close()

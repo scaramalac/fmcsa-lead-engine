@@ -476,3 +476,20 @@ def test_brand_artifact_scan_catches_foreign_language():
     assert not r["clean"] and "truck provider" in r["foreign_artifacts"]
     recr_msg = "88% of gross, dispatch included — flatbed/step-deck."
     assert ws.brand_artifact_scan(recr_msg, "Truck Provider")["clean"]
+
+
+def test_wizard_complete_route_not_shadowed_by_step_route():
+    """regression: /wizard/complete must not be captured as a step name — the testing agent
+    caught it returning 400 'unknown wizard step complete' when registered after /wizard/{step}."""
+    import inspect
+    import app.workspace_api as wapi
+    src = inspect.getsource(wapi)
+    complete_pos = src.find('"/api/campaigns/{campaign_id}/wizard/complete"')
+    step_pos = src.find('"/api/campaigns/{campaign_id}/wizard/{step}"')
+    assert complete_pos != -1 and step_pos != -1
+    assert complete_pos < step_pos, "fixed-path route must register before the parameterized one"
+
+
+def test_audience_preview_endpoint_exists():
+    import app.workspace_api as wapi
+    assert hasattr(wapi, "audience_preview_api")
