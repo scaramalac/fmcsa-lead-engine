@@ -57,7 +57,7 @@ WORKSPACE_SCHEMA = [
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
     )""",
-    """CREATE TABLE IF NOT EXISTS campaign_versions(
+    """CREATE TABLE IF NOT EXISTS campaign_revisions(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         campaign_id INTEGER NOT NULL,
         revision INTEGER NOT NULL,
@@ -355,7 +355,7 @@ def create_campaign(conn: sqlite3.Connection, workspace_id: int, name: str, purp
         (camp_id, workspace_id, "draft", 0, 0, purpose, ts, ts),
     )
     conn.execute(
-        "INSERT INTO campaign_versions(campaign_id,revision,snapshot_json,status,created_at) VALUES(?,?,?,?,?)",
+        "INSERT INTO campaign_revisions(campaign_id,revision,snapshot_json,status,created_at) VALUES(?,?,?,?,?)",
         (camp_id, 1, json.dumps({"name": name, "purpose": purpose, "objective": objective}), "draft", ts),
     )
     conn.commit()
@@ -502,7 +502,7 @@ def snapshot_revision(conn: sqlite3.Connection, campaign_id: int, actor: str) ->
     if not link:
         raise ValueError("campaign not found")
     require_workspace_role(conn, int(link["workspace_id"]), actor, "campaign_manager")
-    row = conn.execute("SELECT max(revision) mr FROM campaign_versions WHERE campaign_id=?", (campaign_id,)).fetchone()
+    row = conn.execute("SELECT max(revision) mr FROM campaign_revisions WHERE campaign_id=?", (campaign_id,)).fetchone()
     nxt = int((row["mr"] if row else 0) or 0) + 1
     camp = conn.execute("SELECT * FROM campaigns WHERE id=?", (campaign_id,)).fetchone()
     snap = {"name": camp["name"] if camp else "", "objective": camp["objective"] if camp else "",
@@ -510,7 +510,7 @@ def snapshot_revision(conn: sqlite3.Connection, campaign_id: int, actor: str) ->
             "senders": campaign_senders(conn, campaign_id)}
     ts = now_iso()
     conn.execute(
-        "INSERT INTO campaign_versions(campaign_id,revision,snapshot_json,status,created_at) VALUES(?,?,?,?,?)",
+        "INSERT INTO campaign_revisions(campaign_id,revision,snapshot_json,status,created_at) VALUES(?,?,?,?,?)",
         (campaign_id, nxt, json.dumps(snap), "draft", ts),
     )
     # any approval of an older revision is void for activation — record nothing, the check
@@ -527,11 +527,11 @@ def approve_revision(conn: sqlite3.Connection, campaign_id: int, revision: int, 
     if not link:
         raise ValueError("campaign not found")
     require_workspace_role(conn, int(link["workspace_id"]), actor, "campaign_manager")
-    ver = conn.execute("SELECT * FROM campaign_versions WHERE campaign_id=? AND revision=?", (campaign_id, revision)).fetchone()
+    ver = conn.execute("SELECT * FROM campaign_revisions WHERE campaign_id=? AND revision=?", (campaign_id, revision)).fetchone()
     if not ver:
         raise ValueError(f"revision {revision} not found — approval must name an exact revision")
     ts = now_iso()
-    conn.execute("UPDATE campaign_versions SET status='approved', approved_by=?, approved_at=? WHERE id=?",
+    conn.execute("UPDATE campaign_revisions SET status='approved', approved_by=?, approved_at=? WHERE id=?",
                  (actor, ts, ver["id"]))
     conn.execute("UPDATE campaign_workspace_link SET approved_revision=?, approval_confirmed_at=?, updated_at=? WHERE campaign_id=?",
                  (revision, ts, ts, campaign_id))
@@ -558,7 +558,7 @@ def activation_gate(conn: sqlite3.Connection, campaign_id: int, actor: str,
         out["blockers"].append({"reason": "workspace_not_active", "detail": f"workspace status: {w['status'] if w else 'missing'}"})
     if w and not int(w["configured"] or 0):
         out["blockers"].append({"reason": "workspace_unconfigured", "detail": "domains, mailboxes and brand identity not configured"})
-    row = conn.execute("SELECT max(revision) mr FROM campaign_versions WHERE campaign_id=?", (campaign_id,)).fetchone()
+    row = conn.execute("SELECT max(revision) mr FROM campaign_revisions WHERE campaign_id=?", (campaign_id,)).fetchone()
     current = int((row["mr"] if row else 0) or 0)
     if link["approved_revision"] is None:
         out["blockers"].append({"reason": "never_approved", "detail": "no revision ever approved"})
@@ -1046,7 +1046,7 @@ def wizard_review(conn: sqlite3.Connection, campaign_id: int, actor: str) -> dic
     link = conn.execute("SELECT workspace_id FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
     require_workspace_role(conn, int(link["workspace_id"]), actor, "viewer")
     state = json.loads(row["state_json"] or "{}")
-    rev_row = conn.execute("SELECT max(revision) mr FROM campaign_versions WHERE campaign_id=?", (campaign_id,)).fetchone()
+    rev_row = conn.execute("SELECT max(revision) mr FROM campaign_revisions WHERE campaign_id=?", (campaign_id,)).fetchone()
     current = int((rev_row["mr"] if rev_row else 0) or 0)
     gate = activation_gate(conn, campaign_id, actor, confirm_revision=None)
     return {"campaign_id": campaign_id, "state": state, "current_revision": current,
@@ -1058,7 +1058,7 @@ def wizard_complete(conn: sqlite3.Connection, campaign_id: int, actor: str, conf
     """Completion = approve the current revision and attempt activation. the campaign goes
     live ONLY if the full gate passes — and even then sending stays off until separately
     enabled. anything less returns the blocker list. a draft/preview never starts delivery."""
-    rev_row = conn.execute("SELECT max(revision) mr FROM campaign_versions WHERE campaign_id=?", (campaign_id,)).fetchone()
+    rev_row = conn.execute("SELECT max(revision) mr FROM campaign_revisions WHERE campaign_id=?", (campaign_id,)).fetchone()
     current = int((rev_row["mr"] if rev_row else 0) or 0)
     if confirm_revision != current:
         return {"activated": False, "errors": [f"confirmation mismatch — you confirmed revision {confirm_revision} but current is {current}; review the latest state first"]}
