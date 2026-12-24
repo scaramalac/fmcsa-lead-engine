@@ -255,3 +255,28 @@ def test_pause_archive_restore_lifecycle(conn):
     assert link["lifecycle"] == "archived" and link["sending_enabled"] == 0
     res = ws.restore_campaign_to_draft(conn, cid, "owner@example.test")
     assert res["lifecycle"] == "draft"  # never restores straight to active
+
+
+def test_brand_aware_unsubscribe_pages():
+    """B3: the unsubscribe page renders the brand that owns the original message's sending
+    identity — never a foreign brand, legacy defaults to Truck Provider."""
+    import sqlite3 as sql
+    from app.ses import workspace_brand_for_token, render_unsub_pages
+    conn = sql.connect(":memory:")
+    conn.row_factory = sql.Row
+    conn.execute("CREATE TABLE sent_messages(id INTEGER PRIMARY KEY, tracking_token TEXT, sender_account_id INTEGER)")
+    conn.execute("CREATE TABLE sender_accounts(id INTEGER PRIMARY KEY, workspace_id INTEGER)")
+    conn.execute("CREATE TABLE workspaces(id INTEGER PRIMARY KEY, brand_label TEXT, name TEXT, visual_color TEXT, settings_json TEXT DEFAULT '{}')")
+    conn.execute("INSERT INTO workspaces VALUES(2,'SecureHaul','SecureHaul','#0e7490','{}')")
+    conn.execute("INSERT INTO sender_accounts VALUES(1,2)")
+    conn.execute("INSERT INTO sent_messages VALUES(1,'tok-cyber',1)")
+    conn.execute("INSERT INTO sent_messages VALUES(2,'tok-legacy',NULL)")
+    cyber = workspace_brand_for_token(conn, "tok-cyber")
+    assert cyber["name"] == "SecureHaul" and cyber["color"] == "#0e7490"
+    legacy = workspace_brand_for_token(conn, "tok-legacy")
+    assert legacy["name"] == "Truck Provider"  # legacy content owned by Truck Provider
+    unknown = workspace_brand_for_token(conn, "tok-nonexistent")
+    assert unknown["name"] == "Truck Provider"  # never a foreign guess
+    confirm, done = render_unsub_pages(cyber)
+    assert "SecureHaul" in confirm and "Truck" not in confirm.split("logo")[1][:60]
+    conn.close()
