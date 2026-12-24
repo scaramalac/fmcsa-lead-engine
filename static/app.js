@@ -2811,6 +2811,7 @@ window.loadPostmaster = loadPostmaster;
             + '<span class="muted" style="flex:1">' + esc((c.purpose || '').slice(0, 50)) + '</span>'
             + (window._isAdmin
                ? '<button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._wsDuplicateCampaign(' + c.id + ')">duplicate</button>'
+               + '<button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._wsFillPipeline(' + c.id + ')">fill pipeline</button>'
                + (c.lifecycle === 'active' ? '<button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._wsPauseCampaign(' + c.id + ')">pause</button>' : '')
                + (c.lifecycle === 'paused' || c.lifecycle === 'active' ? '<button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._wsArchiveCampaign(' + c.id + ')">archive</button>' : '')
                + (c.lifecycle === 'archived' ? '<button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._wsRestoreCampaign(' + c.id + ')">restore to draft</button>' : '')
@@ -2833,6 +2834,14 @@ window.loadPostmaster = loadPostmaster;
     if (!(idx >= 0 && idx < list.length)) { showToast('invalid choice'); return; }
     window._wsStartWizard(list[idx].id);
   } catch (e) { window._newCampaign && window._newCampaign(); }
+};
+
+window._wsFillPipeline = async function(id) {
+  try {
+    const r = await fetchJson('/api/campaigns/' + id + '/audience-fill?min_trucks=50', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' });
+    showToast('Pipeline: +' + (r.inserted || 0) + ' enrolled (' + (r.total_enrolled || 0) + ' total, biggest fleets first). Enrollment only — nothing sends while unconfigured.');
+    setTimeout(function() { location.reload(); }, 800);
+  } catch (e) { showError(e.message); }
 };
 window._wsDuplicateCampaign = async function(id) {
     try {
