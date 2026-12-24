@@ -274,9 +274,16 @@ def save_settings(payload: dict[str, Any]) -> dict[str, str]:
         ts = now_iso()
         for key in SETTING_KEYS:
             if key in payload:
+                # P02 item 2: an explicitly configured numeric zero must persist as "0" —
+                # the blanket `or ""` coercion erased the difference between missing and zero.
+                _raw_v = payload.get(key)
+                if isinstance(_raw_v, (int, float)) and not isinstance(_raw_v, bool) and _raw_v == 0:
+                    _sval = "0"
+                else:
+                    _sval = str(_raw_v or "").strip()
                 conn.execute(
                     "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
-                    (key, str(payload.get(key) or "").strip(), ts),
+                    (key, _sval, ts),
                 )
                 # operator clearing a reputation hold -> stamp the regime floor so the health
                 # monitor measures only the post-clear sending regime, not the legacy tail
@@ -1254,10 +1261,53 @@ def send_test_email(payload: dict[str, Any]):
     return {"ok": True, "message_id": message_id, "recipient": recipient, "sender": (account_dict or {}).get("sender_email") or settings.get("sender_email")}
 
 
+
+def business_tzinfo():
+    """P02 item 3: IANA timezone-aware business timezone. America/Chicago is the existing
+    business timezone unless an explicitly configured one applies (FMCSA_BUSINESS_TZ env).
+    Host timezone and fixed offsets are never authoritative."""
+    from zoneinfo import ZoneInfo
+    try:
+        return ZoneInfo((os.environ.get("FMCSA_BUSINESS_TZ") or "America/Chicago").strip() or "America/Chicago")
+    except Exception:
+        from zoneinfo import ZoneInfo as ZI
+        return ZI("America/Chicago")
+
+
+def business_day_bounds_utc(ref=None):
+    """Inclusive-start / exclusive-end UTC ISO bounds of the America/Chicago local business
+    day containing ref (default: now). Both boundaries are computed independently in local
+    time and converted to UTC — correct across daylight-saving transitions in either direction
+    and independent of the host timezone. P02 item 3."""
+    import app.clock as _clock
+    utc_now = ref or _clock.now_utc()
+    if utc_now.tzinfo is None:
+        utc_now = utc_now.replace(tzinfo=timezone.utc)
+    local = utc_now.astimezone(business_tzinfo())
+    start_local = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    end_local = start_local + timedelta(days=1)
+    def _fmt(d):
+        return d.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return _fmt(start_local), _fmt(end_local)
+
+
+def parse_daily_limit(value, default: int = 20, ceiling: int = 2000) -> int:
+    """P02 item 2: explicit zero means ZERO authorized sends — never silently promoted to a
+    minimum or the default. Missing/empty/unreadable values keep the default. Semantics are
+    identical for global settings, per-account limits, diagnostics, scheduling and reporting."""
+    if value is None:
+        return default
+    sval = str(value).strip()
+    if sval == "":
+        return default
+    try:
+        return max(0, min(int(sval), ceiling))
+    except Exception:
+        return default
+
 def sent_today(conn: sqlite3.Connection) -> int:
-    from app.clock import now_utc
-    today = (now_utc() - timedelta(hours=6)).date().isoformat()
-    return int(conn.execute("SELECT count(*) FROM sent_messages WHERE status='sent' AND substr(created_at,1,10)=?", (today,)).fetchone()[0])
+    start, end = business_day_bounds_utc()
+    return int(conn.execute("SELECT count(*) FROM sent_messages WHERE status='sent' AND created_at>=? AND created_at<?", (start, end)).fetchone()[0])
 
 
 def next_step(conn: sqlite3.Connection, sequence_id: int, step_order: int) -> sqlite3.Row | None:
@@ -1334,7 +1384,7 @@ def send_now(payload: dict[str, Any], request: Request):
                 return result
             require_sender(settings)
             client = mail_client(settings)
-        daily_limit = max(1, min(int(settings.get("daily_limit") or 20), 2000))
+        daily_limit = parse_daily_limit(settings.get("daily_limit"))
         already_sent = sent_today(conn)
         remaining = max(0, daily_limit - already_sent)
         result["daily_limit"] = daily_limit
@@ -1533,7 +1583,7 @@ def run_due_sending(payload: dict[str, Any], request: Request):
                 result["event_poll"] = poll_sqs_messages(settings, conn, 1)
             except Exception as exc:
                 result["event_poll_error"] = clean_aws_error(exc)
-        daily_limit = max(1, min(int(settings.get("daily_limit") or 20), 2000))
+        daily_limit = parse_daily_limit(settings.get("daily_limit"))
         requested = max(1, min(int(payload.get("limit") or daily_limit), daily_limit))
         limit = min(requested, daily_limit)
         already_sent = sent_today(conn)
@@ -1714,24 +1764,77 @@ def unsubscribe_url(base_url: str, token: str) -> str:
 
 
 def ensure_sender_accounts(conn: sqlite3.Connection, settings: dict[str, str]) -> None:
-    count = int(conn.execute("SELECT COUNT(*) FROM sender_accounts").fetchone()[0])
-    if count or not settings.get("sender_email"):
-        return
-    password = os.environ.get("GOOGLE_WORKSPACE_APP_PASSWORD", "").replace(" ", "")
-    if not password:
-        return
-    conn.execute(
-        "INSERT INTO sender_accounts(label,sender_email,sender_name,smtp_username,app_password,reply_to,daily_limit,enabled,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-        ("Primary", settings["sender_email"], settings.get("sender_name") or "Stan", settings.get("smtp_username") or settings["sender_email"], password, settings.get("reply_to") or "", 40, 1, now_iso()),
-    )
-    conn.commit()
+    """P02 item 1: the implicit auto-provisioning of a 'Primary' sender from GLOBAL settings
+    credentials is removed — it was the settings-level fallback in disguise. Sender accounts
+    are now created exclusively through the explicit operator account-management endpoints.
+    This function remains as a no-op so legacy call sites need no surgery."""
+    return
 
 
 def account_sent_today(conn: sqlite3.Connection, account_id: int) -> int:
-    from app.clock import now_utc
-    today = (now_utc() - timedelta(hours=6)).date().isoformat()  # CT day, single clock
-    legacy = "OR (sender_account_id IS NULL AND ?=1)" if account_id == 1 else ""
-    return int(conn.execute(f"SELECT COUNT(*) FROM sent_messages WHERE (sender_account_id=? {legacy}) AND status='sent' AND substr(created_at,1,10)=?", (account_id, account_id, today) if legacy else (account_id, today)).fetchone()[0])
+    """Display + capacity semantics unified: delegates to the reconciliation-aware capacity
+    usage count so scheduling, reservation and reporting never disagree."""
+    return sender_capacity_used_today(conn, account_id)
+
+
+def sender_capacity_used_today(conn: sqlite3.Connection, account_id: int) -> int:
+    """P02 item 5 reconciliation: today's usage of one sender = accepted/open attempt
+    reservations PLUS legacy sent_messages rows that have no matching accepted attempt
+    (rows predating the reservation migration). A post-migration send evidences in BOTH
+    stores with the same provider_message_id and must count exactly once. Rows with NULL
+    sender attribution remain attributable to account 1, as before."""
+    start, end = business_day_bounds_utc()
+    try:
+        att = int(conn.execute(
+            "SELECT count(*) FROM send_attempts WHERE sender_account_id=? AND started_at>=? AND started_at<? AND (outcome='accepted' OR finished_at IS NULL)",
+            (account_id, start, end),
+        ).fetchone()[0] or 0)
+    except Exception:
+        att = 0
+    legacy_attr = "OR (sm.sender_account_id IS NULL AND ?=?" + ")" if account_id == 1 else ""
+    try:
+        if account_id == 1:
+            leg = int(conn.execute(
+                """SELECT count(*) FROM sent_messages sm WHERE (sm.sender_account_id=? OR (sm.sender_account_id IS NULL AND ?=1))
+                   AND sm.status='sent' AND sm.created_at>=? AND sm.created_at<?
+                   AND (sm.provider_message_id IS NULL OR sm.provider_message_id='' OR NOT EXISTS
+                        (SELECT 1 FROM send_attempts sa WHERE sa.outcome='accepted' AND sa.provider_message_id=sm.provider_message_id))""",
+                (account_id, account_id, start, end),
+            ).fetchone()[0] or 0)
+        else:
+            leg = int(conn.execute(
+                """SELECT count(*) FROM sent_messages sm WHERE sm.sender_account_id=?
+                   AND sm.status='sent' AND sm.created_at>=? AND sm.created_at<?
+                   AND (sm.provider_message_id IS NULL OR sm.provider_message_id='' OR NOT EXISTS
+                        (SELECT 1 FROM send_attempts sa WHERE sa.outcome='accepted' AND sa.provider_message_id=sm.provider_message_id))""",
+                (account_id, start, end),
+            ).fetchone()[0] or 0)
+    except Exception:
+        leg = 0
+    return att + leg
+
+
+def global_capacity_used_today(conn: sqlite3.Connection) -> int:
+    """P02 item 5: today's global usage across ALL senders with the same reconciliation —
+    attempt reservations plus unmatched legacy rows, never double counted."""
+    start, end = business_day_bounds_utc()
+    try:
+        att = int(conn.execute(
+            "SELECT count(*) FROM send_attempts WHERE started_at>=? AND started_at<? AND (outcome='accepted' OR finished_at IS NULL)",
+            (start, end),
+        ).fetchone()[0] or 0)
+    except Exception:
+        att = 0
+    try:
+        leg = int(conn.execute(
+            """SELECT count(*) FROM sent_messages sm WHERE sm.status='sent' AND sm.created_at>=? AND sm.created_at<?
+               AND (sm.provider_message_id IS NULL OR sm.provider_message_id='' OR NOT EXISTS
+                    (SELECT 1 FROM send_attempts sa WHERE sa.outcome='accepted' AND sa.provider_message_id=sm.provider_message_id))""",
+            (start, end),
+        ).fetchone()[0] or 0)
+    except Exception:
+        leg = 0
+    return att + leg
 
 
 def daily_send_budget(conn: sqlite3.Connection, settings: dict[str, str]) -> int:
@@ -1752,15 +1855,20 @@ def daily_send_budget(conn: sqlite3.Connection, settings: dict[str, str]) -> int
         cap = sum(effective_daily_cap(dict(a)) for a in accounts)
     except Exception:
         cap = 0
-    try:
-        limit = max(1, min(int(settings.get("daily_limit") or 20), 2000))
-    except Exception:
-        limit = 20
+    limit = parse_daily_limit(settings.get("daily_limit"))
+    if limit <= 0:
+        return 0  # explicit zero global limit — zero authorized sends, reported honestly
     return min(cap, limit) if cap > 0 else 0
 
 
 def effective_daily_cap(account: dict[str, Any]) -> int:
-    limit = int(account["daily_limit"] or 40)
+    # P02 item 2: distinguish missing (NULL/empty -> 40 default) from an explicitly
+    # configured zero (zero capacity — the operator disabled this sender's volume).
+    try:
+        raw_limit = account["daily_limit"]
+    except Exception:
+        raw_limit = None
+    limit = 40 if raw_limit is None or raw_limit == "" else int(raw_limit)
     if not int(account["warmup_enabled"] or 0):
         return limit
     start = (account["ramp_start"] or account["created_at"] or "")[:10]
@@ -3303,9 +3411,22 @@ def execute_authorized_submission(conn, settings, client, *, recipient: str, sub
         # means ZERO provider calls on every path, with a specific defer reason.
         conn.execute("BEGIN IMMEDIATE")
         try:
-            n_acc = conn.execute("SELECT count(*) FROM sender_accounts").fetchone()[0]
+            n_acc = int(conn.execute("SELECT count(*) FROM sender_accounts").fetchone()[0])
+            inventory_readable = True
         except Exception:
             n_acc = 0
+            inventory_readable = False
+        # P02 item 5: the GLOBAL daily limit is enforced inside the same write transaction —
+        # two concurrent workers competing for the final global slot can never both reserve it.
+        # usage reconciles attempt reservations with pre-migration sent_messages rows exactly
+        # once (matched by provider_message_id).
+        global_limit = parse_daily_limit(settings.get("daily_limit"))
+        if global_limit <= 0:
+            conn.rollback()
+            raise DispatchRefused("global_cap_zero: explicit global daily limit is zero — zero authorized sends on every path")
+        if global_capacity_used_today(conn) >= global_limit:
+            conn.rollback()
+            raise DispatchRefused("global_cap_reached: global daily limit %d exhausted (reservations + sends today) — deferring; next check next business day" % global_limit)
         if acct_id:
             arow = conn.execute("SELECT * FROM sender_accounts WHERE id=?", (acct_id,)).fetchone()
             if not arow:
@@ -3318,23 +3439,21 @@ def execute_authorized_submission(conn, settings, client, *, recipient: str, sub
                 conn.rollback()
                 raise DispatchRefused("sender_throttled: sender account %d in backoff — refusing handoff" % acct_id)
             cap = effective_daily_cap(dict(arow))
-            try:
-                from app.clock import now_utc as _nu
-                ct_day = (_nu() - timedelta(hours=6)).date().isoformat()
-            except Exception:
-                ct_day = now_iso()[:10]
-            reserved = conn.execute(
-                "SELECT count(*) FROM send_attempts WHERE sender_account_id=? AND substr(started_at,1,10)=? AND (outcome='accepted' OR finished_at IS NULL)",
-                (acct_id, ct_day),
-            ).fetchone()[0] or 0
+            reserved = sender_capacity_used_today(conn, acct_id)
             if cap <= 0 or int(reserved) >= cap:
                 conn.rollback()
                 raise DispatchRefused("sender_cap_reached: sender account %d at daily capacity (%d/%d reserved) — deferring; next check next worker cycle" % (acct_id, int(reserved), cap))
-        elif n_acc > 0:
+        else:
+            # P02 item 1: the legacy zero-sender-account fallback is REMOVED. zero configured
+            # accounts, zero enabled accounts, unreadable inventory or missing account selection
+            # all mean zero marketing provider calls — never a silent settings-level send.
+            # development and testing use isolated fake providers with explicit sender fixtures.
             conn.rollback()
-            raise DispatchRefused("no_eligible_sender: sender accounts exist but none is enabled with remaining capacity — zero provider calls; never falling back to global credentials")
-        # zero sender accounts configured at all = legacy settings-level single-sender dev
-        # mode (fixture dbs). the configured settings identity IS the approved sender there.
+            if not inventory_readable:
+                raise DispatchRefused("sender_inventory_unreadable: cannot verify sender eligibility — failing closed, zero provider calls")
+            if n_acc == 0:
+                raise DispatchRefused("no_sender_configured: zero sender accounts configured — zero provider calls; configure an approved sender in Settings")
+            raise DispatchRefused("no_eligible_sender: sender accounts exist but none was selected with remaining capacity — zero provider calls; never falling back to global credentials")
         try:
             if logical_id:
                 # dec23 audit: check+insert as ONE atomic statement — sqlite evaluates the whole
@@ -3777,13 +3896,14 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
         # spec 02.2: NO inline reset here — orphan recovery is owned solely by
         # recover_orphaned_processing under the single 30-minute lease policy.
         settings = ses_settings(conn)
-        daily_limit = max(1, min(int(settings.get("daily_limit") or 20), 2000))
+        daily_limit = parse_daily_limit(settings.get("daily_limit"))
         if (settings.get("sending_paused") or "0") == "1":
             return {"processed": 0, "items": [], "deferred": "sending paused in settings"}
         from app.clock import now_utc as _now_utc
+        _bstart, _bend = business_day_bounds_utc()
         today_stat = conn.execute(
-            "SELECT count(*) total, sum(case when bounced_at is not null then 1 else 0 end) bnc FROM sent_messages WHERE status='sent' AND substr(created_at,1,10)=?",
-            ((_now_utc() - timedelta(hours=6)).date().isoformat(),),
+            "SELECT count(*) total, sum(case when bounced_at is not null then 1 else 0 end) bnc FROM sent_messages WHERE status='sent' AND created_at>=? AND created_at<?",
+            (_bstart, _bend),
         ).fetchone()
         if today_stat and int(today_stat["total"] or 0) >= 10 and (int(today_stat["bnc"] or 0) / int(today_stat["total"])) > 0.08:
             return {"processed": 0, "items": [], "deferred": "auto-paused: bounce rate above 8% today"}
@@ -4186,68 +4306,39 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                             item.update({"status": "uncertain", "note": "logical-identity evidence — handoff refused"})
                             processed.append(item)
                             continue
-                    _corr = secrets.token_urlsafe(12)
-                    _ensure_logical_identity_index(conn)
-                    _zero_row_refusal = False
+                    # P02 item 4: the worker no longer bypasses the shared primitive — the SAME
+                    # authorization, atomic capacity reservation, sender attribution and provider
+                    # submission mechanism as every other path. sender_account_id is mandatory:
+                    # the reservation inside execute_authorized_submission refuses accountless
+                    # handoffs before any provider call.
                     try:
-                        if _lid:
-                            cur_att = conn.execute(
-                                """INSERT INTO send_attempts(queue_id,correlation_id,attempt_n,recipient,started_at,logical_id)
-                                   SELECT ?,?,?,?,?,?
-                                   WHERE NOT EXISTS (SELECT 1 FROM send_attempts sa WHERE sa.logical_id=?
-                                                     AND (sa.outcome='accepted' OR sa.finished_at IS NULL))""",
-                                (claim["id"], _corr, int(claim["attempts"] or 1), claim["recipient"] or "", now_iso(), _lid, _lid),
-                            )
-                            if not (cur_att.rowcount and cur_att.rowcount > 0):
-                                _zero_row_refusal = True
-                                raise sqlite3.IntegrityError("atomic evidence-guarded insert inserted zero rows")
-                        else:
-                            cur_att = conn.execute(
-                                "INSERT INTO send_attempts(queue_id,correlation_id,attempt_n,recipient,started_at,logical_id) VALUES(?,?,?,?,?,?)",
-                                (claim["id"], _corr, int(claim["attempts"] or 1), claim["recipient"] or "", now_iso(), _lid),
-                            )
-                    except sqlite3.IntegrityError:
-                        # atomic arbiter: another path holds the open attempt for this identity
-                        conn.rollback()
+                        message_id = execute_authorized_submission(
+                            conn, settings, client, recipient=claim["recipient"], subject=final_subject, body=final_body,
+                            dot_number=claim["dot_number"] or "", is_first_touch=int(claim["step_order"] or 0) <= 1,
+                            queue_id=claim["id"], account_dict=account_dict, tracking_token=tracking_token,
+                            pixel_url=pixel_url, unsub_url=unsub_url, click_base=click_base,
+                            extra_headers=hdrs, logical_id=_lid,
+                            campaign_id=int(claim["campaign_id"]) if "campaign_id" in claim.keys() and claim["campaign_id"] else None)
+                    except DuplicateSubmissionRefused:
                         conn.execute(
                             "UPDATE send_queue SET status='uncertain',error=?,updated_at=? WHERE id=?",
-                            ("[uncertain_handoff] concurrent open attempt — atomic index refusal, reconcile via /api/reconciliation", now_iso(), claim["id"]),
+                            ("[uncertain_handoff] duplicate submission evidence — atomic refusal, reconcile via /api/reconciliation", now_iso(), claim["id"]),
                         )
                         conn.commit()
                         item.update({"status": "uncertain", "note": "atomic identity refusal"})
                         processed.append(item)
                         continue
-                    conn.commit()
-                    _attempt_id = cur_att.lastrowid
-                    message_id = send_email(client, settings, claim["recipient"], final_subject, final_body, pixel_url, unsub_url, account_dict, click_base, first_send=int(claim["step_order"] or 0) <= 1, extra_headers=hdrs)
-                    _closed = False
-                    _close_err = None
-                    for _close_try in range(4):
-                        try:
-                            conn.execute(
-                                "UPDATE send_attempts SET finished_at=?,outcome='accepted',provider_message_id=? WHERE id=?",
-                                (now_iso(), message_id or "", _attempt_id),
-                            )
-                            conn.commit()
-                            _closed = True
-                            _close_err = None
-                            break
-                        except sqlite3.OperationalError as lock_exc:
-                            if "locked" in str(lock_exc) and _close_try < 3:
-                                time.sleep(0.3 * (_close_try + 1))
-                                _close_err = lock_exc
-                            else:
-                                _close_err = lock_exc
-                                break
-                        except Exception as persist_exc:
-                            _close_err = persist_exc
-                            break
-                    if not _closed and _close_err is not None:
-                        # release audit 1: the provider HAS accepted — a failed acceptance write is
-                        # a post-handoff persistence failure, never a pre-submission error.
-                        raise HandoffCompletedError(
-                            f"provider accepted (message id {message_id or 'unknown'}) but acceptance persistence failed: {_close_err}"
-                        ) from _close_err
+                    except DispatchRefused as refused:
+                        # gate refusal before any handoff: defer, never error — the specific reason
+                        # (sender capacity, global capacity, hold, suppression) is operator-visible.
+                        conn.execute(
+                            "UPDATE send_queue SET status='pending',error=?,updated_at=? WHERE id=?",
+                            (str(refused)[:240], now_iso(), claim["id"]),
+                        )
+                        conn.commit()
+                        item.update({"status": "deferred", "reason": str(refused)[:160]})
+                        processed.append(item)
+                        continue
                     # acceptance evidence is now durable independently of everything below —
                     # a lock in record_accepted_send can never erase proof the provider said yes.
                 except SuppressedRecipient as supp:
@@ -10367,10 +10458,11 @@ def why_sending_low():
         conn.close()
 
 def ct_midnight_utc() -> str:
-    from app.clock import now_utc
-    offset_hours = round((datetime.now() - datetime.utcnow()).total_seconds() / 3600)
-    d = now_utc().date()
-    return (datetime(d.year, d.month, d.day) - timedelta(hours=offset_hours)).isoformat(timespec="seconds") + "Z"
+    """P02 item 3: America/Chicago local midnight converted to UTC — IANA-aware, correct
+    across DST, independent of the host timezone (the previous implementation derived the
+    offset from the HOST clock, so the answer changed with the machine it ran on)."""
+    start, _end = business_day_bounds_utc()
+    return start
 
 @router.get("/api/ses/open-heatmap")
 def open_heatmap():
@@ -10393,7 +10485,9 @@ def open_heatmap():
                 dt = datetime.fromisoformat(ts.replace("Z", "+00:00").replace(" ", "T"))
                 if dt.tzinfo is None:
                     pass
-                ct = dt - timedelta(hours=6)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                ct = dt.astimezone(business_tzinfo())
                 grid[ct.weekday()][ct.hour] += 1
                 total += 1
             except Exception:
