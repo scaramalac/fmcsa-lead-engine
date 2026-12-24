@@ -2862,6 +2862,42 @@ def imap_poll_once() -> dict[str, Any]:
                                     "INSERT INTO replies(dot_number,sender,subject,snippet,account_email,classification,body,inbound_msg_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
                                     (reply_dot, sender, decode_mime_header(msg.get("Subject") or "")[:200], snippet, account["sender_email"], cls, (payload_text or "")[:20000], ((msg.get("Message-ID") or "").strip())[:200], now_iso()),
                                 )
+                                # B3 additive wiring: workspace/campaign attribution of the inbound event using
+                                # verified signals only. legacy single-campaign effects above are untouched —
+                                # this records attribution and applies enrollment-scoped effects for
+                                # multi-campaign enrollments; ambiguous events quarantine, never guessed.
+                                try:
+                                    from app.workspaces import route_inbound_event, WORKSPACE_SCHEMA
+                                    for _ws_stmt in WORKSPACE_SCHEMA:
+                                        try:
+                                            conn.execute(_ws_stmt)
+                                        except Exception:
+                                            pass
+                                    _routing = route_inbound_event(
+                                        conn, from_email=sender, to_mailbox=account["sender_email"],
+                                        in_reply_to=(msg.get("In-Reply-To") or "")[:500],
+                                        references=(msg.get("References") or "")[:1000],
+                                    )
+                                    if _routing.get("routed") and _routing.get("enrollment_id"):
+                                        if cls and cls.startswith("positive"):
+                                            # a positive reply stops ONLY its own campaign's automated follow-ups
+                                            conn.execute(
+                                                "UPDATE enrollments SET status='positive',updated_at=? WHERE id=? AND status='active'",
+                                                (now_iso(), int(_routing["enrollment_id"])),
+                                            )
+                                        conn.execute(
+                                            "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
+                                            (reply_dot, "workspace_reply_attributed", "email",
+                                             f"workspace {_routing.get('workspace_id')} campaign {_routing.get('campaign_id')} enrollment {_routing.get('enrollment_id')}", now_iso()),
+                                        )
+                                    elif _routing.get("quarantined"):
+                                        conn.execute(
+                                            "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
+                                            (reply_dot, "workspace_reply_quarantined", "email",
+                                             ("ambiguous: " + str(_routing.get("reason") or ""))[:200], now_iso()),
+                                        )
+                                except Exception as _wr:
+                                    print(f"WORKSPACE ROUTING ERROR (non-fatal, legacy effects intact): {_wr}", flush=True)
                                 fire_webhook(settings, "reply_received", {"dot_number": reply_dot, "sender": sender, "classification": cls, "snippet": snippet[:200]})
                                 if cls and cls.startswith("positive"):
                                     try:
