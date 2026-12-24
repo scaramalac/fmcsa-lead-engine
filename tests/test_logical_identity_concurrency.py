@@ -254,11 +254,24 @@ def test_manual_submission_path_positive_control(audit, monkeypatch):
     conn2 = a.s.connect()
     try:
         settings2 = a.s.ses_settings(conn2)
+        # the primitive now centrally inspects the FINAL artifact (round-5 A3: inspection
+        # "after substitutions and footer generation"), exactly like the worker does at handoff.
+        # the queue row stores pre-finalized content, so finalize it through the same production
+        # finalizer the worker uses — raw rows are not deliverable messages by design.
+        final_body = a.s.apply_compliance_footer(
+            (row["body"] or "").replace("{{unsubscribe_url}}", "https://portal.example.test/api/unsub/tok"),
+            settings2, "https://portal.example.test/api/unsub/tok")
+        # round-5 A2: the primitive refuses senderless handoffs when sender accounts exist —
+        # never falling back to global credentials. real callers pass the account their picker
+        # selected; do the same through the production picker.
+        acct = a.s.pick_sender_account(conn2, settings2)
+        assert acct is not None, "fixture must have an enabled sender account"
         a.s.execute_authorized_submission(
             conn2, settings2, P(),
-            recipient=row["recipient"], subject=row["subject"], body=row["body"],
+            recipient=row["recipient"], subject=row["subject"], body=final_body,
             queue_id=int(row["id"]), dot_number=row["dot_number"],
             is_first_touch=int(row["step_order"] or 1) <= 1,
+            account_dict=dict(acct),
             logical_id=lid or "",
         )
     finally:

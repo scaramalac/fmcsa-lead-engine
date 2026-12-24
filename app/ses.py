@@ -2255,6 +2255,22 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             dot_number TEXT NOT NULL, queue_id INTEGER,
             original_next_follow_up TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL, restored_at TEXT)""",
+        """CREATE TABLE IF NOT EXISTS unsubscribe_events(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sent_message_id INTEGER,
+            recipient TEXT NOT NULL DEFAULT '',
+            dot_number TEXT NOT NULL DEFAULT '',
+            sender_account_id INTEGER,
+            sender_email TEXT NOT NULL DEFAULT '',
+            sender_domain TEXT NOT NULL DEFAULT '',
+            campaign_id INTEGER,
+            kind TEXT NOT NULL DEFAULT 'confirmed',
+            source TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            UNIQUE(sent_message_id)
+        )""",
+        "CREATE INDEX IF NOT EXISTS idx_unsub_events_sender ON unsubscribe_events(sender_account_id)",
+        "CREATE INDEX IF NOT EXISTS idx_unsub_events_domain ON unsubscribe_events(sender_domain)",
         """CREATE TABLE IF NOT EXISTS send_attempts(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             queue_id INTEGER NOT NULL,
@@ -3179,6 +3195,36 @@ def _ensure_logical_id_columns(conn) -> None:
             pass
 
 
+def _ensure_sender_reservation_columns(conn) -> None:
+    try:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(send_attempts)").fetchall()}
+        if "sender_account_id" not in cols:
+            conn.execute("ALTER TABLE send_attempts ADD COLUMN sender_account_id INTEGER")
+            conn.commit()
+    except Exception:
+        pass
+
+
+def _ensure_unsubscribe_events(conn) -> None:
+    try:
+        conn.execute("""CREATE TABLE IF NOT EXISTS unsubscribe_events(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sent_message_id INTEGER,
+            recipient TEXT NOT NULL DEFAULT '',
+            dot_number TEXT NOT NULL DEFAULT '',
+            sender_account_id INTEGER,
+            sender_email TEXT NOT NULL DEFAULT '',
+            sender_domain TEXT NOT NULL DEFAULT '',
+            campaign_id INTEGER,
+            kind TEXT NOT NULL DEFAULT 'confirmed',
+            source TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            UNIQUE(sent_message_id)
+        )""")
+    except Exception:
+        pass
+
+
 class HandoffCompletedError(Exception):
     """The provider handoff COMPLETED (acceptance observed or plausibly observed) but a local
     persistence step after it failed. the send is factually uncertain: never classify as
@@ -3227,38 +3273,106 @@ def execute_authorized_submission(conn, settings, client, *, recipient: str, sub
             raise DuplicateSubmissionRefused("attempt ledger unreadable — fail closed for logical identity " + logical_id)
         if ev:
             raise DuplicateSubmissionRefused("prior submission evidence exists for logical identity " + logical_id)
+    # round-5 A3: THE final rendered-message gate, centralized — worker, direct, due,
+    # staggered, broadcast, campaign, follow-up and retry paths all hand off through here,
+    # so the final artifact is inspected exactly once, identically, everywhere. a nonempty
+    # template whose merge field renders to an empty subject must never reach a provider.
+    # warnings are operator-visible quality notes; only blocking findings refuse.
+    try:
+        _pf = message_preflight(subject, body, settings, is_followup=not is_first_touch)
+        _pf_blocks = [f for f in _pf if f.get("severity") == "block"]
+    except Exception:
+        _pf_blocks = [{"check": "preflight_error", "detail": "preflight inspection itself failed — fail closed"}]
+    if _pf_blocks:
+        raise DispatchRefused("preflight_blocked: " + "; ".join(f["check"] for f in _pf_blocks[:4]) + " — " + str(_pf_blocks[0].get("detail") or "")[:160])
     corr = secrets.token_urlsafe(12)
     _ensure_logical_identity_index(conn)
+    _ensure_sender_reservation_columns(conn)
+    acct_id = 0
     try:
-        if logical_id:
-            # dec23 audit: check+insert as ONE atomic statement — sqlite evaluates the whole
-            # INSERT...SELECT...WHERE NOT EXISTS in a single operation, so the evidence check
-            # and the claim can never be split by a concurrent commit. zero rows inserted =
-            # evidence appeared between the fast-path check and now = refuse.
-            cur = conn.execute(
-                """INSERT INTO send_attempts(queue_id,correlation_id,attempt_n,recipient,started_at,logical_id)
-                   SELECT ?,?,?,?,?,?
-                   WHERE NOT EXISTS (SELECT 1 FROM send_attempts sa WHERE sa.logical_id=?
-                                     AND (sa.outcome='accepted' OR sa.finished_at IS NULL))""",
-                (queue_id or 0, corr, 1, recipient or "", now_iso(), logical_id, logical_id),
-            )
-            if not (cur.rowcount and cur.rowcount > 0):
+        if account_dict and account_dict.get("id"):
+            acct_id = int(account_dict["id"])
+    except Exception:
+        acct_id = 0
+    try:
+        # round-5 A2: sender eligibility + remaining capacity are verified in the SAME write
+        # transaction as the attempt reservation. BEGIN IMMEDIATE takes sqlite's write lock
+        # up front, so two concurrent workers can never both observe one remaining slot and
+        # both spend it — the second either blocks then re-reads the exhausted capacity or
+        # fails the atomic claim. no enabled/verified/healthy sender with remaining capacity
+        # means ZERO provider calls on every path, with a specific defer reason.
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            n_acc = conn.execute("SELECT count(*) FROM sender_accounts").fetchone()[0]
+        except Exception:
+            n_acc = 0
+        if acct_id:
+            arow = conn.execute("SELECT * FROM sender_accounts WHERE id=?", (acct_id,)).fetchone()
+            if not arow:
                 conn.rollback()
-                raise DuplicateSubmissionRefused("atomic evidence-guarded insert inserted zero rows — concurrent submission refused for " + logical_id)
-        else:
-            cur = conn.execute(
-                "INSERT INTO send_attempts(queue_id,correlation_id,attempt_n,recipient,started_at,logical_id) VALUES(?,?,?,?,?,?)",
-                (queue_id or 0, corr, 1, recipient or "", now_iso(), logical_id or ""),
-            )
-        conn.commit()
-    except sqlite3.IntegrityError:
-        # the atomic arbiter fired: another path already holds an open attempt for this
-        # logical identity. this is the race the evidence SELECT cannot close — refuse.
+                raise DispatchRefused("sender_removed: sender account %d no longer exists — refusing handoff" % acct_id)
+            if not int(arow["enabled"] or 0):
+                conn.rollback()
+                raise DispatchRefused("sender_disabled: sender account %d is disabled — refusing handoff; next check next worker cycle" % acct_id)
+            if account_throttled(conn, acct_id):
+                conn.rollback()
+                raise DispatchRefused("sender_throttled: sender account %d in backoff — refusing handoff" % acct_id)
+            cap = effective_daily_cap(dict(arow))
+            try:
+                from app.clock import now_utc as _nu
+                ct_day = (_nu() - timedelta(hours=6)).date().isoformat()
+            except Exception:
+                ct_day = now_iso()[:10]
+            reserved = conn.execute(
+                "SELECT count(*) FROM send_attempts WHERE sender_account_id=? AND substr(started_at,1,10)=? AND (outcome='accepted' OR finished_at IS NULL)",
+                (acct_id, ct_day),
+            ).fetchone()[0] or 0
+            if cap <= 0 or int(reserved) >= cap:
+                conn.rollback()
+                raise DispatchRefused("sender_cap_reached: sender account %d at daily capacity (%d/%d reserved) — deferring; next check next worker cycle" % (acct_id, int(reserved), cap))
+        elif n_acc > 0:
+            conn.rollback()
+            raise DispatchRefused("no_eligible_sender: sender accounts exist but none is enabled with remaining capacity — zero provider calls; never falling back to global credentials")
+        # zero sender accounts configured at all = legacy settings-level single-sender dev
+        # mode (fixture dbs). the configured settings identity IS the approved sender there.
+        try:
+            if logical_id:
+                # dec23 audit: check+insert as ONE atomic statement — sqlite evaluates the whole
+                # INSERT...SELECT...WHERE NOT EXISTS in a single operation, so the evidence check
+                # and the claim can never be split by a concurrent commit. zero rows inserted =
+                # evidence appeared between the fast-path check and now = refuse.
+                cur = conn.execute(
+                    """INSERT INTO send_attempts(queue_id,correlation_id,attempt_n,recipient,started_at,logical_id,sender_account_id)
+                       SELECT ?,?,?,?,?,?,?
+                       WHERE NOT EXISTS (SELECT 1 FROM send_attempts sa WHERE sa.logical_id=?
+                                         AND (sa.outcome='accepted' OR sa.finished_at IS NULL))""",
+                    (queue_id or 0, corr, 1, recipient or "", now_iso(), logical_id, acct_id or None, logical_id),
+                )
+                if not (cur.rowcount and cur.rowcount > 0):
+                    conn.rollback()
+                    raise DuplicateSubmissionRefused("atomic evidence-guarded insert inserted zero rows — concurrent submission refused for " + logical_id)
+            else:
+                cur = conn.execute(
+                    "INSERT INTO send_attempts(queue_id,correlation_id,attempt_n,recipient,started_at,logical_id,sender_account_id) VALUES(?,?,?,?,?,?,?)",
+                    (queue_id or 0, corr, 1, recipient or "", now_iso(), logical_id or "", acct_id or None),
+                )
+            conn.commit()
+        except sqlite3.IntegrityError:
+            # the atomic arbiter fired: another path already holds an open attempt for this
+            # logical identity. this is the race the evidence SELECT cannot close — refuse.
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise DuplicateSubmissionRefused("concurrent open attempt exists for logical identity " + (logical_id or "?") + " — atomic index refusal")
+    except sqlite3.OperationalError as begin_exc:
+        # BEGIN IMMEDIATE itself contention-failed: no reservation was made — nothing reached
+        # the provider. surface as a retriable refusal, never as a send failure.
         try:
             conn.rollback()
         except Exception:
             pass
-        raise DuplicateSubmissionRefused("concurrent open attempt exists for logical identity " + (logical_id or "?") + " — atomic index refusal")
+        raise DispatchRefused("reservation_contended: write lock unavailable — deferring to next cycle") from begin_exc
     attempt_id = cur.lastrowid
     try:
         message_id = send_email(client, settings, recipient, subject, body, pixel_url, unsub_url,
@@ -6888,6 +7002,37 @@ def perform_unsubscribe(token: str, kind: str = "confirmed") -> str:
             return ""
         email = match["recipient"]
         ts = now_iso()
+        # round-5 A4: record the unsubscribe as an idempotent, attributed event BEFORE any
+        # other mutation — linked to the original message, the sending identity, mailbox and
+        # domain as they were at send time (sender_account_id is immutable on sent_messages;
+        # the mailbox/domain strings are resolved from the still-existing account row — see
+        # the matrix for the documented approximation when an account is later deleted).
+        # UNIQUE(sent_message_id) makes repeat POSTs / repeated provider posts count once.
+        # a hard bounce, a complaint or a bare link visit never creates this record.
+        try:
+            _ensure_unsubscribe_events(conn)
+            _sacct = None
+            try:
+                if match["sender_account_id"]:
+                    _sacct = conn.execute("SELECT * FROM sender_accounts WHERE id=?", (match["sender_account_id"],)).fetchone()
+            except Exception:
+                _sacct = None
+            _semail = ((_sacct["sender_email"] if _sacct else "") or "")
+            _sdom = _semail.split("@")[-1].lower() if "@" in _semail else ""
+            _camp = None
+            try:
+                _camp = match["campaign_id"]
+            except Exception:
+                _camp = None
+            conn.execute(
+                """INSERT OR IGNORE INTO unsubscribe_events
+                   (sent_message_id,recipient,dot_number,sender_account_id,sender_email,sender_domain,campaign_id,kind,source,created_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (match["id"], email, match["dot_number"] or "", match["sender_account_id"],
+                 _semail, _sdom, _camp, kind, "human_link" if kind == "confirmed" else kind, ts),
+            )
+        except Exception as _ue_exc:
+            print("UNSUB EVENT RECORD ERROR: %s" % _ue_exc, flush=True)
         suppress_email(conn, email, "unsubscribed")
         permission_withdraw(conn, email, "email", "unsubscribe " + kind)
         conn.execute("UPDATE send_queue SET status='cancelled',error='unsubscribed',updated_at=? WHERE lower(recipient)=lower(?) AND status='pending'", (ts, email))
@@ -9830,16 +9975,14 @@ def domain_health():
                 d["complaint_rate"] = round(100.0 * compl / sent, 3) if sent else None
             except Exception:
                 pass
-            # unsubscribes attributed to the domain's sends
+            # round-5 A4: unsubscribes attributed to the domain's sends — real events only,
+            # windowed to the same trailing 30 days as the other domain outcomes
             try:
-                acct_ids = [a["id"] for a in rows if (a["sender_email"] or "").lower().endswith("@" + dom)]
-                if acct_ids:
-                    qmarks = ",".join("?" * len(acct_ids))
-                    unsubs = conn.execute(
-                        f"""SELECT count(*) FROM suppression s JOIN sent_messages sm ON sm.recipient = s.email
-                            WHERE sm.sender_account_id IN ({qmarks})""", acct_ids).fetchone()[0] or 0
-                    d["unsubs"] = int(unsubs)
-                    d["unsub_rate"] = round(100.0 * unsubs / d["sent_30d"], 2) if d["sent_30d"] else None
+                unsubs = conn.execute(
+                    "SELECT count(*) FROM unsubscribe_events WHERE sender_domain=? AND created_at >= ?",
+                    (dom, cutoff)).fetchone()[0] or 0
+                d["unsubs"] = int(unsubs)
+                d["unsub_rate"] = round(100.0 * unsubs / d["sent_30d"], 2) if d["sent_30d"] else None
             except Exception:
                 pass
             # controlled probe placement (seed_results when the probe subsystem has run)
@@ -9999,12 +10142,12 @@ def sender_health_api():
                         (acct["id"], f"-{days} days"),
                     ).fetchone()
                     sends = int(stats["sends"] or 0)
-                    # unsubscribes live in the suppression ledger (no such column on sent_messages) —
-                    # attributed through the recipient addresses this identity mailed in the window
+                    # round-5 A4: unsubscribes count ONLY real attributed unsubscribe events —
+                    # never inferred from blocklist rows, bounces, complaints or link visits.
+                    # unavailable evidence reports as zero with the gap honestly labeled.
                     try:
                         unsubs = conn.execute(
-                            """SELECT count(DISTINCT s.email) FROM suppression s
-                               WHERE s.email IN (SELECT recipient FROM sent_messages WHERE sender_account_id=? AND created_at >= clockts(?))""",
+                            "SELECT count(*) FROM unsubscribe_events WHERE sender_account_id=? AND created_at >= clockts(?)",
                             (acct["id"], f"-{days} days"),
                         ).fetchone()[0] or 0
                     except Exception:
