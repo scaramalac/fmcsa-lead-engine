@@ -318,3 +318,61 @@ def wizard_complete_api(campaign_id: int, payload: dict, request: Request):
             raise HTTPException(status_code=400, detail=str(exc))
     finally:
         conn.close()
+
+
+@router.get("/api/campaigns/{campaign_id}/wizard/preview/{step_order}")
+def wizard_preview_api(campaign_id: int, step_order: int, request: Request):
+    """B1 depth: render the final email for a wizard-configured campaign through the SAME
+    renderer and preflight as delivery — sample carrier data, compliance footer applied,
+    unexpanded placeholders and blocking findings visible before anything can activate.
+    Read-only: rendering a preview never creates sends, enrollments or evidence."""
+    email = actor_email(request)
+    conn = connect()
+    try:
+        link = conn.execute("SELECT * FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
+        if not link:
+            raise HTTPException(status_code=404, detail="campaign not found")
+        wiz = conn.execute("SELECT state_json FROM campaign_wizard_state WHERE campaign_id=?", (campaign_id,)).fetchone()
+        import json as _json
+        state = {}
+        try:
+            state = _json.loads((wiz["state_json"] if wiz else "") or "{}")
+        except Exception:
+            state = {}
+        tids = state.get("template_ids") or []
+        subject_raw = body_raw = ""
+        if tids:
+            idx = min(max(0, int(step_order) - 1), len(tids) - 1)
+            trow = conn.execute("SELECT subject, body FROM templates WHERE id=?", (int(tids[idx]),)).fetchone()
+            if trow:
+                subject_raw = trow["subject"] or ""
+                body_raw = trow["body"] or ""
+        if not subject_raw and not body_raw:
+            raise HTTPException(status_code=404, detail="no template content yet — complete the templates step first")
+        # synthetic sample carrier — never real recipient data
+        sample = {"company": "Sample Carrier LLC", "state": "TX", "dot_number": "0000000",
+                  "first_name": "Sam", "email": "sam@example.test", "power_units": "1"}
+        from app.ses import render_text, spintax, apply_compliance_footer, message_preflight, ses_settings
+        settings = ses_settings(conn)
+        subject = render_text(subject_raw, sample, sample)
+        body = render_text(body_raw, sample, sample)
+        if (settings.get("spintax_enabled") or "0") == "1":
+            subject = spintax(subject)
+            body = spintax(body)
+        unsub = "https://preview.invalid/unsubscribe/sample-token"
+        body_final = apply_compliance_footer(body.replace("{{unsubscribe_url}}", unsub), settings, unsub)
+        findings = message_preflight(subject, body_final, settings, is_followup=int(step_order) > 1)
+        blocking = [f for f in findings if f.get("severity") == "block"]
+        warnings = [f for f in findings if f.get("severity") == "warning"]
+        return {
+            "step_order": step_order,
+            "subject": subject,
+            "body_html": body_final,
+            "sample_data": sample,
+            "blocking_findings": blocking,
+            "warnings": warnings,
+            "sendable_preview": not blocking,
+            "note": "synthetic sample data only — preview never sends, enrolls or records evidence",
+        }
+    finally:
+        conn.close()
