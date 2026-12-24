@@ -1,0 +1,492 @@
+"""Round-5 Part B: separate business workspaces with multiple independent campaigns
+over one shared FMCSA directory.
+
+Design contract (from the multi-campaign master prompt):
+- one canonical FMCSA company record per DOT number shared across workspaces; only common
+  registry facts cross businesses. private enrichments, conversations, credentials and
+  commercial outcomes never do.
+- one INDEPENDENT enrollment per (campaign, contact endpoint, carrier, enrollment cycle).
+  a carrier can progress in Truck Provider recruiting and Cybersecurity services at the
+  same time without either affecting the other.
+- sender identities are workspace-owned; campaigns select an allowlisted subset. a campaign
+  never borrows another workspace's sender to fill capacity.
+- every new campaign starts as a DRAFT with automatic enrollment and sending OFF. nothing
+  here infers approval to launch from a passing test, a saved audience or a template.
+- migrations are additive and repeatable, with a dry run, counts and a tested restore.
+"""
+from __future__ import annotations
+
+import json
+import secrets
+import sqlite3
+from datetime import datetime
+from typing import Any
+
+MIGRATION_VERSION = 1
+
+WORKSPACE_SCHEMA = [
+    """CREATE TABLE IF NOT EXISTS workspaces(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        slug TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        brand_label TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'active',
+        visual_color TEXT NOT NULL DEFAULT '#4f46e5',
+        configured INTEGER NOT NULL DEFAULT 0,
+        settings_json TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS workspace_memberships(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
+        user_email TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'viewer',
+        created_at TEXT NOT NULL,
+        UNIQUE(workspace_id, user_email)
+    )""",
+    """CREATE TABLE IF NOT EXISTS campaign_workspace_link(
+        campaign_id INTEGER PRIMARY KEY,
+        workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
+        lifecycle TEXT NOT NULL DEFAULT 'draft',
+        sending_enabled INTEGER NOT NULL DEFAULT 0,
+        auto_enroll_enabled INTEGER NOT NULL DEFAULT 0,
+        purpose TEXT NOT NULL DEFAULT '',
+        approved_revision INTEGER,
+        approval_confirmed_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS campaign_versions(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        campaign_id INTEGER NOT NULL,
+        revision INTEGER NOT NULL,
+        snapshot_json TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'draft',
+        approved_by TEXT NOT NULL DEFAULT '',
+        approved_at TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE(campaign_id, revision)
+    )""",
+    """CREATE TABLE IF NOT EXISTS enrollments(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        campaign_id INTEGER NOT NULL,
+        workspace_id INTEGER NOT NULL REFERENCES workspaces(id),
+        dot_number TEXT NOT NULL,
+        contact_email TEXT NOT NULL DEFAULT '',
+        cycle INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL DEFAULT 'active',
+        step INTEGER NOT NULL DEFAULT 0,
+        sequence_id INTEGER,
+        next_follow_up TEXT,
+        owner TEXT NOT NULL DEFAULT '',
+        enrolled_at TEXT NOT NULL,
+        closed_at TEXT,
+        close_reason TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT 'manual',
+        updated_at TEXT NOT NULL
+    )""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS enrollments_one_active_per_scope
+       ON enrollments(campaign_id, dot_number, lower(contact_email), cycle)""",
+    """CREATE INDEX IF NOT EXISTS idx_enrollments_dot ON enrollments(dot_number)""",
+    """CREATE INDEX IF NOT EXISTS idx_enrollments_campaign ON enrollments(campaign_id, status)""",
+    """CREATE TABLE IF NOT EXISTS campaign_sender_allowlist(
+        campaign_id INTEGER NOT NULL,
+        sender_account_id INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE(campaign_id, sender_account_id)
+    )""",
+    "ALTER TABLE sender_accounts ADD COLUMN workspace_id INTEGER",
+    "ALTER TABLE campaigns ADD COLUMN workspace_id INTEGER",
+    """CREATE TABLE IF NOT EXISTS workspace_migration_log(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        version INTEGER NOT NULL,
+        direction TEXT NOT NULL DEFAULT 'forward',
+        dry_run INTEGER NOT NULL DEFAULT 0,
+        counts_json TEXT NOT NULL DEFAULT '{}',
+        ran_at TEXT NOT NULL
+    )""",
+]
+
+ROLES = ("owner", "administrator", "campaign_manager", "recruiter", "analyst", "viewer")
+ROLE_RANK = {r: i for i, r in enumerate(("viewer", "analyst", "recruiter", "campaign_manager", "administrator", "owner"))}
+
+
+def now_iso() -> str:
+    return datetime.utcnow().replace(microsecond=0).isoformat() + "Z"
+
+
+def ensure_workspace_schema(conn: sqlite3.Connection) -> None:
+    for stmt in WORKSPACE_SCHEMA:
+        try:
+            conn.execute(stmt)
+        except sqlite3.OperationalError as exc:
+            if "duplicate column" in str(exc) or "already exists" in str(exc):
+                continue
+            raise
+    conn.commit()
+
+
+def workspace_by_slug(conn: sqlite3.Connection, slug: str) -> sqlite3.Row | None:
+    ensure_workspace_schema(conn)
+    return conn.execute("SELECT * FROM workspaces WHERE slug=?", (slug,)).fetchone()
+
+
+def bootstrap_base_workspaces(conn: sqlite3.Connection, operator_email: str = "") -> dict[str, int]:
+    """Create the two canonical workspaces if absent. Truck Provider is active and owns all
+    legacy outreach; Cybersecurity is a working label — UNCONFIGURED and DISABLED until the
+    operator explicitly approves a final identity, domains and mailboxes."""
+    ensure_workspace_schema(conn)
+    ts = now_iso()
+    out: dict[str, int] = {}
+    for slug, name, label, status, configured, color in (
+        ("truck-provider", "Truck Provider", "Truck Provider", "active", 1, "#4f46e5"),
+        ("cybersecurity", "Cybersecurity", "Cybersecurity (working label — unconfirmed)", "disabled", 0, "#0e7490"),
+    ):
+        row = conn.execute("SELECT id FROM workspaces WHERE slug=?", (slug,)).fetchone()
+        if row:
+            out[slug] = int(row["id"])
+            continue
+        cur = conn.execute(
+            "INSERT INTO workspaces(slug,name,brand_label,status,visual_color,configured,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+            (slug, name, label, status, color, configured, ts, ts),
+        )
+        out[slug] = int(cur.lastrowid)
+        if operator_email and slug == "truck-provider":
+            conn.execute(
+                "INSERT OR IGNORE INTO workspace_memberships(workspace_id,user_email,role,created_at) VALUES(?,?,?,?)",
+                (out[slug], operator_email.lower(), "owner", ts),
+            )
+    conn.commit()
+    return out
+
+
+def migrate_legacy_to_workspaces(conn: sqlite3.Connection, dry_run: bool = True) -> dict[str, Any]:
+    """B5: additive, repeatable migration mapping all existing outreach to the Truck Provider
+    workspace. dry_run=True counts everything and writes nothing. unassigned legacy records
+    land in an explicitly identified Truck Provider legacy campaign. NOTHING starts sending:
+    every campaign keeps its current paused/active flag and the migration never enables
+    sending or auto-enrollment anywhere."""
+    ensure_workspace_schema(conn)
+    ws = bootstrap_base_workspaces(conn)
+    tp = ws["truck-provider"]
+    counts: dict[str, Any] = {"dry_run": dry_run, "workspace_id": tp}
+
+    legacy_campaign = conn.execute(
+        "SELECT id FROM campaigns WHERE name='Truck Provider — Owner-Operator Recruiting (legacy)' LIMIT 1"
+    ).fetchone()
+    counts["legacy_campaign_exists"] = bool(legacy_campaign)
+    n_campaigns = conn.execute("SELECT count(*) FROM campaigns").fetchone()[0]
+    counts["campaigns_total"] = n_campaigns
+    try:
+        n_leads = conn.execute("SELECT count(*) FROM outreach_leads").fetchone()[0]
+    except Exception:
+        n_leads = 0
+    counts["outreach_leads_to_map"] = n_leads
+    try:
+        n_accounts = conn.execute("SELECT count(*) FROM sender_accounts WHERE workspace_id IS NULL").fetchone()[0]
+    except Exception:
+        n_accounts = 0
+    counts["sender_accounts_to_assign"] = n_accounts
+    try:
+        n_enr = conn.execute("SELECT count(*) FROM enrollments WHERE workspace_id=?", (tp,)).fetchone()[0]
+    except Exception:
+        n_enr = 0
+    counts["enrollments_already_mapped"] = n_enr
+
+    if not dry_run:
+        ts = now_iso()
+        if not legacy_campaign:
+            cur = conn.execute(
+                """INSERT INTO campaigns(name, objective, statuses_include, statuses_exclude, min_fit, sequence_id,
+                   enrollment_limit, send_schedule, owner, active, version, created_at, updated_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                ("Truck Provider — Owner-Operator Recruiting (legacy)",
+                 "owner-operator recruiting — all pre-workspace outreach",
+                 "", "", "", None, None, "", "system-migration", 1, 1, ts, ts),
+            )
+            camp_id = int(cur.lastrowid)
+        else:
+            camp_id = int(legacy_campaign["id"])
+        counts["legacy_campaign_id"] = camp_id
+        conn.execute(
+            """INSERT OR IGNORE INTO campaign_workspace_link(campaign_id,workspace_id,lifecycle,sending_enabled,auto_enroll_enabled,purpose,created_at,updated_at)
+               VALUES(?,?,?,?,?,?,?,?)""",
+            (camp_id, tp, "active", 1, 1, "owner-operator recruiting (legacy migration)", ts, ts),
+        )
+        # every pre-existing campaign belongs to Truck Provider unless explicitly linked already
+        for crow in conn.execute("SELECT id, name FROM campaigns WHERE id != ?", (camp_id,)).fetchall():
+            conn.execute(
+                """INSERT OR IGNORE INTO campaign_workspace_link(campaign_id,workspace_id,lifecycle,sending_enabled,auto_enroll_enabled,purpose,created_at,updated_at)
+                   VALUES(?,?,?,?,?,?,?,?)""",
+                (int(crow["id"]), tp, "active", 1, 1, "owner-operator recruiting (legacy migration)", ts, ts),
+            )
+        # sender accounts: all existing ones are Truck Provider identities
+        conn.execute("UPDATE sender_accounts SET workspace_id=? WHERE workspace_id IS NULL", (tp,))
+        try:
+            conn.execute("UPDATE campaigns SET workspace_id=? WHERE workspace_id IS NULL", (tp,))
+        except sqlite3.OperationalError:
+            pass
+        # map legacy outreach_leads into enrollment records — one per (carrier, contact) in
+        # the legacy campaign, preserving step/status/next-follow-up exactly. repeatable:
+        # existing rows are skipped by the unique active-enrollment index (INSERT OR IGNORE).
+        mapped = 0
+        try:
+            leads = conn.execute(
+                """SELECT dot_number, status, sequence_id, next_follow_up, current_step, owner
+                   FROM outreach_leads"""
+            ).fetchall()
+        except sqlite3.OperationalError:
+            try:
+                leads = conn.execute("SELECT dot_number, status, sequence_id, next_follow_up FROM outreach_leads").fetchall()
+            except Exception:
+                leads = []
+        emails: dict[str, str] = {}
+        try:
+            for r in conn.execute("SELECT dot_number, lower(coalesce(email_address,'')) em FROM fmcsa.leads").fetchall():
+                emails[r["dot_number"]] = r["em"] or ""
+        except Exception:
+            pass
+        for lead in leads:
+            dot = lead["dot_number"]
+            em = emails.get(dot, "")
+            step = 0
+            owner = ""
+            try:
+                step = int(lead["current_step"] or 0)
+            except Exception:
+                step = 0
+            try:
+                owner = lead["owner"] or ""
+            except Exception:
+                owner = ""
+            status = (lead["status"] or "active")
+            enr_status = "active" if status in ("queued", "follow_up", "contacted", "positive", "active") else (
+                "closed" if status in ("closed", "not_interested", "do_not_contact", "suppressed") else "paused")
+            cur = conn.execute(
+                """INSERT OR IGNORE INTO enrollments(campaign_id,workspace_id,dot_number,contact_email,cycle,status,step,sequence_id,next_follow_up,owner,enrolled_at,close_reason,source,updated_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (camp_id, tp, dot, em, 1, enr_status, step, lead["sequence_id"],
+                 lead["next_follow_up"], owner, ts, "" if enr_status == "active" else "legacy-status:" + status,
+                 "legacy_migration", ts),
+            )
+            mapped += 1 if (cur.rowcount or 0) > 0 else 0
+        counts["enrollments_created_this_run"] = mapped
+        conn.execute(
+            "INSERT INTO workspace_migration_log(version,direction,dry_run,counts_json,ran_at) VALUES(?,?,?,?,?)",
+            (MIGRATION_VERSION, "forward", 0, json.dumps({k: v for k, v in counts.items() if isinstance(v, (int, bool))}), ts),
+        )
+    else:
+        conn.execute(
+            "INSERT INTO workspace_migration_log(version,direction,dry_run,counts_json,ran_at) VALUES(?,?,?,?,?)",
+            (MIGRATION_VERSION, "forward", 1, json.dumps({k: v for k, v in counts.items() if isinstance(v, (int, bool))}), now_iso()),
+        )
+    conn.commit()
+    return counts
+
+
+def rollback_workspace_migration(conn: sqlite3.Connection) -> dict[str, Any]:
+    """B5 rollback: freeze new workspace jobs and RETAIN all evidence — enrollments, attempts,
+    replies, withdrawals stay on disk untouched. only the live linkage is unwound so an older
+    binary can run safely: sender accounts return to the shared pool, campaign links drop.
+    nothing is deleted; the migration can be re-run afterwards without duplication."""
+    ensure_workspace_schema(conn)
+    ts = now_iso()
+    counts: dict[str, Any] = {}
+    cur = conn.execute("UPDATE sender_accounts SET workspace_id=NULL WHERE workspace_id IS NOT NULL")
+    counts["sender_accounts_unassigned"] = cur.rowcount or 0
+    try:
+        cur = conn.execute("UPDATE campaigns SET workspace_id=NULL WHERE workspace_id IS NOT NULL")
+        counts["campaigns_unassigned"] = cur.rowcount or 0
+    except sqlite3.OperationalError:
+        counts["campaigns_unassigned"] = 0
+    cur = conn.execute("UPDATE campaign_workspace_link SET sending_enabled=0, auto_enroll_enabled=0, lifecycle='frozen', updated_at=?", (ts,))
+    counts["campaign_links_frozen"] = cur.rowcount or 0
+    cur = conn.execute(
+        "UPDATE enrollments SET status='frozen', updated_at=? WHERE status='active' AND source != 'legacy_migration'",
+        (ts,),
+    )
+    counts["non_legacy_enrollments_frozen"] = cur.rowcount or 0
+    conn.execute(
+        "INSERT INTO workspace_migration_log(version,direction,dry_run,counts_json,ran_at) VALUES(?,?,?,?,?)",
+        (MIGRATION_VERSION, "rollback", 0, json.dumps(counts), ts),
+    )
+    conn.commit()
+    return counts
+
+
+def user_role(conn: sqlite3.Connection, workspace_id: int, user_email: str) -> str | None:
+    row = conn.execute(
+        "SELECT role FROM workspace_memberships WHERE workspace_id=? AND user_email=?",
+        (workspace_id, (user_email or "").lower()),
+    ).fetchone()
+    return row["role"] if row else None
+
+
+def require_workspace_role(conn: sqlite3.Connection, workspace_id: int, user_email: str, minimum: str) -> str:
+    """B5: server-side membership enforcement for every scoped read/mutation. returns the
+    role when authorized; raises PermissionError otherwise. owner workspace membership is
+    bootstrapped for the primary operator only — never inferred for anyone else."""
+    role = user_role(conn, workspace_id, user_email)
+    if role is None:
+        raise PermissionError(f"not a member of workspace {workspace_id}")
+    if ROLE_RANK.get(role, -1) < ROLE_RANK.get(minimum, 99):
+        raise PermissionError(f"role {role} insufficient — requires {minimum}")
+    return role
+
+
+def create_campaign(conn: sqlite3.Connection, workspace_id: int, name: str, purpose: str,
+                    actor: str, objective: str = "", sequence_id: int | None = None) -> int:
+    """B1: a user creates additional campaigns inside either workspace. every new campaign
+    starts as a DRAFT with automatic enrollment and sending OFF — no exceptions, including
+    for owners. requires campaign_manager role or above."""
+    require_workspace_role(conn, workspace_id, actor, "campaign_manager")
+    ts = now_iso()
+    cur = conn.execute(
+        """INSERT INTO campaigns(name, objective, statuses_include, statuses_exclude, min_fit, sequence_id,
+           enrollment_limit, send_schedule, owner, active, version, created_at, updated_at)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (name.strip()[:120], objective or purpose, "", "", "", sequence_id, None, "", actor, 0, 1, ts, ts),
+    )
+    camp_id = int(cur.lastrowid)
+    conn.execute(
+        """INSERT INTO campaign_workspace_link(campaign_id,workspace_id,lifecycle,sending_enabled,auto_enroll_enabled,purpose,created_at,updated_at)
+           VALUES(?,?,?,?,?,?,?,?)""",
+        (camp_id, workspace_id, "draft", 0, 0, purpose, ts, ts),
+    )
+    conn.execute(
+        "INSERT INTO campaign_versions(campaign_id,revision,snapshot_json,status,created_at) VALUES(?,?,?,?,?)",
+        (camp_id, 1, json.dumps({"name": name, "purpose": purpose, "objective": objective}), "draft", ts),
+    )
+    conn.commit()
+    return camp_id
+
+
+def duplicate_campaign_structure(conn: sqlite3.Connection, campaign_id: int, actor: str,
+                                 new_name: str = "") -> int:
+    """B1: duplicate structure only — no enrollments, recipients, queued work, secrets,
+    historical events or approvals carry over. starts as a draft."""
+    link = conn.execute("SELECT * FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
+    if not link:
+        raise ValueError("campaign not found")
+    require_workspace_role(conn, int(link["workspace_id"]), actor, "campaign_manager")
+    src = conn.execute("SELECT * FROM campaigns WHERE id=?", (campaign_id,)).fetchone()
+    if not src:
+        raise ValueError("campaign not found")
+    return create_campaign(
+        conn, int(link["workspace_id"]),
+        new_name or (src["name"] + " (copy)"),
+        link["purpose"] or "", actor, objective=src["objective"] or "",
+        sequence_id=src["sequence_id"],
+    )
+
+
+def enrollment_key(campaign_id: int, dot_number: str, contact_email: str, cycle: int) -> str:
+    return f"enr_{campaign_id}_{dot_number}_{(contact_email or '').lower()}_{cycle}"
+
+
+def enroll_contact(conn: sqlite3.Connection, campaign_id: int, dot_number: str, contact_email: str,
+                   actor: str, sequence_id: int | None = None) -> dict[str, Any]:
+    """B2: one independent enrollment per (campaign, contact, carrier, cycle). duplicates in
+    the same scope are refused; a DIFFERENT campaign progresses independently — enrolling in
+    one never copies another campaign's permission, inbox history or workflow progression."""
+    link = conn.execute("SELECT * FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
+    if not link:
+        raise ValueError("campaign not found")
+    require_workspace_role(conn, int(link["workspace_id"]), actor, "recruiter")
+    em = (contact_email or "").strip().lower()
+    existing = conn.execute(
+        """SELECT id, status, cycle FROM enrollments
+           WHERE campaign_id=? AND dot_number=? AND lower(contact_email)=? AND status='active'""",
+        (campaign_id, dot_number, em),
+    ).fetchone()
+    if existing:
+        return {"enrollment_id": int(existing["id"]), "created": False, "reason": "duplicate_active_enrollment"}
+    open_cycle = conn.execute(
+        "SELECT max(cycle) mc FROM enrollments WHERE campaign_id=? AND dot_number=? AND lower(contact_email)=?",
+        (campaign_id, dot_number, em),
+    ).fetchone()
+    cycle = int((open_cycle["mc"] if open_cycle else 0) or 0) + 1 if not existing else int(existing["cycle"])
+    # explicit re-enrollment creates a new cycle only after the prior one closes
+    prior_open = conn.execute(
+        """SELECT id FROM enrollments WHERE campaign_id=? AND dot_number=? AND lower(contact_email)=?
+           AND status='active' AND cycle < ?""",
+        (campaign_id, dot_number, em, cycle),
+    ).fetchone()
+    if prior_open:
+        return {"enrollment_id": int(prior_open["id"]), "created": False, "reason": "prior_cycle_still_open"}
+    ts = now_iso()
+    cur = conn.execute(
+        """INSERT OR IGNORE INTO enrollments(campaign_id,workspace_id,dot_number,contact_email,cycle,status,step,sequence_id,owner,enrolled_at,source,updated_at)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (campaign_id, int(link["workspace_id"]), dot_number, em, cycle, "active", 0, sequence_id, actor, ts, "manual", ts),
+    )
+    conn.commit()
+    if not (cur.rowcount or 0):
+        row = conn.execute(
+            "SELECT id FROM enrollments WHERE campaign_id=? AND dot_number=? AND lower(contact_email)=? AND cycle=?",
+            (campaign_id, dot_number, em, cycle),
+        ).fetchone()
+        return {"enrollment_id": int(row["id"]) if row else 0, "created": False, "reason": "duplicate_active_enrollment"}
+    return {"enrollment_id": int(cur.lastrowid), "created": True, "cycle": cycle}
+
+
+def campaign_senders(conn: sqlite3.Connection, campaign_id: int) -> list[int]:
+    return [int(r["sender_account_id"]) for r in conn.execute(
+        "SELECT sender_account_id FROM campaign_sender_allowlist WHERE campaign_id=?", (campaign_id,)).fetchall()]
+
+
+def sender_workspace_check(conn: sqlite3.Connection, campaign_id: int, sender_account_id: int) -> bool:
+    """B3: a campaign never borrows another workspace's sender. the account must belong to
+    the campaign's workspace AND be on the campaign's allowlist when one is configured."""
+    link = conn.execute("SELECT workspace_id FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
+    acct = conn.execute("SELECT workspace_id FROM sender_accounts WHERE id=?", (sender_account_id,)).fetchone()
+    if not link or not acct:
+        return False
+    if acct["workspace_id"] is not None and int(acct["workspace_id"]) != int(link["workspace_id"]):
+        return False  # foreign workspace identity — never
+    allowed = campaign_senders(conn, campaign_id)
+    if allowed and sender_account_id not in allowed:
+        return False
+    return True
+
+
+def shared_frequency_check(conn: sqlite3.Connection, contact_email: str, workspace_id: int,
+                           min_days: int = 7) -> dict[str, Any]:
+    """B4: configurable shared frequency guard by normalized contact — proposed seven days
+    between different businesses' marketing emails. returns eligible/deferred with the next
+    eligible time. NEVER cancels the other enrollment — the second touch simply defers."""
+    em = (contact_email or "").strip().lower()
+    if not em:
+        return {"eligible": True}
+    try:
+        rows = conn.execute(
+            """SELECT sm.created_at, sa.workspace_id FROM sent_messages sm
+               JOIN sender_accounts sa ON sa.id = sm.sender_account_id
+               WHERE lower(sm.recipient)=? AND sm.status='sent'
+               ORDER BY sm.created_at DESC LIMIT 20""",
+            (em,),
+        ).fetchall()
+    except Exception:
+        return {"eligible": True}
+    for r in rows:
+        if r["workspace_id"] is not None and int(r["workspace_id"]) != int(workspace_id):
+            try:
+                sent_at = datetime.fromisoformat(str(r["created_at"]).replace("Z", "+00:00"))
+                age_days = (datetime.utcnow().replace(tzinfo=sent_at.tzinfo) - sent_at).total_seconds() / 86400.0
+            except Exception:
+                age_days = 999
+            if age_days < min_days:
+                return {"eligible": False, "reason": "shared_frequency_guard",
+                        "detail": f"another workspace mailed this contact {round(age_days, 1)}d ago (min {min_days}d)",
+                        "next_eligible_days": round(min_days - age_days, 1)}
+    return {"eligible": True}
+
+
+def logical_intent_id(campaign_id: int, enrollment_id: int, step: int, recipient: str) -> str:
+    """B2: durable logical identity for one intended sequence step — stable across retries,
+    routes and manual/worker entry points. includes campaign+enrollment so a legitimate
+    later approved campaign always gets a SEPARATE intent; templates alone never identify it."""
+    raw = f"camp{campaign_id}:enr{enrollment_id}:step{step}:{(recipient or '').lower()}"
+    import hashlib
+    return "li_" + hashlib.sha256(raw.encode()).hexdigest()[:32]

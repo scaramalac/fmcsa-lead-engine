@@ -1,0 +1,215 @@
+"""Round-5 Part B API surface: workspace/campaign context endpoints.
+Every scoped read and mutation enforces membership SERVER-side — never a browser-only filter.
+Cybersecurity content stays unconfigured/disabled; all campaign creation starts as draft."""
+from __future__ import annotations
+
+import sqlite3
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Request
+
+from app.outreach import OUTREACH_DB_PATH
+from app.workspaces import (
+    bootstrap_base_workspaces, campaign_senders, create_campaign, duplicate_campaign_structure,
+    enroll_contact, ensure_workspace_schema, migrate_legacy_to_workspaces, require_workspace_role,
+    rollback_workspace_migration, shared_frequency_check, user_role,
+)
+
+router = APIRouter()
+
+
+def connect() -> sqlite3.Connection:
+    conn = sqlite3.connect(OUTREACH_DB_PATH, timeout=30)
+    conn.row_factory = sqlite3.Row
+    ensure_workspace_schema(conn)
+    return conn
+
+
+def actor_email(request: Request) -> str:
+    try:
+        from app.google_auth import current_email
+        em = current_email(request) or ""
+    except Exception:
+        em = ""
+    return em.lower()
+
+
+def _memberships(conn, email: str) -> list[dict]:
+    rows = conn.execute(
+        """SELECT w.id, w.slug, w.name, w.brand_label, w.status, w.visual_color, w.configured, m.role
+           FROM workspaces w JOIN workspace_memberships m ON m.workspace_id=w.id
+           WHERE m.user_email=? ORDER BY w.id""",
+        (email,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+@router.get("/api/workspaces")
+def list_workspaces(request: Request):
+    """B1: the operator's workspace switcher context — only workspaces they belong to,
+    each with its campaign list and honest configuration state."""
+    email = actor_email(request)
+    conn = connect()
+    try:
+        ws_ids = bootstrap_base_workspaces(conn)
+        # bootstrap owner membership for the primary operator on first use (truck provider only)
+        primary = ""
+        try:
+            from app.ses import connect as sc, ses_settings
+            c2 = sc()
+            try:
+                primary = (ses_settings(c2).get("operator_email") or ses_settings(c2).get("alert_email") or "").lower()
+            finally:
+                c2.close()
+        except Exception:
+            pass
+        if email and email == primary:
+            conn.execute(
+                "INSERT OR IGNORE INTO workspace_memberships(workspace_id,user_email,role,created_at) VALUES(?,?,?,datetime('now'))",
+                (ws_ids["truck-provider"], email, "owner"),
+            )
+            conn.commit()
+        memberships = _memberships(conn, email)
+        for m in memberships:
+            camps = conn.execute(
+                """SELECT c.id, c.name, l.lifecycle, l.sending_enabled, l.auto_enroll_enabled, l.purpose,
+                          (SELECT count(*) FROM enrollments e WHERE e.campaign_id=c.id AND e.status='active') active_enrollments
+                   FROM campaigns c JOIN campaign_workspace_link l ON l.campaign_id=c.id
+                   WHERE l.workspace_id=? ORDER BY c.id""",
+                (m["id"],),
+            ).fetchall()
+            m["campaigns"] = [dict(c) for c in camps]
+        return {"workspaces": memberships, "actor": email}
+    finally:
+        conn.close()
+
+
+@router.post("/api/workspaces/{workspace_id}/campaigns")
+def create_campaign_api(workspace_id: int, payload: dict[str, Any], request: Request):
+    email = actor_email(request)
+    conn = connect()
+    try:
+        try:
+            cid = create_campaign(
+                conn, workspace_id, (payload.get("name") or "").strip() or "Untitled campaign",
+                payload.get("purpose") or "", email, objective=payload.get("objective") or "",
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        return {"campaign_id": cid, "lifecycle": "draft", "sending_enabled": False, "auto_enroll_enabled": False}
+    finally:
+        conn.close()
+
+
+@router.post("/api/campaigns/{campaign_id}/duplicate")
+def duplicate_campaign_api(campaign_id: int, request: Request):
+    email = actor_email(request)
+    conn = connect()
+    try:
+        try:
+            cid = duplicate_campaign_structure(conn, campaign_id, email)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        return {"campaign_id": cid, "lifecycle": "draft", "note": "no enrollments, recipients, queued work, secrets, events or approvals carried"}
+    finally:
+        conn.close()
+
+
+@router.post("/api/campaigns/{campaign_id}/enroll")
+def enroll_api(campaign_id: int, payload: dict[str, Any], request: Request):
+    email = actor_email(request)
+    conn = connect()
+    try:
+        try:
+            res = enroll_contact(
+                conn, campaign_id, str(payload.get("dot_number") or "").strip(),
+                payload.get("email") or "", email,
+                sequence_id=payload.get("sequence_id"),
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        return res
+    finally:
+        conn.close()
+
+
+@router.get("/api/campaigns/{campaign_id}/context")
+def campaign_context_api(campaign_id: int, request: Request):
+    """B1: server-validated context for any page that can change or send outreach — current
+    business, campaign, stage, sender state and audience counts. stale tabs get authoritative
+    state, never a browser-only filter."""
+    email = actor_email(request)
+    conn = connect()
+    try:
+        link = conn.execute("SELECT * FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
+        if not link:
+            raise HTTPException(status_code=404, detail="campaign not found")
+        try:
+            role = require_workspace_role(conn, int(link["workspace_id"]), email, "viewer")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        camp = conn.execute("SELECT * FROM campaigns WHERE id=?", (campaign_id,)).fetchone()
+        w = conn.execute("SELECT * FROM workspaces WHERE id=?", (link["workspace_id"],)).fetchone()
+        stats = conn.execute(
+            """SELECT count(*) total,
+                      sum(case when status='active' then 1 else 0 end) active,
+                      sum(case when status='closed' then 1 else 0 end) closed
+               FROM enrollments WHERE campaign_id=?""",
+            (campaign_id,),
+        ).fetchone()
+        senders = campaign_senders(conn, campaign_id)
+        return {
+            "campaign": {"id": campaign_id, "name": camp["name"] if camp else "", "lifecycle": link["lifecycle"],
+                         "sending_enabled": bool(link["sending_enabled"]), "auto_enroll_enabled": bool(link["auto_enroll_enabled"]),
+                         "purpose": link["purpose"], "approved_revision": link["approved_revision"]},
+            "workspace": {"id": w["id"], "slug": w["slug"], "name": w["name"], "brand_label": w["brand_label"],
+                          "status": w["status"], "configured": bool(w["configured"]), "visual_color": w["visual_color"]},
+            "actor_role": role,
+            "audience": {"total": int(stats["total"] or 0), "active": int(stats["active"] or 0), "closed": int(stats["closed"] or 0)},
+            "sender_allowlist": senders,
+        }
+    finally:
+        conn.close()
+
+
+@router.post("/api/admin/workspace-migration")
+def run_workspace_migration_api(payload: dict[str, Any], request: Request):
+    """B5: dry-run by default. the forward migration maps legacy outreach to Truck Provider;
+    never starts a campaign, never touches suppressions."""
+    email = actor_email(request)
+    conn = connect()
+    try:
+        ws_ids = bootstrap_base_workspaces(conn)
+        require_workspace_role(conn, ws_ids["truck-provider"], email, "owner")
+    except PermissionError as exc:
+        conn.close()
+        raise HTTPException(status_code=403, detail=str(exc))
+    try:
+        if payload.get("direction") == "rollback":
+            return {"rollback": rollback_workspace_migration(conn)}
+        return {"migration": migrate_legacy_to_workspaces(conn, dry_run=bool(payload.get("dry_run", True)))}
+    finally:
+        conn.close()
+
+
+@router.get("/api/campaigns/{campaign_id}/frequency-check")
+def frequency_check_api(campaign_id: int, email_addr: str, request: Request):
+    """B4: overlap/frequency preview — authorized owners see the real reason; the guard
+    defers the second touch, never cancels either enrollment."""
+    email = actor_email(request)
+    conn = connect()
+    try:
+        link = conn.execute("SELECT * FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
+        if not link:
+            raise HTTPException(status_code=404, detail="campaign not found")
+        try:
+            require_workspace_role(conn, int(link["workspace_id"]), email, "viewer")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        return shared_frequency_check(conn, email_addr, int(link["workspace_id"]))
+    finally:
+        conn.close()

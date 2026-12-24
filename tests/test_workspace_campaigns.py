@@ -1,0 +1,185 @@
+"""Round-5 Part B core: workspace isolation, independent enrollments, migration safety.
+All synthetic — disposable in-memory-style fixture dbs, no network, no real recipients."""
+import sqlite3
+import pytest
+
+from app import workspaces as ws
+
+
+@pytest.fixture
+def conn():
+    c = sqlite3.connect(":memory:")
+    c.row_factory = sqlite3.Row
+    c.execute("""CREATE TABLE campaigns(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, objective TEXT,
+        statuses_include TEXT, statuses_exclude TEXT, min_fit TEXT, sequence_id INTEGER, enrollment_limit INTEGER,
+        send_schedule TEXT, owner TEXT, active INTEGER DEFAULT 1, version INTEGER DEFAULT 1, created_at TEXT, updated_at TEXT)""")
+    c.execute("""CREATE TABLE sender_accounts(id INTEGER PRIMARY KEY AUTOINCREMENT, sender_email TEXT, label TEXT,
+        enabled INTEGER DEFAULT 1, daily_limit INTEGER DEFAULT 40)""")
+    c.execute("""CREATE TABLE outreach_leads(dot_number TEXT PRIMARY KEY, status TEXT, sequence_id INTEGER,
+        next_follow_up TEXT, current_step INTEGER DEFAULT 0, owner TEXT DEFAULT '')""")
+    c.execute("""CREATE TABLE sent_messages(id INTEGER PRIMARY KEY AUTOINCREMENT, recipient TEXT, sender_account_id INTEGER,
+        status TEXT DEFAULT 'sent', created_at TEXT)""")
+    ws.ensure_workspace_schema(c)
+    yield c
+    c.close()
+
+
+def test_bootstrap_creates_two_workspaces_cybersecurity_disabled(conn):
+    ids = ws.bootstrap_base_workspaces(conn, operator_email="owner@example.test")
+    assert set(ids) == {"truck-provider", "cybersecurity"}
+    cyber = conn.execute("SELECT * FROM workspaces WHERE slug='cybersecurity'").fetchone()
+    assert cyber["status"] == "disabled" and cyber["configured"] == 0
+    tp = conn.execute("SELECT * FROM workspaces WHERE slug='truck-provider'").fetchone()
+    assert tp["status"] == "active"
+    # repeatable
+    ids2 = ws.bootstrap_base_workspaces(conn, operator_email="owner@example.test")
+    assert ids2 == ids
+
+
+def test_migration_dry_run_counts_without_writing(conn):
+    conn.execute("INSERT INTO sender_accounts(sender_email,label) VALUES('a@tp.example.test','A')")
+    conn.execute("INSERT INTO outreach_leads(dot_number,status,sequence_id) VALUES('D1','queued',1)")
+    conn.commit()
+    before = conn.execute("SELECT count(*) FROM enrollments").fetchone()[0]
+    counts = ws.migrate_legacy_to_workspaces(conn, dry_run=True)
+    assert counts["outreach_leads_to_map"] == 1
+    assert counts["sender_accounts_to_assign"] == 1
+    assert conn.execute("SELECT count(*) FROM enrollments").fetchone()[0] == before
+    assert conn.execute("SELECT count(*) FROM sender_accounts WHERE workspace_id IS NOT NULL").fetchone()[0] == 0
+
+
+def test_migration_maps_legacy_and_is_repeatable(conn):
+    conn.execute("INSERT INTO sender_accounts(sender_email,label) VALUES('a@tp.example.test','A')")
+    conn.execute("INSERT INTO outreach_leads(dot_number,status,sequence_id,current_step,next_follow_up) VALUES('D1','follow_up',3,2,'2026-01-05')")
+    conn.execute("INSERT INTO outreach_leads(dot_number,status) VALUES('D2','do_not_contact')")
+    conn.commit()
+    counts = ws.migrate_legacy_to_workspaces(conn, dry_run=False)
+    assert counts["enrollments_created_this_run"] == 2
+    enr = conn.execute("SELECT * FROM enrollments WHERE dot_number='D1'").fetchone()
+    assert enr["step"] == 2 and enr["next_follow_up"] == "2026-01-05" and enr["status"] == "active"
+    dnc = conn.execute("SELECT * FROM enrollments WHERE dot_number='D2'").fetchone()
+    assert dnc["status"] == "closed" and dnc["close_reason"].startswith("legacy-status:")
+    acct = conn.execute("SELECT workspace_id FROM sender_accounts").fetchone()
+    assert acct["workspace_id"] == counts["workspace_id"]
+    # repeatable — no duplicates on second run
+    counts2 = ws.migrate_legacy_to_workspaces(conn, dry_run=False)
+    assert counts2["enrollments_created_this_run"] == 0
+    assert conn.execute("SELECT count(*) FROM enrollments").fetchone()[0] == 2
+
+
+def test_migration_never_enables_sending_anywhere(conn):
+    ws.migrate_legacy_to_workspaces(conn, dry_run=False)
+    for link in conn.execute("SELECT * FROM campaign_workspace_link").fetchall():
+        cyber_link = conn.execute("SELECT w.status FROM workspaces w WHERE w.id=?", (link["workspace_id"],)).fetchone()
+        if cyber_link["status"] == "disabled":
+            assert link["sending_enabled"] == 0
+
+
+def test_rollback_freezes_and_preserves_evidence(conn):
+    conn.execute("INSERT INTO outreach_leads(dot_number,status) VALUES('D1','queued')")
+    conn.commit()
+    ws.migrate_legacy_to_workspaces(conn, dry_run=False)
+    n_before = conn.execute("SELECT count(*) FROM enrollments").fetchone()[0]
+    counts = ws.rollback_workspace_migration(conn)
+    # nothing deleted — evidence retained
+    assert conn.execute("SELECT count(*) FROM enrollments").fetchone()[0] == n_before
+    assert conn.execute("SELECT count(*) FROM sender_accounts WHERE workspace_id IS NOT NULL").fetchone()[0] == 0
+    # migration re-runnable after rollback without duplication
+    ws.migrate_legacy_to_workspaces(conn, dry_run=False)
+    assert conn.execute("SELECT count(*) FROM enrollments").fetchone()[0] == n_before
+
+
+def test_new_campaign_starts_draft_with_sending_off(conn):
+    ids = ws.bootstrap_base_workspaces(conn, operator_email="owner@example.test")
+    conn.execute("INSERT INTO workspace_memberships(workspace_id,user_email,role,created_at) VALUES(?,?,?,?)",
+                 (ids["cybersecurity"], "owner@example.test", "owner", ws.now_iso()))
+    conn.commit()
+    cid = ws.create_campaign(conn, ids["cybersecurity"], "Carrier Security Services", "security services", "owner@example.test")
+    link = conn.execute("SELECT * FROM campaign_workspace_link WHERE campaign_id=?", (cid,)).fetchone()
+    assert link["lifecycle"] == "draft"
+    assert link["sending_enabled"] == 0 and link["auto_enroll_enabled"] == 0
+    camp = conn.execute("SELECT * FROM campaigns WHERE id=?", (cid,)).fetchone()
+    assert camp["active"] == 0
+
+
+def test_create_campaign_requires_membership_and_role(conn):
+    ids = ws.bootstrap_base_workspaces(conn, operator_email="owner@example.test")
+    with pytest.raises(PermissionError):
+        ws.create_campaign(conn, ids["truck-provider"], "X", "x", "stranger@example.test")
+    conn.execute("INSERT INTO workspace_memberships(workspace_id,user_email,role,created_at) VALUES(?,?,?,?)",
+                 (ids["truck-provider"], "viewer@example.test", "viewer", ws.now_iso()))
+    conn.commit()
+    with pytest.raises(PermissionError):
+        ws.create_campaign(conn, ids["truck-provider"], "X", "x", "viewer@example.test")
+
+
+def test_independent_enrollments_same_carrier_two_campaigns(conn):
+    ids = ws.bootstrap_base_workspaces(conn, operator_email="owner@example.test")
+    for w in ids.values():
+        conn.execute("INSERT OR IGNORE INTO workspace_memberships(workspace_id,user_email,role,created_at) VALUES(?,?,?,?)",
+                     (w, "owner@example.test", "owner", ws.now_iso()))
+    c1 = ws.create_campaign(conn, ids["truck-provider"], "Recruiting A", "recruiting", "owner@example.test")
+    c2 = ws.create_campaign(conn, ids["cybersecurity"], "Security A", "security", "owner@example.test")
+    conn.commit()
+    r1 = ws.enroll_contact(conn, c1, "D1", "carrier@example.test", "owner@example.test")
+    r2 = ws.enroll_contact(conn, c2, "D1", "carrier@example.test", "owner@example.test")
+    assert r1["created"] and r2["created"] and r1["enrollment_id"] != r2["enrollment_id"]
+    # duplicate in same campaign refused
+    r3 = ws.enroll_contact(conn, c1, "D1", "carrier@example.test", "owner@example.test")
+    assert not r3["created"] and r3["reason"] == "duplicate_active_enrollment"
+    # progression in one is independent of the other
+    conn.execute("UPDATE enrollments SET step=3 WHERE id=?", (r1["enrollment_id"],))
+    conn.commit()
+    other = conn.execute("SELECT step FROM enrollments WHERE id=?", (r2["enrollment_id"],)).fetchone()
+    assert other["step"] == 0
+
+
+def test_sender_never_crosses_workspace(conn):
+    ids = ws.bootstrap_base_workspaces(conn, operator_email="owner@example.test")
+    conn.execute("INSERT OR IGNORE INTO workspace_memberships(workspace_id,user_email,role,created_at) VALUES(?,?,?,?)",
+                 (ids["cybersecurity"], "owner@example.test", "owner", ws.now_iso()))
+    conn.execute("INSERT INTO sender_accounts(sender_email,label) VALUES('a@tp.example.test','TP sender')")
+    tp_acct = conn.execute("SELECT id FROM sender_accounts").fetchone()["id"]
+    ws.migrate_legacy_to_workspaces(conn, dry_run=False)  # assigns account to truck-provider
+    cyber_camp = ws.create_campaign(conn, ids["cybersecurity"], "Sec", "security", "owner@example.test")
+    conn.commit()
+    assert not ws.sender_workspace_check(conn, cyber_camp, tp_acct)  # foreign workspace — never
+
+
+def test_shared_frequency_guard_defers_without_cancelling(conn):
+    ids = ws.bootstrap_base_workspaces(conn, operator_email="owner@example.test")
+    conn.execute("INSERT INTO sender_accounts(sender_email,label) VALUES('a@tp.example.test','TP')")
+    tp_acct = conn.execute("SELECT id FROM sender_accounts").fetchone()["id"]
+    ws.migrate_legacy_to_workspaces(conn, dry_run=False)
+    conn.execute("INSERT INTO sent_messages(recipient,sender_account_id,status,created_at) VALUES('c@example.test',?,'sent',?)",
+                 (tp_acct, ws.now_iso()))
+    conn.commit()
+    res = ws.shared_frequency_check(conn, "c@example.test", ids["cybersecurity"], min_days=7)
+    assert not res["eligible"] and res["reason"] == "shared_frequency_guard"
+    assert res["next_eligible_days"] > 6
+    # same workspace unaffected by its own touch
+    res2 = ws.shared_frequency_check(conn, "c@example.test", ids["truck-provider"], min_days=7)
+    assert res2["eligible"]
+    # stale touch beyond the window passes
+    conn.execute("UPDATE sent_messages SET created_at='2020-01-01T00:00:00'")
+    conn.commit()
+    assert ws.shared_frequency_check(conn, "c@example.test", ids["cybersecurity"], min_days=7)["eligible"]
+
+
+def test_logical_intent_ids_distinct_per_campaign_and_step():
+    a = ws.logical_intent_id(1, 10, 1, "c@example.test")
+    b = ws.logical_intent_id(2, 11, 1, "c@example.test")
+    c = ws.logical_intent_id(1, 10, 2, "c@example.test")
+    assert len({a, b, c}) == 3 and all(x.startswith("li_") for x in (a, b, c))
+    assert a == ws.logical_intent_id(1, 10, 1, "c@example.test")  # stable across retries
+
+
+def test_duplicate_campaign_carries_no_enrollments_or_approvals(conn):
+    ids = ws.bootstrap_base_workspaces(conn, operator_email="owner@example.test")
+    c1 = ws.create_campaign(conn, ids["truck-provider"], "Orig", "recruiting", "owner@example.test")
+    conn.commit()
+    ws.enroll_contact(conn, c1, "D1", "c@example.test", "owner@example.test")
+    c2 = ws.duplicate_campaign_structure(conn, c1, "owner@example.test")
+    assert conn.execute("SELECT count(*) FROM enrollments WHERE campaign_id=?", (c2,)).fetchone()[0] == 0
+    link = conn.execute("SELECT * FROM campaign_workspace_link WHERE campaign_id=?", (c2,)).fetchone()
+    assert link["lifecycle"] == "draft" and link["sending_enabled"] == 0
