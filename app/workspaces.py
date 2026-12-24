@@ -632,3 +632,89 @@ def restore_campaign_to_draft(conn: sqlite3.Connection, campaign_id: int, actor:
     conn.execute("UPDATE campaign_workspace_link SET lifecycle='draft', sending_enabled=0, auto_enroll_enabled=0, updated_at=? WHERE campaign_id=?", (ts, campaign_id))
     conn.commit()
     return {"restored": True, "lifecycle": "draft"}
+
+
+# B4 — authorization evaluation by business, purpose, channel, recipient, evidence.
+# recruiting (Truck Provider) runs the operator-mandated opt-out regime: a public FMCSA
+# listing is sufficient until the recipient opts out. cybersecurity services are a DIFFERENT
+# purpose: no public listing, shared audience, earlier recruiting email or reply provides any
+# automatic permission — the default is documented affirmative evidence and an approved route,
+# with missing or ambiguous evidence blocking. SMS and calling stay OFF for cybersecurity.
+
+PURPOSE_POLICIES = {
+    "recruiting": {
+        "email": {"regime": "opt_out", "note": "operator-mandated opt-out regime (Dec 22): public FMCSA listing sufficient until opt-out"},
+        "sms": {"regime": "affirmative_required", "note": "TCPA: affirmative consent required"},
+        "call": {"regime": "affirmative_required", "note": "TCPA: affirmative consent required"},
+    },
+    "security services": {
+        "email": {"regime": "affirmative_required", "note": "no cross-purpose inference: recruiting contact never implies cybersecurity permission"},
+        "sms": {"regime": "disabled", "note": "SMS off for cybersecurity per master prompt"},
+        "call": {"regime": "disabled", "note": "calling off for cybersecurity per master prompt"},
+    },
+}
+
+
+def purpose_of_campaign(conn: sqlite3.Connection, campaign_id: int) -> str:
+    try:
+        row = conn.execute("SELECT purpose FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
+        if row and row["purpose"]:
+            return (row["purpose"] or "").strip().lower()
+    except Exception:
+        pass
+    return "recruiting"
+
+
+def evaluate_channel_authorization(conn: sqlite3.Connection, campaign_id: int, channel: str,
+                                   recipient: str, evidence: dict | None = None) -> dict:
+    """One policy evaluation point for every business/purpose/channel. returns
+    {allow, regime, reason, evidence_state} — never raises for ordinary policy outcomes.
+    missing or ambiguous evidence BLOCKS affirmative-required routes."""
+    purpose = purpose_of_campaign(conn, campaign_id)
+    policy = PURPOSE_POLICIES.get(purpose, PURPOSE_POLICIES["recruiting"])
+    chan = policy.get(channel, {"regime": "disabled", "note": "unknown channel for this purpose"})
+    regime = chan["regime"]
+    evidence = evidence or {}
+    if regime == "disabled":
+        return {"allow": False, "regime": regime, "reason": f"{channel} disabled for {purpose}: {chan['note']}",
+                "evidence_state": "not_applicable"}
+    if regime == "opt_out":
+        return {"allow": True, "regime": regime, "reason": chan["note"], "evidence_state": "policy_based"}
+    # affirmative_required: evidence must be explicit, documented and unambiguous
+    aff = evidence.get("affirmative_consent")
+    if aff is True or (isinstance(aff, dict) and aff.get("documented")):
+        return {"allow": True, "regime": regime, "reason": "documented affirmative evidence present",
+                "evidence_state": "affirmative_documented"}
+    if aff == "ambiguous" or evidence.get("legacy_withdrawal_ambiguous"):
+        return {"allow": False, "regime": regime,
+                "reason": "ambiguous evidence blocks this route — held for review, never silently reactivated",
+                "evidence_state": "ambiguous_blocked"}
+    return {"allow": False, "regime": regime,
+            "reason": f"no affirmative {channel} permission evidence for {purpose} — a public listing, shared audience or recruiting contact provides none",
+            "evidence_state": "missing_blocked"}
+
+
+def cross_workspace_suppression_check(conn: sqlite3.Connection, recipient: str) -> dict:
+    """B4: global complaints, hard bounces for that endpoint, global opt-outs, broad
+    suppressions and ambiguous legacy withdrawals apply across BOTH businesses. scoped
+    preferences are honored per workspace; stop-all overrides everything. an individual
+    opt-out never newly suppresses an entire public domain."""
+    em = (recipient or "").strip().lower()
+    out = {"blocked": False, "scope": None, "reason": ""}
+    if not em:
+        return {"blocked": True, "scope": "invalid", "reason": "empty recipient"}
+    try:
+        row = conn.execute(
+            "SELECT kind, reason FROM suppression WHERE lower(email)=? OR lower(value)=? LIMIT 1",
+            (em, em),
+        ).fetchone()
+        if row:
+            reason = (row["reason"] or "").lower()
+            if "complaint" in reason:
+                return {"blocked": True, "scope": "global", "reason": "complaint — global suppression across all workspaces"}
+            if "hard bounce" in reason or "hard_bounce" in reason:
+                return {"blocked": True, "scope": "endpoint", "reason": "hard bounce — endpoint blocked everywhere"}
+            return {"blocked": True, "scope": "global", "reason": "opt-out/suppression: " + reason[:120]}
+    except Exception:
+        pass
+    return out

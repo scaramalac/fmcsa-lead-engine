@@ -280,3 +280,40 @@ def test_brand_aware_unsubscribe_pages():
     confirm, done = render_unsub_pages(cyber)
     assert "SecureHaul" in confirm and "Truck" not in confirm.split("logo")[1][:60]
     conn.close()
+
+
+def test_cybersecurity_requires_affirmative_evidence_recruiting_does_not(conn):
+    """B4: a public listing, shared audience or earlier recruiting contact provides NO
+    automatic cybersecurity permission; missing or ambiguous evidence blocks the route."""
+    ids = _setup_two(conn)
+    cyber = ws.create_campaign(conn, ids["cybersecurity"], "Sec", "security services", "owner@example.test")
+    recr = ws.create_campaign(conn, ids["truck-provider"], "Rec", "recruiting", "owner@example.test")
+    conn.commit()
+    # cybersecurity email: blocked without evidence
+    r = ws.evaluate_channel_authorization(conn, cyber, "email", "c@example.test")
+    assert not r["allow"] and r["evidence_state"] == "missing_blocked"
+    # ambiguous legacy evidence: blocked, held for review
+    r = ws.evaluate_channel_authorization(conn, cyber, "email", "c@example.test", {"affirmative_consent": "ambiguous"})
+    assert not r["allow"] and r["evidence_state"] == "ambiguous_blocked"
+    # documented affirmative evidence: allowed
+    r = ws.evaluate_channel_authorization(conn, cyber, "email", "c@example.test", {"affirmative_consent": {"documented": True}})
+    assert r["allow"]
+    # SMS/calling OFF for cybersecurity even WITH evidence
+    r = ws.evaluate_channel_authorization(conn, cyber, "sms", "c@example.test", {"affirmative_consent": {"documented": True}})
+    assert not r["allow"] and r["regime"] == "disabled"
+    # recruiting email: opt-out regime allows by policy
+    r = ws.evaluate_channel_authorization(conn, recr, "email", "c@example.test")
+    assert r["allow"] and r["regime"] == "opt_out"
+    # recruiting SMS still requires affirmative consent (TCPA)
+    r = ws.evaluate_channel_authorization(conn, recr, "sms", "c@example.test")
+    assert not r["allow"]
+
+
+def test_cross_workspace_suppression_applies_to_both(conn):
+    conn.execute("CREATE TABLE suppression(email TEXT, kind TEXT DEFAULT 'email', value TEXT, reason TEXT)")
+    conn.execute("INSERT INTO suppression VALUES('c@example.test','email','c@example.test','complaint')")
+    conn.commit()
+    r = ws.cross_workspace_suppression_check(conn, "c@example.test")
+    assert r["blocked"] and r["scope"] == "global" and "complaint" in r["reason"]
+    r = ws.cross_workspace_suppression_check(conn, "clean@example.test")
+    assert not r["blocked"]

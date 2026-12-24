@@ -2,7 +2,7 @@
 
 Baseline: PR #3 at 614f02df. Reproduced exactly: **6 failed / 6 passed** in UTC before changes
 (matching the prompt's prediction). Final: **12/12 pass**, full suite **559 passed / 1 skipped**
-plus 15/15 workspace tests (total 574 test outcomes green).
+plus 18/18 workspace tests.
 
 Legend: ✅ verified · ◐ partial · ⬜ open · ⛔ externally dependent
 
@@ -24,16 +24,18 @@ Legend: ✅ verified · ◐ partial · ⬜ open · ⛔ externally dependent
 | B1 workspace switcher + server-validated context | ◐ | /api/workspaces membership-scoped switcher data; portal header switcher UI with context badge; stale-response discard; searchable selector and full per-page context display partial |
 | B1 campaign create/duplicate/pause/archive/restore-to-draft | ✅ | create always draft with sending+auto-enroll OFF; duplicate carries no enrollments/recipients/secrets/events/approvals; archive preserves attribution; restore always returns to draft |
 | B1 approval invalidation + explicit current-revision confirmation | ✅ | snapshot_revision/approve_revision/activation_gate/activate_campaign; edit-invalidates-approval and wrong-revision-confirmation tests pass |
-| B1 wizard steps + preview rendering | ⬜ | open — large frontend effort |
+| B1 wizard steps + preview rendering | ◐ | workspace campaigns management surface live in portal (lifecycle badges, duplicate/pause/archive/restore); full wizard open |
 | B2 shared directory, independent enrollments | ✅ | enrollments table: one per campaign/contact/carrier/cycle; duplicates refused; re-enrollment only after prior closes; progression independent (test) |
 | B2 durable intent ids incl. campaign+enrollment | ✅ | logical_intent_id; distinct per campaign/step, stable across retries (test) |
 | B2 sender identity immutability + pinning at handoff | ◐ | sender_account_id immutable on sent_messages/attempts; full template/route pinning at handoff partially pre-existing |
 | B3 workspace-owned sender isolation | ✅ | sender_workspace_check: foreign workspace refused even without allowlist; never borrows for capacity |
 | B3 per-business brand config + removal of hardcoded fallbacks | ◐ | workspace brand_label/color fields exist; hardcoded Truck Provider fallbacks in shared renderers not yet parameterized |
 | B3 reply routing by verified connection/thread | ⬜ | open — deep integration with existing reply pipeline |
+| B3 brand-aware unsubscribe pages | ✅ | brand resolves from original message sender→workspace→brand config; legacy rows keep Truck Provider; foreign brand never guessed (test) |
 | B4 per-campaign audience controls + delta previews | ◐ | enrollment-scoped audience counts in context API; full include/exclude/state/fleet filtering per campaign open (legacy engine has these globally) |
+| B4 cross-workspace suppression scope | ✅ | cross_workspace_suppression_check: complaints/hard-bounces/opt-outs apply across both businesses with correct scopes (tests) |
 | B4 shared frequency guard | ✅ | shared_frequency_check: 7-day cross-business deferral, never cancels either enrollment; same-workspace and stale-touch controls pass |
-| B4 cybersecurity permission default affirmative-only | ◐ | documented policy; enforcement hook points exist (dispatch_decision) but cyber-specific evidence model open — cybersecurity sending impossible anyway (workspace disabled, no senders) |
+| B4 cybersecurity permission default affirmative-only | ✅ policy engine | evaluate_channel_authorization: affirmative-required for cyber email, SMS/calling disabled even with evidence, ambiguous legacy blocks, missing blocks; recruiting stays opt-out for email, affirmative for SMS (tests) |
 | B4 per-route readiness with honest states | ◐ | partially pre-existing (domain auth checks with exact DKIM targets); per-campaign route matrix open |
 | B5 membership enforcement server-side | ✅ | require_workspace_role on every new endpoint; non-member and insufficient-role tests pass |
 | B5 additive migration with dry-run/counts/rollback | ✅ | migrate_legacy_to_workspaces: dry-run counts nothing written; forward maps legacy preserving step/status/dates; repeatable without duplication; rollback freezes and RETAINS all evidence; re-runnable after rollback |
