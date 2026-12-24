@@ -529,15 +529,22 @@ def upsert_outreach(dot: str, payload: dict[str, Any], event_type: str | None = 
 
 
 @router.get("/api/outreach/notifications")
-def notifications(hours: int = 72):
+def notifications(hours: int = 72, workspace: str = ""):
     conn = connect()
     try:
         cutoff = f"-{max(1, min(int(hours), 720))} hours"
         items = []
+        nws, nwp = "", []
+        if workspace.strip() and workspace.strip() not in ("all",):
+            try:
+                from app.ses import workspace_replies_scope
+                nws, nwp = workspace_replies_scope(conn, workspace)
+            except Exception:
+                pass
         try:
             for r in conn.execute(
-                "SELECT id, dot_number, sender, coalesce(subject,'') subject, coalesce(classification,'') cls, created_at FROM replies WHERE created_at >= clockts(?) ORDER BY created_at DESC LIMIT 30",
-                (cutoff,),
+                "SELECT id, dot_number, sender, coalesce(subject,'') subject, coalesce(classification,'') cls, created_at FROM replies WHERE created_at >= clockts(?)" + nws + " ORDER BY created_at DESC LIMIT 30",
+                (cutoff, *nwp),
             ):
                 items.append({
                     "type": "reply_pos" if r[4] in ("positive", "positive-auto") else "reply_neg" if r[4] in ("negative", "negative-auto", "not_interested") else "reply",
@@ -597,9 +604,11 @@ def notifications(hours: int = 72):
         conn.close()
 
 @router.get("/api/outreach/queue-summary")
-def queue_summary():
+def queue_summary(workspace: str = ""):
     conn = connect()
     try:
+        if workspace.strip() and workspace.strip() not in ("all", "1"):
+            return {"total": 0, "active": 0, "by_status": {}, "by_step": []}
         by_status = {r[0]: r[1] for r in conn.execute("SELECT status,count(*) FROM outreach_leads GROUP BY status")}
         step_rows = conn.execute("SELECT current_step,count(*) FROM outreach_leads WHERE status NOT IN ('do_not_contact','not_interested','closed','unsubscribed','bounced') GROUP BY current_step ORDER BY current_step").fetchall()
         total = sum(by_status.values())
@@ -612,11 +621,12 @@ def queue_summary():
 def outreach_meta(workspace: str = ""):
     conn = connect()
     try:
+        nonlegacy = workspace.strip() and workspace.strip() not in ("all", "1")
         return {
             "statuses": STATUSES,
             "templates": template_list(conn, workspace),
-            "sequences": sequence_list(conn),
-            "counts": {r["status"]: r["n"] for r in conn.execute("SELECT status,count(*) n FROM outreach_leads GROUP BY status")},
+            "sequences": sequence_list(conn) if not nonlegacy else [],
+            "counts": {} if nonlegacy else {r["status"]: r["n"] for r in conn.execute("SELECT status,count(*) n FROM outreach_leads GROUP BY status")},
         }
     finally:
         conn.close()
@@ -717,9 +727,12 @@ def list_outreach_leads(
     tag: str | None = None,
     page: int = Query(1),
     page_size: int = Query(100),
+    workspace: str = "",
 ):
     if not FMCSA_DB_PATH.exists():
         raise HTTPException(status_code=503, detail="FMCSA database not built")
+    if workspace.strip() and workspace.strip() not in ("all", "1"):
+        return {"rows": [], "total": 0, "page": 1, "page_size": page_size, "pages": 0}
     conn = connect()
     try:
         conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
@@ -775,9 +788,11 @@ def list_outreach_leads(
 
 
 @router.get("/api/outreach/activity")
-def outreach_activity(limit: int = Query(100), offset: int = Query(0)):
+def outreach_activity(limit: int = Query(100), offset: int = Query(0), workspace: str = ""):
     conn = connect()
     try:
+        if workspace.strip() and workspace.strip() not in ("all", "1"):
+            return {"rows": []}
         conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
         data = rows(
             conn,
@@ -795,9 +810,11 @@ def outreach_activity(limit: int = Query(100), offset: int = Query(0)):
 
 
 @router.get("/api/outreach/today-preview")
-def today_preview():
+def today_preview(workspace: str = ""):
     conn = connect()
     try:
+        if workspace.strip() and workspace.strip() not in ("all", "1"):
+            return {"by_hour": [], "total_pending": 0, "sent_today": 0}
         now = now_iso()
         today = now[:10]
         data = rows(
@@ -818,9 +835,11 @@ def today_preview():
 
 
 @router.get("/api/outreach/signed-carriers")
-def list_signed_carriers():
+def list_signed_carriers(workspace: str = ""):
     conn = connect()
     try:
+        if workspace.strip() and workspace.strip() not in ("all", "1"):
+            return {"rows": []}
         conn.execute("""CREATE TABLE IF NOT EXISTS signed_carriers(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             dot_number TEXT UNIQUE, company_name TEXT, mc_number TEXT, trucks INTEGER,
@@ -1318,9 +1337,11 @@ def api_lead_sms_thread(dot_number: str):
         conn.close()
 
 @router.get("/api/inbound-leads")
-def list_inbound_leads():
+def list_inbound_leads(workspace: str = ""):
     conn = connect()
     try:
+        if workspace.strip() and workspace.strip() not in ("all", "1"):
+            return {"rows": []}
         return {"rows": rows(conn, "SELECT * FROM inbound_leads ORDER BY id DESC LIMIT 500")}
     finally:
         conn.close()
@@ -1428,9 +1449,11 @@ def list_tags():
 
 
 @router.get("/api/outreach/tasks")
-def list_tasks(dot_number: str | None = None, open_only: bool = True):
+def list_tasks(dot_number: str | None = None, open_only: bool = True, workspace: str = ""):
     conn = connect()
     try:
+        if workspace.strip() and workspace.strip() not in ("all", "1"):
+            return {"rows": []}
         where = ["1=1"]
         params: list[Any] = []
         if dot_number:
@@ -1628,10 +1651,12 @@ def remove_phone_dnc(number: str, request: Request):
 
 
 @router.get("/api/outreach/call-list")
-def call_list():
+def call_list(workspace: str = ""):
     """Power-dial list: positive replies and warm openers who haven't replied, scored and sorted."""
     conn = connect()
     try:
+        if workspace.strip() and workspace.strip() not in ("all", "1"):
+            return {"rows": []}
         conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
         rows_out = rows(
             conn,
