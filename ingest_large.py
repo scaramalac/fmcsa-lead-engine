@@ -50,34 +50,42 @@ def download(refresh: bool = False) -> Path:
         # power_units is text in the census; large fleets span 11..9000+ — take the
         # complement of the small-carrier cohort rather than enumerating every size.
         # paged download: socrata 503s on very large single csv exports.
-        where = (
-            'classdef like "%AUTHORIZED FOR HIRE%" AND power_units is not null '
-            'AND power_units not in("0","1","2","3","4","5","6","7","8","9","10","11","12","13","14")'
-        )
-        log("downloading 15+ power-unit census cohort (paged — several minutes)")
+        # digit-width lexicographic ranges: power_units is text, but fixed-width
+        # numeric strings compare correctly within each width class — and positive
+        # range queries are the cheap shape socrata will actually serve, unlike the
+        # NOT-IN complement which full-scans and dies with 503.
+        ranges = [
+            ('power_units >= "15" AND power_units <= "99"'),
+            ('power_units >= "100" AND power_units <= "999"'),
+            ('power_units >= "1000" AND power_units <= "9999"'),
+            ('power_units >= "10000" AND power_units <= "99999"'),
+        ]
+        log("downloading 15+ power-unit census cohort (digit-width ranges, paged)")
         page_size = 50000
         header_written = False
         with open(CSV_PATH, "wb") as out:
-            offset = 0
-            while True:
-                params = {"$select": CENSUS_SELECT, "$where": where, "$limit": str(page_size),
-                          "$offset": str(offset), "$order": "dot_number"}
-                url = resource_url(CENSUS_ID, "csv", params)
-                chunk = fetch_bytes(url, 1200)
-                lines = chunk.split(b"\n", 1)
-                if not header_written:
-                    out.write(chunk if chunk.endswith(b"\n") else chunk + b"\n")
-                    header_written = True
-                    rows_in_page = chunk.count(b"\n") - 1
-                else:
-                    body = lines[1] if len(lines) > 1 else b""
-                    if body:
-                        out.write(body if body.endswith(b"\n") else body + b"\n")
-                    rows_in_page = chunk.count(b"\n") - 1
-                log(f"  page at offset {offset:,}: {rows_in_page:,} rows")
-                if rows_in_page < page_size:
-                    break
-                offset += page_size
+            for rng in ranges:
+                where = f'classdef like "%AUTHORIZED FOR HIRE%" AND power_units is not null AND {rng}'
+                offset = 0
+                while True:
+                    params = {"$select": CENSUS_SELECT, "$where": where, "$limit": str(page_size),
+                              "$offset": str(offset), "$order": "dot_number"}
+                    url = resource_url(CENSUS_ID, "csv", params)
+                    chunk = fetch_bytes(url, 1200)
+                    lines = chunk.split(b"\n", 1)
+                    if not header_written:
+                        out.write(chunk if chunk.endswith(b"\n") else chunk + b"\n")
+                        header_written = True
+                        rows_in_page = chunk.count(b"\n") - 1
+                    else:
+                        body = lines[1] if len(lines) > 1 else b""
+                        if body:
+                            out.write(body if body.endswith(b"\n") else body + b"\n")
+                        rows_in_page = chunk.count(b"\n") - 1
+                    log(f"  range {rng.split('<=')[0].strip()} page offset {offset:,}: {rows_in_page:,} rows")
+                    if rows_in_page < page_size:
+                        break
+                    offset += page_size
     return CSV_PATH
 
 
@@ -142,13 +150,72 @@ def upsert(conn: sqlite3.Connection, rows: list[dict]) -> int:
     return written
 
 
+def download_json_pages(where: str) -> list[dict]:
+    """fallback: small json pages are light queries — they survive when big csv exports 503."""
+    rows: list[dict] = []
+    page = 1000
+    offset = 0
+    import httpx as _hx
+    while True:
+        params = {"$select": CENSUS_SELECT, "$where": where, "$limit": str(page),
+                  "$offset": str(offset), "$order": "dot_number"}
+        url = resource_url(CENSUS_ID, "json", params)
+        chunk = None
+        for attempt in range(30):
+            try:
+                with _hx.Client(timeout=300, follow_redirects=True) as client:
+                    r = client.get(url)
+                    if r.status_code in (429, 500, 502, 503, 504):
+                        log(f"  json page {offset:,}: {r.status_code} — backing off {20 + attempt * 10}s")
+                        time.sleep(min(240, 20 + attempt * 10))
+                        continue
+                    r.raise_for_status()
+                    chunk = r.json()
+                    break
+            except Exception as exc:
+                log(f"  json page {offset:,}: {str(exc)[:80]} — retrying")
+                time.sleep(20)
+        if chunk is None:
+            raise RuntimeError(f"json page at offset {offset} never succeeded")
+        rows.extend(chunk)
+        log(f"  json page at offset {offset:,}: {len(chunk)} rows (total {len(rows):,})")
+        if len(chunk) < page:
+            break
+        offset += page
+    return rows
+
+
+WHERE_LARGE = (
+    'classdef like "%AUTHORIZED FOR HIRE%" AND power_units is not null '
+    'AND power_units not in("0","1","2","3","4","5","6","7","8","9","10","11","12","13","14")'
+)
+
+
 def main() -> int:
-    path = download(refresh="--refresh" in sys.argv)
-    log("parsing large-carrier census csv")
-    rows = []
-    with open(path, newline="", encoding="utf-8-sig") as fh:
-        for row in csv.DictReader(fh):
-            rows.append(row)
+    rows: list[dict] = []
+    path = CSV_PATH
+    try:
+        path = download(refresh="--refresh" in sys.argv)
+    except Exception as exc:
+        log(f"csv download failed ({str(exc)[:120]}) — falling back to json paging")
+        try:
+            CSV_PATH.unlink(missing_ok=True)
+        except Exception:
+            pass
+    if path.exists() and path.stat().st_size > 1000:
+        log("parsing large-carrier census csv")
+        with open(path, newline="", encoding="utf-8-sig") as fh:
+            for row in csv.DictReader(fh):
+                rows.append(row)
+    if not rows:
+        log("fetching census via json paging")
+        rows = []
+        for rng in ['power_units >= "15" AND power_units <= "99"',
+                    'power_units >= "100" AND power_units <= "999"',
+                    'power_units >= "1000" AND power_units <= "9999"',
+                    'power_units >= "10000" AND power_units <= "99999"']:
+            where = f'classdef like "%AUTHORIZED FOR HIRE%" AND power_units is not null AND {rng}'
+            rows.extend(download_json_pages(where))
     log(f"parsed {len(rows):,} large-carrier rows")
     conn = sqlite3.connect(str(DB_PATH))
     try:
