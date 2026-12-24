@@ -1064,3 +1064,80 @@ def wizard_complete(conn: sqlite3.Connection, campaign_id: int, actor: str, conf
         return {"activated": False, "errors": [f"confirmation mismatch — you confirmed revision {confirm_revision} but current is {current}; review the latest state first"]}
     approve_revision(conn, campaign_id, current, actor)
     return activate_campaign(conn, campaign_id, actor, confirm_revision=current)
+
+
+def prepare_campaign_submission(conn: sqlite3.Connection, enrollment_id: int, *,
+                                step: int, recipient: str, subject: str, body: str,
+                                clock: datetime | None = None) -> dict:
+    """THE multi-campaign send decision point — evaluates everything the master prompt
+    requires BEFORE any intended submission may exist:
+    1. campaign lifecycle + sending_enabled flag (never inferred)
+    2. workspace configured+active
+    3. purpose/channel authorization with evidence
+    4. cross-workspace suppression scopes
+    5. shared frequency guard by normalized contact
+    6. sender ownership + campaign allowlist (never foreign, never borrowed)
+    7. durable logical intent id (campaign+enrollment+step+recipient)
+    returns either {ready: True, intent_id, sender_account_id, workspace_id, campaign_id}
+    or {ready: False, defer/block reasons} — a pure decision, no side effects."""
+    out: dict = {"ready": False, "reasons": []}
+    enr = conn.execute("SELECT * FROM enrollments WHERE id=?", (enrollment_id,)).fetchone()
+    if not enr:
+        return {"ready": False, "reasons": [{"reason": "enrollment_not_found"}]}
+    if enr["status"] != "active":
+        return {"ready": False, "reasons": [{"reason": "enrollment_not_active", "detail": enr["status"]}]}
+    link = conn.execute("SELECT * FROM campaign_workspace_link WHERE campaign_id=?", (enr["campaign_id"],)).fetchone()
+    if not link:
+        return {"ready": False, "reasons": [{"reason": "campaign_link_missing"}]}
+    if link["lifecycle"] != "active":
+        out["reasons"].append({"reason": "campaign_not_active", "detail": f"lifecycle: {link['lifecycle']}"})
+    if not int(link["sending_enabled"] or 0):
+        out["reasons"].append({"reason": "sending_disabled", "detail": "operator has not enabled sending for this campaign"})
+    w = conn.execute("SELECT * FROM workspaces WHERE id=?", (link["workspace_id"],)).fetchone()
+    if not w or w["status"] != "active" or not int(w["configured"] or 0):
+        out["reasons"].append({"reason": "workspace_not_ready", "detail": f"status={w['status'] if w else '?'} configured={w['configured'] if w else '?'}"})
+    authz = evaluate_channel_authorization(conn, int(enr["campaign_id"]), "email", recipient)
+    if not authz["allow"]:
+        out["reasons"].append({"reason": "authorization_blocked", "detail": authz["reason"], "evidence_state": authz["evidence_state"]})
+    supp = cross_workspace_suppression_check(conn, recipient)
+    if supp["blocked"]:
+        out["reasons"].append({"reason": "suppressed", "detail": supp["reason"], "scope": supp["scope"]})
+    freq = shared_frequency_check(conn, recipient, int(link["workspace_id"]))
+    if not freq["eligible"]:
+        out["reasons"].append({"reason": freq["reason"], "detail": freq.get("detail", ""),
+                               "next_eligible_days": freq.get("next_eligible_days")})
+    senders = campaign_senders(conn, int(enr["campaign_id"]))
+    valid_sender = None
+    for sid in senders:
+        if sender_workspace_check(conn, int(enr["campaign_id"]), sid):
+            acct = conn.execute("SELECT * FROM sender_accounts WHERE id=? AND enabled=1", (sid,)).fetchone()
+            if acct:
+                valid_sender = sid
+                break
+    if valid_sender is None:
+        out["reasons"].append({"reason": "no_eligible_sender", "detail": "no workspace-owned enabled allowlisted sender"})
+    if out["reasons"]:
+        return out
+    return {
+        "ready": True,
+        "intent_id": logical_intent_id(int(enr["campaign_id"]), enrollment_id, step, recipient),
+        "sender_account_id": valid_sender,
+        "workspace_id": int(link["workspace_id"]),
+        "campaign_id": int(enr["campaign_id"]),
+        "enrollment_id": enrollment_id,
+        "brand": (w["brand_label"] or w["name"]) if w else "",
+    }
+
+
+def brand_artifact_scan(rendered_text: str, own_brand: str) -> dict:
+    """acceptance #2: verify no foreign brand artifacts in a rendered campaign message.
+    scans for the OTHER known business's brand strings — a cybersecurity message must never
+    carry Truck Provider recruiting language and vice versa."""
+    foreign_markers = {
+        "security services": ["truck provider", "truckprovider", "lease-purchase", "lease purchase", "88% of gross", "flatbed/step-deck dispatch"],
+        "recruiting": ["cybersecurity", "security services", "fraud-prevention checklist", "security awareness"],
+    }
+    own = (own_brand or "").lower()
+    purpose_key = "security services" if ("secur" in own or "cyber" in own) else "recruiting"
+    hits = [m for m in foreign_markers.get(purpose_key, []) if m in (rendered_text or "").lower()]
+    return {"clean": not hits, "foreign_artifacts": hits, "scanned_as": purpose_key}

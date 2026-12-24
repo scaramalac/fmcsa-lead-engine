@@ -431,3 +431,48 @@ def test_wizard_edit_after_completion_invalidates(conn):
     ws.wizard_update(conn, cid, "owner@example.test", "audience", {"statuses": ["active"]})
     rev_after = conn.execute("SELECT max(revision) mr FROM campaign_versions WHERE campaign_id=?", (cid,)).fetchone()["mr"]
     assert rev_after > rev_before  # every material edit bumps the revision
+
+
+def test_prepare_campaign_submission_full_gate(conn):
+    """acceptance machinery: one intended submission per campaign, all gates enforced."""
+    ids = _setup_two(conn)
+    conn.execute("UPDATE workspaces SET configured=1, status='active' WHERE id IN (?,?)", (ids["truck-provider"], ids["cybersecurity"]))
+    conn.execute("INSERT INTO sender_accounts(sender_email,label,workspace_id) VALUES('s@sec.example.test','sec',?)", (ids["cybersecurity"],))
+    conn.execute("INSERT INTO sender_accounts(sender_email,label,workspace_id) VALUES('a@tp.example.test','tp',?)", (ids["truck-provider"],))
+    sec_sid = conn.execute("SELECT id FROM sender_accounts WHERE sender_email='s@sec.example.test'").fetchone()["id"]
+    conn.commit()
+    cyber = ws.create_campaign(conn, ids["cybersecurity"], "Sec", "security services", "owner@example.test")
+    conn.execute("INSERT INTO campaign_sender_allowlist(campaign_id,sender_account_id,created_at) VALUES(?,?,?)", (cyber, sec_sid, ws.now_iso()))
+    conn.commit()
+    e = ws.enroll_contact(conn, cyber, "D1", "c@x.test", "owner@example.test")
+    # draft campaign: not ready
+    r = ws.prepare_campaign_submission(conn, e["enrollment_id"], step=1, recipient="c@x.test", subject="s", body="b")
+    assert not r["ready"] and any(x["reason"] == "campaign_not_active" for x in r["reasons"])
+    # activate lifecycle + sending, but no affirmative evidence: authorization blocks
+    conn.execute("UPDATE campaign_workspace_link SET lifecycle='active', sending_enabled=1 WHERE campaign_id=?", (cyber,))
+    conn.commit()
+    r = ws.prepare_campaign_submission(conn, e["enrollment_id"], step=1, recipient="c@x.test", subject="s", body="b")
+    assert not r["ready"] and any(x["reason"] == "authorization_blocked" for x in r["reasons"])
+    # recruiting campaign: opt-out regime passes authorization
+    recr = ws.create_campaign(conn, ids["truck-provider"], "R", "recruiting", "owner@example.test")
+    tp_sid = conn.execute("SELECT id FROM sender_accounts WHERE sender_email='a@tp.example.test'").fetchone()["id"]
+    conn.execute("INSERT INTO campaign_sender_allowlist(campaign_id,sender_account_id,created_at) VALUES(?,?,?)", (recr, tp_sid, ws.now_iso()))
+    conn.execute("UPDATE campaign_workspace_link SET lifecycle='active', sending_enabled=1 WHERE campaign_id=?", (recr,))
+    conn.commit()
+    e2 = ws.enroll_contact(conn, recr, "D1", "c@x.test", "owner@example.test")
+    r = ws.prepare_campaign_submission(conn, e2["enrollment_id"], step=1, recipient="c@x.test", subject="s", body="b")
+    assert r["ready"] and r["intent_id"].startswith("li_") and r["sender_account_id"] == tp_sid
+    # separate intents per campaign for the same carrier — never the same identity
+    i1 = ws.logical_intent_id(recr, e2["enrollment_id"], 1, "c@x.test")
+    i2 = ws.logical_intent_id(cyber, e["enrollment_id"], 1, "c@x.test")
+    assert i1 != i2
+
+
+def test_brand_artifact_scan_catches_foreign_language():
+    cyber_msg = "Hi — sharing a fraud-prevention checklist for your fleet's safety program."
+    assert ws.brand_artifact_scan(cyber_msg, "SecureHaul Security")["clean"]
+    contaminated = cyber_msg + " P.S. ask about our lease-purchase program at Truck Provider"
+    r = ws.brand_artifact_scan(contaminated, "SecureHaul Security")
+    assert not r["clean"] and "truck provider" in r["foreign_artifacts"]
+    recr_msg = "88% of gross, dispatch included — flatbed/step-deck."
+    assert ws.brand_artifact_scan(recr_msg, "Truck Provider")["clean"]

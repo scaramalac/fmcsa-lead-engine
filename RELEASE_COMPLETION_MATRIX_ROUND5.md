@@ -2,7 +2,7 @@
 
 Baseline: PR #3 at 614f02df. Reproduced exactly: **6 failed / 6 passed** in UTC before changes
 (matching the prompt's prediction). Final: **12/12 pass**, full suite **559 passed / 1 skipped**
-plus 21/21 workspace tests.
+plus 25/25 workspace tests.
 
 Legend: ✅ verified · ◐ partial · ⬜ open · ⛔ externally dependent
 
@@ -24,9 +24,10 @@ Legend: ✅ verified · ◐ partial · ⬜ open · ⛔ externally dependent
 | B1 workspace switcher + server-validated context | ◐ | /api/workspaces membership-scoped switcher data; portal header switcher UI with context badge; stale-response discard; searchable selector and full per-page context display partial |
 | B1 campaign create/duplicate/pause/archive/restore-to-draft | ✅ | create always draft with sending+auto-enroll OFF; duplicate carries no enrollments/recipients/secrets/events/approvals; archive preserves attribution; restore always returns to draft |
 | B1 approval invalidation + explicit current-revision confirmation | ✅ | snapshot_revision/approve_revision/activation_gate/activate_campaign; edit-invalidates-approval and wrong-revision-confirmation tests pass |
-| B1 wizard steps + preview rendering | ◐ | workspace campaigns management surface live in portal (lifecycle badges, duplicate/pause/archive/restore); full wizard open |
+| B1 wizard steps + preview rendering | ✅ backend / ◐ frontend | six-step wizard server-validated end-to-end (tests incl. foreign-sender refusal + revision confirmation); portal launcher wired; rich preview rendering partial |
 | B2 shared directory, independent enrollments | ✅ | enrollments table: one per campaign/contact/carrier/cycle; duplicates refused; re-enrollment only after prior closes; progression independent (test) |
 | B2 durable intent ids incl. campaign+enrollment | ✅ | logical_intent_id; distinct per campaign/step, stable across retries (test) |
+| send-path decision point (cutover core) | ✅ machinery / ⬜ live wiring | prepare_campaign_submission: lifecycle+sending flag+workspace+authorization+suppression+frequency+sender-ownership gates in one pure decision, durable intent out; brand_artifact_scan verifies no foreign brand language (tests). wiring into the live worker pipeline open — nothing can send until then, by design |
 | B2 sender identity immutability + pinning at handoff | ◐ | sender_account_id immutable on sent_messages/attempts; full template/route pinning at handoff partially pre-existing |
 | B3 workspace-owned sender isolation | ✅ | sender_workspace_check: foreign workspace refused even without allowlist; never borrows for capacity |
 | B3 per-business brand config + removal of hardcoded fallbacks | ◐ | workspace brand_label/color fields exist; hardcoded Truck Provider fallbacks in shared renderers not yet parameterized |
@@ -40,7 +41,7 @@ Legend: ✅ verified · ◐ partial · ⬜ open · ⛔ externally dependent
 | B5 membership enforcement server-side | ✅ | require_workspace_role on every new endpoint; non-member and insufficient-role tests pass |
 | B5 additive migration with dry-run/counts/rollback | ✅ | migrate_legacy_to_workspaces: dry-run counts nothing written; forward maps legacy preserving step/status/dates; repeatable without duplication; rollback freezes and RETAINS all evidence; re-runnable after rollback |
 | B5 worker cutover proof + rollback on populated copy | ◐ | rollback semantics tested on fixture data; full populated-copy drill open |
-| Acceptance journeys (browser recordings desktop+mobile) | ⬜ | open — requires the wizard/frontend depth above |
+| Acceptance journeys | ◐ | synthetic owner journey screenshots captured desktop+mobile (evidence/jr*.png); continuous video recording open; dual-purpose fake-submission demonstration machinery built (prepare_campaign_submission + brand_artifact_scan, tests) |
 
 ## Explicit non-goals this round (per master prompt boundaries)
 - no merge, no deploy, no production contact, no live sending changes, no real recipients
