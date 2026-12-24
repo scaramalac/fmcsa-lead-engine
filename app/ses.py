@@ -9218,14 +9218,21 @@ def sent_message_body(message_id: int):
 
 
 @router.get("/api/ses/send-progress")
-def send_progress():
+def send_progress(workspace: str = ""):
     conn = connect()
     try:
-        sent = conn.execute("SELECT count(*) FROM sent_messages WHERE status='sent' AND created_at>=?", (ct_midnight_utc(),)).fetchone()[0]
-        pending_today = conn.execute("SELECT count(*) FROM send_queue WHERE status='pending'").fetchone()[0]
+        spws, spp = workspace_scope(conn, workspace)
+        sent = conn.execute("SELECT count(*) FROM sent_messages WHERE status='sent' AND created_at>=?" + spws, (ct_midnight_utc(), *spp)).fetchone()[0]
+        legacy = legacy_workspace_view(workspace)
+        pending_today = conn.execute("SELECT count(*) FROM send_queue WHERE status='pending'").fetchone()[0] if legacy else 0
         cap = 0
         try:
-            for r in conn.execute("SELECT * FROM sender_accounts WHERE enabled=1").fetchall():
+            wp = (workspace or "").strip()
+            if wp and wp != "all":
+                rows_cap = conn.execute("SELECT * FROM sender_accounts WHERE enabled=1 AND workspace_id=?", (int(wp),)).fetchall()
+            else:
+                rows_cap = conn.execute("SELECT * FROM sender_accounts WHERE enabled=1").fetchall()
+            for r in rows_cap:
                 cap += effective_daily_cap(dict(r))
         except Exception:
             pass
@@ -9233,6 +9240,9 @@ def send_progress():
         # backlog composition: followups waiting vs first-touches ready — makes the
         # monday compression wave (and its digestion) visible instead of surprising.
         fup_backlog = ft_ready = 0
+        if not legacy:
+            return {"sent_today": sent, "pending_in_queue": pending_today, "combined_cap": cap, "window_open": bool(send_window_open(ses_settings(conn))),
+                    "followup_backlog": 0, "first_touches_ready": 0, "projected_today": None}
         try:
             ensure_fmcsa_attached(conn)
             today_d = date.today().isoformat()
@@ -9270,11 +9280,13 @@ def send_progress():
         conn.close()
 
 @router.get("/api/ses/operations")
-def operations_overview():
+def operations_overview(workspace: str = ""):
     """Spec phase 7: reconciliation waterfall — every funnel stage with mathematically
     consistent counts. No disappearing leads: each stage is a strict subset of the previous."""
     conn = connect()
     try:
+        if not legacy_workspace_view(workspace):
+            return {"waterfall": [], "kpi": {}, "generated_at": now_iso(), "workspace_empty": True}
         try:
             ensure_fmcsa_attached(conn)
         except Exception:
@@ -10277,10 +10289,12 @@ def domain_health():
 
 
 @router.get("/api/ses/enrollment-runs")
-def enrollment_runs_api(limit: int = 30):
+def enrollment_runs_api(limit: int = 30, workspace: str = ""):
     """Enrollment run history — every automatic replenishment is auditable."""
     conn = connect()
     try:
+        if not legacy_workspace_view(workspace):
+            return {"rows": []}
         rows_out = conn.execute(
             "SELECT * FROM enrollment_runs ORDER BY id DESC LIMIT ?", (min(100, max(1, limit)),)).fetchall()
         return {"rows": [dict(r) for r in rows_out]}
@@ -10288,7 +10302,9 @@ def enrollment_runs_api(limit: int = 30):
         conn.close()
 
 @router.get("/api/acquisition-health")
-def acquisition_health_api():
+def acquisition_health_api(workspace: str = ""):
+    if not legacy_workspace_view(workspace):
+        return {"generated_at": now_iso(), "read_only": True, "recent_runs": [], "workspace_empty": True}
     """M1D: one read-only instrument panel for the automatic acquisition loop — worker
     heartbeat, registry freshness, expected next run vs actual last success, run ids,
     candidate counts, age of the oldest due row and the retry schedule. a stalled loop
@@ -10462,12 +10478,15 @@ def sender_health_api():
 
 
 @router.get("/api/ses/why-low")
-def why_sending_low():
+def why_sending_low(workspace: str = ""):
     """Spec phase 7: authoritative list of everything currently restricting send volume.
     Each reason carries affected counts, when it began, and the corrective action.
     Ordered by severity. Never shows the system as broken when it is intentionally
     following a configured schedule — policy restrictions are labeled as such."""
     conn = connect()
+    if not legacy_workspace_view(workspace):
+        conn.close()
+        return {"reasons": [], "workspace_empty": True}
     reasons: list[dict] = []
     try:
         settings = ses_settings(conn)
@@ -10691,6 +10710,15 @@ def workspace_scope(conn: sqlite3.Connection, workspace_param: str, column: str 
         return f" AND ({column} IN ({placeholders}) OR {column} IS NULL)", ids
     return f" AND {column} IN ({placeholders})", ids
 
+def legacy_workspace_view(workspace_param: str) -> bool:
+    """True when the requested view is the aggregate or the legacy workspace-1 operation.
+    Pre-workspace operational data (tasks, enrollment runs, funnel evidence) is legacy
+    workspace-1 data; any other workspace sees an honest empty state until row-level
+    attribution lands for that surface."""
+    wp = (workspace_param or "").strip()
+    return (not wp) or wp in ("all", "1")
+
+
 def workspace_replies_scope(conn: sqlite3.Connection, workspace_param: str, column: str = "account_email") -> tuple[str, list]:
     """Multi-workspace data separation for the inbound mailbox: replies are attributed
     by the mailbox identity they arrived at (account_email). Workspace 1 is the legacy
@@ -10894,12 +10922,13 @@ def analytics_trend(days: int = 14, workspace: str = ""):
 
 
 @router.get("/api/ses/send-timing")
-def send_timing_analytics():
+def send_timing_analytics(workspace: str = ""):
     """Human open/reply rates by send day-of-week and hour, recency-controlled:
     only sends older than 24h, only opens within 24h of send. This isolates
     send-timing effects from open-accumulation bias."""
     conn = connect()
     try:
+        stws, stp = workspace_scope(conn, workspace)
         rows = conn.execute(
             """SELECT cast(strftime('%w', created_at) as int) dow,
                       cast(strftime('%H', created_at) as int) hr,
@@ -10908,7 +10937,9 @@ def send_timing_analytics():
                            and (julianday(opened_at)-julianday(created_at)) <= 1.0 then 1 else 0 end) hum24
                FROM sent_messages
                WHERE status IN ('sent','opened') AND julianday('now') - julianday(created_at) > 1.0
-               GROUP BY dow, hr"""
+               """ + stws + """
+               GROUP BY dow, hr""",
+            stp,
         ).fetchall()
         dow_agg: dict[int, list[int]] = {}
         cells = []
@@ -10927,7 +10958,7 @@ def send_timing_analytics():
 
 
 @router.get("/api/ses/warm-leads.csv")
-def warm_leads_csv():
+def warm_leads_csv(workspace: str = ""):
     import csv as _csv
     import io as _io
     conn = connect()
@@ -10955,12 +10986,13 @@ def warm_leads_csv():
 
 
 @router.get("/api/ses/warm-leads")
-def warm_leads(limit: int = 100):
+def warm_leads(limit: int = 100, workspace: str = ""):
     if not FMCSA_DB_PATH.exists():
         raise HTTPException(status_code=503, detail="FMCSA database not built")
     conn = connect()
     try:
         ensure_fmcsa_attached(conn)
+        wlws, wlp = workspace_scope(conn, workspace, "sm.sender_account_id")
         data = rows(
             conn,
             """
@@ -10982,11 +11014,12 @@ def warm_leads(limit: int = 100):
               AND sm.bounced_at IS NULL
               AND coalesce(ol.status,'') NOT IN ('do_not_contact','not_interested','positive','signed','active','closed')
               AND sm.dot_number NOT IN (SELECT dot_number FROM replies)
+            """ + wlws + """
             GROUP BY sm.dot_number
             ORDER BY total_opens DESC, last_open DESC
             LIMIT ?
             """,
-            (min(limit, 300),),
+            (*wlp, min(limit, 300)),
         )
         try:
             from app.outreach import is_phone_blocked, carrier_local_time, ensure_phone_dnc
