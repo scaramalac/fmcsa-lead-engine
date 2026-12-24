@@ -98,6 +98,11 @@ async def csrf_origin_guard(request: Request, call_next):
     return await call_next(request)
 
 app.include_router(google_auth_router)
+try:
+    from app.workspace_api import router as workspace_router
+    app.include_router(workspace_router)
+except Exception as _ws_exc:
+    print("workspace api load error:", _ws_exc, flush=True)
 
 
 def enforce_secret_policy():

@@ -2862,6 +2862,42 @@ def imap_poll_once() -> dict[str, Any]:
                                     "INSERT INTO replies(dot_number,sender,subject,snippet,account_email,classification,body,inbound_msg_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
                                     (reply_dot, sender, decode_mime_header(msg.get("Subject") or "")[:200], snippet, account["sender_email"], cls, (payload_text or "")[:20000], ((msg.get("Message-ID") or "").strip())[:200], now_iso()),
                                 )
+                                # B3 additive wiring: workspace/campaign attribution of the inbound event using
+                                # verified signals only. legacy single-campaign effects above are untouched —
+                                # this records attribution and applies enrollment-scoped effects for
+                                # multi-campaign enrollments; ambiguous events quarantine, never guessed.
+                                try:
+                                    from app.workspaces import route_inbound_event, WORKSPACE_SCHEMA
+                                    for _ws_stmt in WORKSPACE_SCHEMA:
+                                        try:
+                                            conn.execute(_ws_stmt)
+                                        except Exception:
+                                            pass
+                                    _routing = route_inbound_event(
+                                        conn, from_email=sender, to_mailbox=account["sender_email"],
+                                        in_reply_to=(msg.get("In-Reply-To") or "")[:500],
+                                        references=(msg.get("References") or "")[:1000],
+                                    )
+                                    if _routing.get("routed") and _routing.get("enrollment_id"):
+                                        if cls and cls.startswith("positive"):
+                                            # a positive reply stops ONLY its own campaign's automated follow-ups
+                                            conn.execute(
+                                                "UPDATE enrollments SET status='positive',updated_at=? WHERE id=? AND status='active'",
+                                                (now_iso(), int(_routing["enrollment_id"])),
+                                            )
+                                        conn.execute(
+                                            "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
+                                            (reply_dot, "workspace_reply_attributed", "email",
+                                             f"workspace {_routing.get('workspace_id')} campaign {_routing.get('campaign_id')} enrollment {_routing.get('enrollment_id')}", now_iso()),
+                                        )
+                                    elif _routing.get("quarantined"):
+                                        conn.execute(
+                                            "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
+                                            (reply_dot, "workspace_reply_quarantined", "email",
+                                             ("ambiguous: " + str(_routing.get("reason") or ""))[:200], now_iso()),
+                                        )
+                                except Exception as _wr:
+                                    print(f"WORKSPACE ROUTING ERROR (non-fatal, legacy effects intact): {_wr}", flush=True)
                                 fire_webhook(settings, "reply_received", {"dot_number": reply_dot, "sender": sender, "classification": cls, "snippet": snippet[:200]})
                                 if cls and cls.startswith("positive"):
                                     try:
@@ -7153,29 +7189,77 @@ def record_unsub_link_visit(token: str) -> None:
         conn.close()
 
 
-UNSUB_CONFIRM_PAGE = """<!doctype html><html><head><title>Unsubscribe — Truck Provider</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+def workspace_brand_for_token(conn, token: str) -> dict:
+    """B3: resolve the brand that owns an unsubscribe link from the ORIGINAL MESSAGE's
+    sending identity — sender account -> workspace -> brand config. legacy rows without
+    workspace attribution belong to Truck Provider (legacy content ownership is explicit
+    in the master prompt). never guesses a foreign brand for an unresolvable token."""
+    brand = {"name": "Truck Provider", "logo_top": "Truck", "logo_bottom": "Provider", "color": "#4f46e5"}
+    try:
+        row = conn.execute(
+            """SELECT sa.workspace_id FROM sent_messages sm
+               JOIN sender_accounts sa ON sa.id = sm.sender_account_id
+               WHERE sm.tracking_token=? ORDER BY sm.id DESC LIMIT 1""",
+            (token,),
+        ).fetchone()
+        if row and row["workspace_id"]:
+            ws_row = conn.execute("SELECT brand_label, name, visual_color, settings_json FROM workspaces WHERE id=?", (row["workspace_id"],)).fetchone()
+            if ws_row:
+                label = (ws_row["brand_label"] or ws_row["name"] or "").strip()
+                if label:
+                    parts = label.split(" ", 1)
+                    brand = {"name": label,
+                             "logo_top": parts[0],
+                             "logo_bottom": parts[1] if len(parts) > 1 else "",
+                             "color": ws_row["visual_color"] or "#4f46e5"}
+    except Exception:
+        pass
+    return brand
+
+
+LEGACY_BRAND = {"name": "Truck Provider", "logo_top": "Truck", "logo_bottom": "Provider", "color": "#4f46e5"}
+
+
+def render_unsub_pages(brand: dict) -> tuple:
+    name = brand.get("name") or "Truck Provider"
+    top = brand.get("logo_top") or name
+    bottom = brand.get("logo_bottom") or ""
+    color = brand.get("color") or "#4f46e5"
+    confirm = UNSUB_CONFIRM_PAGE_TEMPLATE.replace("{brand_name}", name).replace("{logo_top}", top).replace("{logo_bottom}", bottom).replace("{brand_color}", color)
+    done = UNSUB_PAGE_TEMPLATE.replace("{brand_name}", name).replace("{logo_top}", top).replace("{logo_bottom}", bottom).replace("{brand_color}", color)
+    return confirm, done
+
+
+
+UNSUB_CONFIRM_PAGE_TEMPLATE = """<!doctype html><html><head><title>Unsubscribe — {brand_name}</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>
 body{font-family:Inter,-apple-system,'Segoe UI',sans-serif;display:flex;align-items:center;justify-content:center;min-height:90vh;margin:0;background:linear-gradient(135deg,#0f1c2e,#1e293b);}
 .card{background:#fff;padding:40px 44px;border-radius:16px;box-shadow:0 24px 60px rgba(0,0,0,.3);max-width:440px;text-align:center;}
 .logo{font-weight:900;font-size:20px;letter-spacing:-.02em;color:#0f1c2e;margin-bottom:6px;}
-.logo span{color:#4f46e5;}
+.logo span{color:{brand_color};}
 h2{margin:18px 0 8px;color:#0f1c2e;font-size:22px;letter-spacing:-.02em;}
 p{color:#64748b;font-size:14px;line-height:1.6;margin:0 0 18px;}
 .btn{display:inline-block;background:#dc2626;color:#fff;border:0;border-radius:10px;padding:13px 34px;font-size:16px;font-weight:700;cursor:pointer;text-decoration:none;}
 .btn:hover{background:#b91c1c;}
 .foot{margin-top:22px;font-size:11.5px;color:#94a3b8;}
-</style></head><body><div class="card"><div class="logo">Truck<span>Provider</span></div><h2>Unsubscribe?</h2><p>Confirm below and this address will immediately stop receiving our emails. One click, no login, nothing else.</p><form method="post" action="/api/unsub/{token}"><button class="btn" type="submit">Unsubscribe</button></form><div class="foot">Mailbox-provider one-click unsubscribe keeps working automatically without this page.</div></div></body></html>"""
+</style></head><body><div class="card"><div class="logo">{logo_top}<span>{logo_bottom}</span></div><h2>Unsubscribe?</h2><p>Confirm below and this address will immediately stop receiving our emails. One click, no login, nothing else.</p><form method="post" action="/api/unsub/{token}"><button class="btn" type="submit">Unsubscribe</button></form><div class="foot">Mailbox-provider one-click unsubscribe keeps working automatically without this page.</div></div></body></html>"""
 
 
-UNSUB_PAGE = """<!doctype html><html><head><title>Unsubscribed — Truck Provider</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+UNSUB_PAGE_TEMPLATE = """<!doctype html><html><head><title>Unsubscribed — {brand_name}</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>
 body{font-family:Inter,-apple-system,'Segoe UI',sans-serif;display:flex;align-items:center;justify-content:center;min-height:90vh;margin:0;background:linear-gradient(135deg,#0f1c2e,#1e293b);}
 .card{background:#fff;padding:40px 44px;border-radius:16px;box-shadow:0 24px 60px rgba(0,0,0,.3);max-width:440px;text-align:center;}
 .logo{font-weight:900;font-size:20px;letter-spacing:-.02em;color:#0f1c2e;margin-bottom:6px;}
-.logo span{color:#4f46e5;}
+.logo span{color:{brand_color};}
 h2{margin:18px 0 8px;color:#0f1c2e;font-size:22px;letter-spacing:-.02em;}
 p{color:#64748b;font-size:14px;line-height:1.6;margin:0;}
 .check{width:52px;height:52px;border-radius:50%;background:#ecfdf5;display:flex;align-items:center;justify-content:center;margin:0 auto;font-size:26px;color:#059669;}
 .foot{margin-top:22px;font-size:11.5px;color:#94a3b8;}
-</style></head><body><div class="card"><div class="logo">Truck<span>Provider</span></div><div class="check">&#10003;</div><h2>You've been unsubscribed</h2><p>{message}</p><div class="foot">You won't receive further emails from us. If this was a mistake, just reply to any previous email.</div></div></body></html>"""
+</style></head><body><div class="card"><div class="logo">{logo_top}<span>{logo_bottom}</span></div><div class="check">&#10003;</div><h2>You've been unsubscribed</h2><p>{message}</p><div class="foot">You won't receive further emails from us. If this was a mistake, just reply to any previous email.</div></div></body></html>"""
+
+
+# legacy pre-rendered pages — the fallback when brand resolution itself is unavailable,
+# and the canonical Truck Provider rendering for legacy-owned content.
+UNSUB_CONFIRM_PAGE = UNSUB_CONFIRM_PAGE_TEMPLATE.replace("{brand_name}", "Truck Provider").replace("{logo_top}", "Truck").replace("{logo_bottom}", "Provider").replace("{brand_color}", "#4f46e5")
+UNSUB_PAGE = UNSUB_PAGE_TEMPLATE.replace("{brand_name}", "Truck Provider").replace("{logo_top}", "Truck").replace("{logo_bottom}", "Provider").replace("{brand_color}", "#4f46e5")
 
 
 @router.get("/api/unsub/{token}", response_class=HTMLResponse)
@@ -7190,7 +7274,16 @@ def unsubscribe_get(token: str):
         conn.close()
     if valid:
         record_unsub_link_visit(token)
-        return HTMLResponse(UNSUB_CONFIRM_PAGE.replace("{token}", token))
+        conn2 = connect()
+        try:
+            brand = workspace_brand_for_token(conn2, token)
+        finally:
+            conn2.close()
+        try:
+            confirm_page, _done = render_unsub_pages(brand)
+        except Exception:
+            confirm_page = UNSUB_CONFIRM_PAGE  # brand rendering failed — legacy page still renders
+        return HTMLResponse(confirm_page.replace("{token}", token))
     return HTMLResponse(UNSUB_PAGE.replace("{message}", "This unsubscribe link is invalid or has already been used."))
 
 
@@ -7212,9 +7305,18 @@ def unsubscribe_post(token: str, list_unsubscribe: str = Form(default="", alias=
     lu = list_unsubscribe if isinstance(list_unsubscribe, str) else ""
     kind = "mailbox_provider" if "One-Click" in lu else "confirmed"
     email = perform_unsubscribe(token, kind=kind)
+    conn3 = connect()
+    try:
+        brand = workspace_brand_for_token(conn3, token) if email else LEGACY_BRAND
+    finally:
+        conn3.close()
+    try:
+        _c, done_page = render_unsub_pages(brand)
+    except Exception:
+        done_page = UNSUB_PAGE
     if email:
-        return HTMLResponse(UNSUB_PAGE.replace("{message}", "The address associated with this link will no longer receive emails from us."))
-    return HTMLResponse(UNSUB_PAGE.replace("{message}", "This unsubscribe link is invalid or has already been used."))
+        return HTMLResponse(done_page.replace("{message}", "The address associated with this link will no longer receive emails from us."))
+    return HTMLResponse(done_page.replace("{message}", "This unsubscribe link is invalid or has already been used."))
 
 
 @router.get("/api/ses/sender-accounts")

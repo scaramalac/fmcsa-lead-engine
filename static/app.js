@@ -2751,8 +2751,78 @@ window.loadPostmaster = loadPostmaster;
         });
       }
       panel.innerHTML = html;
+      renderWorkspaceCampaigns(panel);
     } catch (e) { /* additive */ }
   }
+  // round-5 B1: workspace-scoped campaign management — lifecycle badges + server-side actions.
+  async function renderWorkspaceCampaigns(anchor) {
+    try {
+      let host = $('wsCampaignsPanel');
+      if (!host) {
+        host = document.createElement('div');
+        host.id = 'wsCampaignsPanel';
+        anchor.parentNode.insertBefore(host, anchor.nextSibling);
+      }
+      const data = await fetchJson('/api/workspaces');
+      const list = (data && data.workspaces) || [];
+      if (!list.length) { host.innerHTML = ''; return; }
+      let html = '<div class="crm-card" style="margin-top:12px"><div class="card-heading"><h3>Workspace campaigns</h3></div>';
+      list.forEach(w => {
+        html += '<div style="font-size:12px;font-weight:700;margin:8px 0 3px;color:' + esc(w.visual_color || '#4f46e5') + '">'
+          + esc(w.name) + (w.configured ? '' : ' <span class="ws-badge unconfigured">unconfigured</span>')
+          + (w.status !== 'active' ? ' <span class="ws-badge paused">' + esc(w.status) + '</span>' : '') + '</div>';
+        (w.campaigns || []).forEach(c => {
+          html += '<div style="display:flex;gap:10px;align-items:center;padding:5px 0;border-bottom:1px solid var(--border,#333);font-size:12px">'
+            + '<span style="font-weight:600;min-width:150px">' + esc(c.name) + '</span>'
+            + '<span class="ws-badge ' + esc(c.lifecycle) + '">' + esc(c.lifecycle).toUpperCase() + '</span>'
+            + '<span class="muted">' + (c.active_enrollments || 0) + ' enrolled</span>'
+            + '<span class="muted" style="flex:1">' + esc((c.purpose || '').slice(0, 50)) + '</span>'
+            + (window._isAdmin
+               ? '<button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._wsDuplicateCampaign(' + c.id + ')">duplicate</button>'
+               + (c.lifecycle === 'active' ? '<button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._wsPauseCampaign(' + c.id + ')">pause</button>' : '')
+               + (c.lifecycle === 'paused' || c.lifecycle === 'active' ? '<button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._wsArchiveCampaign(' + c.id + ')">archive</button>' : '')
+               + (c.lifecycle === 'archived' ? '<button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._wsRestoreCampaign(' + c.id + ')">restore to draft</button>' : '')
+               : '')
+            + '</div>';
+        });
+      });
+      host.innerHTML = html + '</div>';
+    } catch (e) { /* workspace api absent on older backends — additive panel stays empty */ }
+  }
+  window._wsNewCampaignMenu = async function() {
+  try {
+    const data = await fetchJson('/api/workspaces');
+    const list = (data && data.workspaces) || [];
+    if (!list.length) { window._newCampaign && window._newCampaign(); return; }
+    const opts = list.map((w, i) => (i + 1) + '. ' + w.name).join('\n');
+    const pick = prompt('Create campaign in which business?\n' + opts, '1');
+    if (pick === null) return;
+    const idx = parseInt(pick, 10) - 1;
+    if (!(idx >= 0 && idx < list.length)) { showToast('invalid choice'); return; }
+    window._wsStartWizard(list[idx].id);
+  } catch (e) { window._newCampaign && window._newCampaign(); }
+};
+window._wsDuplicateCampaign = async function(id) {
+    try {
+      const r = await fetchJson('/api/campaigns/' + id + '/duplicate', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' });
+      showToast('Duplicated as draft — no enrollments or approvals carried');
+      renderCampaigns();
+    } catch (e) { showToast(e.message); }
+  };
+  window._wsPauseCampaign = async function(id) {
+    if (!confirm('Pause this campaign? In-flight enrollments keep their state; no new sends prepare.')) return;
+    try { await fetchJson('/api/campaigns/' + id + '/pause', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' }); renderCampaigns(); }
+    catch (e) { showToast(e.message); }
+  };
+  window._wsArchiveCampaign = async function(id) {
+    if (!confirm('Archive this campaign? History stays attributed; restore returns to draft.')) return;
+    try { await fetchJson('/api/campaigns/' + id + '/archive', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' }); renderCampaigns(); }
+    catch (e) { showToast(e.message); }
+  };
+  window._wsRestoreCampaign = async function(id) {
+    try { await fetchJson('/api/campaigns/' + id + '/restore', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' }); showToast('Restored to draft'); renderCampaigns(); }
+    catch (e) { showToast(e.message); }
+  };
   window.renderCampaigns = renderCampaigns;
   window._toggleCampaign = async function(id) {
     // spec phase 17: confirmation for consequential changes — pausing a campaign
@@ -4259,3 +4329,127 @@ async function renderOpsBanner(){
 }
 renderOpsBanner();
 setInterval(renderOpsBanner, 60000);
+
+// ---- round-5 B1: workspace/campaign switcher (server-validated context) ----
+var _wsSwitchToken = 0;
+async function loadWorkspaceSwitcher() {
+  var sel = document.getElementById('wsSelect');
+  if (!sel) return;
+  var tok = ++_wsSwitchToken;
+  try {
+    var res = await fetch('/api/workspaces');
+    if (!res.ok) { sel.innerHTML = '<option>Truck Provider / Owner-Operator Recruiting</option>'; return; }
+    var data = await res.json();
+    if (tok !== _wsSwitchToken) return; // stale response discarded (B1: simultaneous tabs)
+    var list = (data && data.workspaces) || [];
+    if (!list.length) { sel.innerHTML = '<option>Truck Provider / Owner-Operator Recruiting</option>'; return; }
+    var html = '';
+    list.forEach(function(w) {
+      var camps = w.campaigns || [];
+      if (!camps.length) {
+        html += '<option value="w' + w.id + ':">' + (w.name + (w.configured ? '' : ' (unconfigured)')) + '</option>';
+      }
+      camps.forEach(function(c) {
+        html += '<option value="w' + w.id + ':c' + c.id + '">' + w.name + ' / ' + c.name +
+                (c.lifecycle === 'draft' ? ' (draft)' : '') + '</option>';
+      });
+    });
+    sel.innerHTML = html;
+    var saved = '';
+    try { saved = localStorage.getItem('wsContext') || ''; } catch (e) {}
+    if (saved && sel.querySelector('option[value="' + saved + '"]')) sel.value = saved;
+    updateContextBadge();
+    sel.onchange = function() {
+      try { localStorage.setItem('wsContext', sel.value); } catch (e) {}
+      updateContextBadge();
+    };
+  } catch (e) {
+    sel.innerHTML = '<option>Truck Provider / Owner-Operator Recruiting</option>';
+  }
+}
+async function updateContextBadge() {
+  var sel = document.getElementById('wsSelect');
+  var badge = document.getElementById('wsContextBadge');
+  if (!sel || !badge) return;
+  var v = sel.value || '';
+  var m = v.match(/:c(\d+)$/);
+  if (!m) { badge.style.display = 'none'; return; }
+  try {
+    var res = await fetch('/api/campaigns/' + m[1] + '/context');
+    if (!res.ok) { badge.style.display = 'none'; return; }
+    var ctx = await res.json();
+    // server-validated context: lifecycle + audience from the authoritative source
+    badge.style.display = '';
+    var lc = (ctx.campaign && ctx.campaign.lifecycle) || 'draft';
+    badge.className = 'ws-badge ' + lc;
+    var aud = (ctx.audience && ctx.audience.active) || 0;
+    badge.textContent = lc.toUpperCase() + ' · ' + aud + ' enrolled' + (ctx.workspace && !ctx.workspace.configured ? ' · unconfigured' : '');
+  } catch (e) { badge.style.display = 'none'; }
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', loadWorkspaceSwitcher);
+else loadWorkspaceSwitcher();
+
+// ---- round-5 B1: campaign creation wizard (six steps, server-validated) ----
+window._wsStartWizard = async function(wsId) {
+  const name = prompt('Campaign name:');
+  if (!name) return;
+  const purpose = (prompt('Purpose — "recruiting" or "security services":', 'recruiting') || '').trim().toLowerCase();
+  try {
+    const r = await fetchJson('/api/workspaces/' + wsId + '/wizard', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name, purpose}) });
+    window._wizardState = { campaignId: r.campaign_id, step: 'purpose' };
+    window._wizardRenderStep();
+  } catch (e) { showToast(e.message); }
+};
+window._wizardRenderStep = async function() {
+  const st = window._wizardState;
+  if (!st) return;
+  const cid = st.campaignId;
+  // compact sequential prompts — each step server-validated; invalid input shows the server's reason
+  const steps = [
+    { key: 'audience', build: () => {
+        const statuses = prompt('Audience statuses (comma separated from: active,pending,inactive,withdrawn,revoked,suspended,discontinued,cancelled,unknown,none,other — or "all"):', 'active,pending,withdrawn');
+        if (statuses === null) return null;
+        const list = statuses.trim().toLowerCase() === 'all'
+          ? ['active','pending','inactive','withdrawn','revoked','suspended','discontinued','cancelled','unknown','none','other']
+          : statuses.split(',').map(s => s.trim()).filter(Boolean);
+        return { statuses: list };
+      } },
+    { key: 'templates', build: () => {
+        const t = prompt('Template IDs for the sequence (comma separated numbers):', '1');
+        if (t === null) return null;
+        return { template_ids: t.split(',').map(x => parseInt(x.trim(), 10)).filter(x => x > 0) };
+      } },
+    { key: 'route', build: () => {
+        const s = prompt('Sender account IDs (workspace-owned, comma separated):', '');
+        if (s === null) return null;
+        return { sender_account_ids: s.split(',').map(x => parseInt(x.trim(), 10)).filter(x => x > 0) };
+      } },
+    { key: 'schedule', build: () => {
+        const d = prompt('Daily send limit (0-2000):', '50');
+        if (d === null) return null;
+        return { daily_limit: parseInt(d, 10) || 0 };
+      } },
+  ];
+  for (const step of steps) {
+    const payload = step.build();
+    if (payload === null) { showToast('Wizard paused — draft saved, resume anytime'); return; }
+    try {
+      const r = await fetchJson('/api/campaigns/' + cid + '/wizard/' + step.key, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload) });
+      if (!r.ok) { alert('Step rejected: ' + (r.errors || []).join('; ')); return; }
+    } catch (e) { showToast(e.message); return; }
+  }
+  // review + explicit current-revision confirmation
+  try {
+    const review = await fetchJson('/api/campaigns/' + cid + '/wizard');
+    const rev = review.current_revision;
+    const blockers = (review.gate_blockers || []).map(b => b.reason + (b.detail ? ': ' + b.detail : '')).join('\n');
+    const msg = 'Review — revision ' + rev + '\n' + (blockers ? 'Activation blockers:\n' + blockers + '\n\n' : 'Gate clear.\n\n')
+      + 'Type the revision number ' + rev + ' to confirm and request activation (sending stays OFF regardless):';
+    const confirmRev = prompt(msg, '');
+    if (confirmRev === null || parseInt(confirmRev, 10) !== rev) { showToast('Not activated — revision confirmation did not match'); renderCampaigns(); return; }
+    const res = await fetchJson('/api/campaigns/' + cid + '/wizard/complete', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ confirm_revision: rev }) });
+    if (res.activated) showToast('Campaign activated — sending remains OFF until separately enabled');
+    else showToast('Activation blocked: ' + JSON.stringify(res.gate ? res.gate.blockers : res.errors));
+    renderCampaigns();
+  } catch (e) { showToast(e.message); }
+};
