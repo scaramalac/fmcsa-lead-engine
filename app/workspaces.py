@@ -99,6 +99,8 @@ WORKSPACE_SCHEMA = [
         UNIQUE(campaign_id, sender_account_id)
     )""",
     "ALTER TABLE sender_accounts ADD COLUMN workspace_id INTEGER",
+    "ALTER TABLE workspaces ADD COLUMN postal_address TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE workspaces ADD COLUMN signature_block TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE campaigns ADD COLUMN workspace_id INTEGER",
     """CREATE TABLE IF NOT EXISTS workspace_migration_log(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -338,6 +340,34 @@ def user_role(conn: sqlite3.Connection, workspace_id: int, user_email: str) -> s
         (workspace_id, (user_email or "").lower()),
     ).fetchone()
     return row["role"] if row else None
+
+
+def ensure_workspace_brand(conn: sqlite3.Connection) -> None:
+    """brand columns are additive; the ALTERs in WORKSPACE_SCHEMA are error-swallowed
+    by ensure_workspace_schema, so a pre-existing table simply gains the columns once."""
+    ensure_workspace_schema(conn)
+
+
+def workspace_postal(conn: sqlite3.Connection, workspace_id: int | None) -> str:
+    """workspace-specific CAN-SPAM postal identity; empty when unconfigured — callers
+    fall back to the global setting so legacy single-business behavior is unchanged."""
+    if not workspace_id:
+        return ""
+    try:
+        row = conn.execute("SELECT postal_address FROM workspaces WHERE id=?", (int(workspace_id),)).fetchone()
+        return (row["postal_address"] or "").strip() if row else ""
+    except Exception:
+        return ""
+
+
+def workspace_signature(conn: sqlite3.Connection, workspace_id: int | None) -> str:
+    if not workspace_id:
+        return ""
+    try:
+        row = conn.execute("SELECT signature_block FROM workspaces WHERE id=?", (int(workspace_id),)).fetchone()
+        return (row["signature_block"] or "").strip() if row else ""
+    except Exception:
+        return ""
 
 
 def require_workspace_role(conn: sqlite3.Connection, workspace_id: int, user_email: str, minimum: str) -> str:

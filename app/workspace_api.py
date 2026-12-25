@@ -38,7 +38,7 @@ def actor_email(request: Request) -> str:
 
 def _memberships(conn, email: str) -> list[dict]:
     rows = conn.execute(
-        """SELECT w.id, w.slug, w.name, w.brand_label, w.status, w.visual_color, w.configured, m.role
+        """SELECT w.id, w.slug, w.name, w.brand_label, w.status, w.visual_color, w.configured, w.postal_address, w.signature_block, m.role
            FROM workspaces w JOIN workspace_memberships m ON m.workspace_id=w.id
            WHERE m.user_email=? ORDER BY w.id""",
         (email,),
@@ -82,6 +82,32 @@ def list_workspaces(request: Request):
             ).fetchall()
             m["campaigns"] = [dict(c) for c in camps]
         return {"workspaces": memberships, "actor": email}
+    finally:
+        conn.close()
+
+
+@router.post("/api/workspaces/{workspace_id}/brand")
+def update_workspace_brand_api(workspace_id: int, payload: dict[str, Any], request: Request):
+    """P07: per-workspace brand identity — CAN-SPAM postal address, signature block, brand label.
+    owner-only: the postal address is a legal compliance identity, not a cosmetic setting."""
+    email = actor_email(request)
+    conn = connect()
+    try:
+        try:
+            require_workspace_role(conn, workspace_id, email, "owner")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        from app.workspaces import ensure_workspace_schema, now_iso as _ws_now
+        ensure_workspace_schema(conn)
+        postal = (payload.get("postal_address") or "").strip()[:300]
+        sig = (payload.get("signature_block") or "").strip()[:600]
+        label = (payload.get("brand_label") or "").strip()[:120]
+        conn.execute(
+            "UPDATE workspaces SET postal_address=?, signature_block=?, brand_label=?, updated_at=? WHERE id=?",
+            (postal, sig, label, _ws_now(), workspace_id),
+        )
+        conn.commit()
+        return {"ok": True, "workspace_id": workspace_id, "postal_address": postal, "signature_block": sig, "brand_label": label}
     finally:
         conn.close()
 
@@ -362,7 +388,16 @@ def wizard_preview_api(campaign_id: int, step_order: int, request: Request):
             subject = spintax(subject)
             body = spintax(body)
         unsub = "https://preview.invalid/unsubscribe/sample-token"
-        body_final = apply_compliance_footer(body.replace("{{unsubscribe_url}}", unsub), settings, unsub)
+        # preview uses the CAMPAIGN's workspace postal identity — what a real send would carry
+        _postal = ""
+        try:
+            _link = conn.execute("SELECT workspace_id FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
+            if _link:
+                from app.workspaces import workspace_postal
+                _postal = workspace_postal(conn, int(_link["workspace_id"]))
+        except Exception:
+            pass
+        body_final = apply_compliance_footer(body.replace("{{unsubscribe_url}}", unsub), settings, unsub, _postal)
         findings = message_preflight(subject, body_final, settings, is_followup=int(step_order) > 1)
         blocking = [f for f in findings if f.get("severity") == "block"]
         warnings = [f for f in findings if f.get("severity") == "warning"]

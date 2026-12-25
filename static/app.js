@@ -2802,7 +2802,10 @@ window.loadPostmaster = loadPostmaster;
       list.forEach(w => {
         html += '<div style="font-size:12px;font-weight:700;margin:8px 0 3px;color:' + esc(w.visual_color || '#4f46e5') + '">'
           + esc(w.name) + (w.configured ? '' : ' <span class="ws-badge unconfigured">unconfigured</span>')
-          + (w.status !== 'active' ? ' <span class="ws-badge paused">' + esc(w.status) + '</span>' : '') + '</div>';
+          + (w.status !== 'active' ? ' <span class="ws-badge paused">' + esc(w.status) + '</span>' : '')
+          + (window._isAdmin && w.role === 'owner' ? ' <button class="button secondary" style="padding:1px 7px;font-size:10px" onclick="window._wsBrandEdit(' + w.id + ')">brand</button>' : '') + '</div>';
+        window._wsBrandData = window._wsBrandData || {};
+        window._wsBrandData[w.id] = w;
         (w.campaigns || []).forEach(c => {
           html += '<div style="display:flex;gap:10px;align-items:center;padding:5px 0;border-bottom:1px solid var(--border,#333);font-size:12px">'
             + '<span style="font-weight:600;min-width:150px">' + esc(c.name) + '</span>'
@@ -4641,3 +4644,47 @@ window._studioActivate = async function(rev) {
 
 // legacy prompt-chain entry retained as alias; the studio modal is the implementation.
 window._wizardRenderStep = window._studioRender;
+
+// ---- P07: workspace brand identity editor (postal/signature/label — owner only) ----
+window._wsBrandEdit = function(wsId) {
+  const w = (window._wsBrandData || {})[wsId];
+  if (!w) { showToast('workspace data not loaded — reopen the campaigns view'); return; }
+  w.postal = w.postal_address || ''; w.sig = w.signature_block || ''; w.label = w.brand_label || '';
+  let host = document.getElementById('studioModal');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'studioModal';
+    host.className = 'studio-overlay';
+    document.body.appendChild(host);
+  }
+  host.innerHTML = '<div class="studio-card">'
+    + '<div class="studio-head"><strong>Brand identity — ' + esc(w.name) + '</strong><button class="studio-close" onclick="document.getElementById(\'studioModal\').remove()">✕</button></div>'
+    + '<div class="studio-body">'
+    + '<div class="studio-field"><label>Brand label (shown in the portal)</label>'
+    + '<input id="brandLabel" class="studio-input" style="width:100%" maxlength="120" value="' + esc(w.label) + '"></div>'
+    + '<div class="studio-field"><label>Postal address — CAN-SPAM identity on every email this business sends</label>'
+    + '<input id="brandPostal" class="studio-input" style="width:100%" maxlength="300" placeholder="Business, Street, City, ST ZIP" value="' + esc(w.postal) + '">'
+    + '<div class="muted" style="font-size:11px;margin-top:3px">When set, this overrides the global postal address for this workspace\'s sends. When empty, the global setting applies (legacy behavior).</div></div>'
+    + '<div class="studio-field"><label>Signature block (available to templates)</label>'
+    + '<textarea id="brandSig" class="studio-input" style="width:100%;min-height:70px" maxlength="600">' + esc(w.sig) + '</textarea></div>'
+    + '</div>'
+    + '<div id="studioErrors" class="studio-errors"></div>'
+    + '<div class="studio-foot"><span></span><button class="button primary" onclick="window._wsBrandSave(' + w.id + ')">save brand identity</button></div>'
+    + '</div>';
+};
+
+window._wsBrandSave = async function(wsId) {
+  const err = (m) => { const el = document.getElementById('studioErrors'); if (el) el.textContent = m || ''; };
+  err('');
+  try {
+    await fetchJson('/api/workspaces/' + wsId + '/brand', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({
+      postal_address: document.getElementById('brandPostal').value,
+      signature_block: document.getElementById('brandSig').value,
+      brand_label: document.getElementById('brandLabel').value,
+    }) });
+    showToast('Brand identity saved — applies to the next send');
+    const host = document.getElementById('studioModal');
+    if (host) host.remove();
+    renderCampaigns();
+  } catch (e) { err(e.message); }
+};
