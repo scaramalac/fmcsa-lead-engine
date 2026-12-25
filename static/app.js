@@ -2799,7 +2799,7 @@ window.loadPostmaster = loadPostmaster;
       if (!list.length) { host.innerHTML = ''; return; }
       const selWs = currentWorkspaceId();
       if (selWs) list = list.filter(w => String(w.id) === String(selWs));
-      let html = '<div class="crm-card" style="margin-top:12px"><div class="card-heading"><h3>Workspace campaigns</h3></div>';
+      let html = '<div class="crm-card" style="margin-top:12px"><div class="card-heading"><h3>Workspace campaigns</h3><button class="button secondary" style="padding:2px 10px;font-size:11px" onclick="window._wsCreate()">+ new business</button></div>';
       list.forEach(w => {
         html += '<div style="font-size:12px;font-weight:700;margin:8px 0 3px;color:' + esc(w.visual_color || '#4f46e5') + '">'
           + esc(w.name) + (w.configured ? '' : ' <span class="ws-badge unconfigured">unconfigured</span>')
@@ -4953,3 +4953,50 @@ window._wsBrandSave = async function(wsId) {
     renderCampaigns();
   } catch (e) { err(e.message); }
 };
+
+// ---- P16/P20: self-service workspace provisioning (any authenticated operator) ----
+window._wsCreate = function() {
+  let host = document.getElementById('studioModal');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'studioModal';
+    host.className = 'studio-overlay';
+    document.body.appendChild(host);
+  }
+  host.innerHTML = '<div class="studio-card">'
+    + '<div class="studio-head"><strong>New business workspace</strong><button class="studio-close" onclick="document.getElementById(\'studioModal\').remove()">\u2715</button></div>'
+    + '<div class="studio-body">'
+    + '<div class="studio-field"><label>Business name</label>'
+    + '<input id="wsCreateName" class="studio-input" style="width:100%" maxlength="120" placeholder="e.g. Factoring Partners"></div>'
+    + '<div class="studio-field"><label>Slug (permanent, lowercase letters/digits/dashes)</label>'
+    + '<input id="wsCreateSlug" class="studio-input" style="width:100%" maxlength="61" placeholder="auto-generated from name if blank"></div>'
+    + '<div class="muted" style="font-size:11px;margin-top:6px">Born disabled and unconfigured: it cannot send anything until you add senders, set the brand identity, create templates and a campaign, and enable it. You become its owner.</div>'
+    + '</div>'
+    + '<div id="studioErrors" class="studio-errors"></div>'
+    + '<div class="studio-foot"><span></span><button class="button primary" onclick="window._wsCreateSave()">create workspace</button></div>'
+    + '</div>';
+};
+window._wsCreateSave = async function() {
+  const name = (document.getElementById('wsCreateName') || {}).value || '';
+  const slug = (document.getElementById('wsCreateSlug') || {}).value || '';
+  const errHost = document.getElementById('studioErrors');
+  try {
+    const res = await fetch('/api/workspaces', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: name, slug: slug }),
+    });
+    const data = await res.json().catch(function() { return {}; });
+    if (!res.ok) {
+      if (errHost) errHost.textContent = data.detail || ('creation failed (' + res.status + ')');
+      return;
+    }
+    const modal = document.getElementById('studioModal');
+    if (modal) modal.remove();
+    showToast('workspace created — disabled until configured');
+    window.location.reload();
+  } catch (e) {
+    if (errHost) errHost.textContent = 'creation failed — network error';
+  }
+};
+
