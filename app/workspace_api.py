@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Request
 from app.outreach import OUTREACH_DB_PATH
 from app.workspaces import FMCSA_DB_PATH
 from app.ses import now_iso
+from app.audit import log_audit, read_audit
 from app.workspaces import (
     archive_campaign, wizard_start, wizard_update, wizard_review, wizard_complete, bootstrap_base_workspaces, campaign_senders, create_campaign, duplicate_campaign_structure,
     enroll_contact, ensure_workspace_schema, migrate_legacy_to_workspaces, pause_campaign,
@@ -107,6 +108,8 @@ def update_workspace_brand_api(workspace_id: int, payload: dict[str, Any], reque
             (postal, sig, label, _ws_now(), workspace_id),
         )
         conn.commit()
+        log_audit(conn, email, "workspace.brand_update", "workspace", workspace_id, workspace_id=workspace_id,
+                  detail={"postal_set": bool(postal), "signature_set": bool(sig), "brand_label": label})
         return {"ok": True, "workspace_id": workspace_id, "postal_address": postal, "signature_block": sig, "brand_label": label}
     finally:
         conn.close()
@@ -124,6 +127,7 @@ def create_campaign_api(workspace_id: int, payload: dict[str, Any], request: Req
             )
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc))
+        log_audit(conn, email, "campaign.create", "campaign", cid, workspace_id=workspace_id)
         return {"campaign_id": cid, "lifecycle": "draft", "sending_enabled": False, "auto_enroll_enabled": False}
     finally:
         conn.close()
@@ -136,6 +140,7 @@ def duplicate_campaign_api(campaign_id: int, request: Request):
     try:
         try:
             cid = duplicate_campaign_structure(conn, campaign_id, email)
+            log_audit(conn, email, "campaign.duplicate", "campaign", cid, detail={"source_campaign_id": campaign_id})
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc))
         except ValueError as exc:
@@ -249,7 +254,9 @@ def pause_campaign_api(campaign_id: int, request: Request):
     conn = connect()
     try:
         try:
-            return pause_campaign(conn, campaign_id, email)
+            result = pause_campaign(conn, campaign_id, email)
+            log_audit(conn, email, "campaign.pause", "campaign", campaign_id)
+            return result
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc))
         except ValueError as exc:
@@ -264,7 +271,9 @@ def archive_campaign_api(campaign_id: int, request: Request):
     conn = connect()
     try:
         try:
-            return archive_campaign(conn, campaign_id, email)
+            result = archive_campaign(conn, campaign_id, email)
+            log_audit(conn, email, "campaign.archive", "campaign", campaign_id)
+            return result
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc))
         except ValueError as exc:
@@ -279,7 +288,9 @@ def restore_campaign_api(campaign_id: int, request: Request):
     conn = connect()
     try:
         try:
-            return restore_campaign_to_draft(conn, campaign_id, email)
+            result = restore_campaign_to_draft(conn, campaign_id, email)
+            log_audit(conn, email, "campaign.restore_draft", "campaign", campaign_id)
+            return result
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc))
         except ValueError as exc:
@@ -513,5 +524,20 @@ def audience_preview_api(campaign_id: int, request: Request, statuses: str = "",
             "max_power_units": max_power_units,
         }
         return audience_preview(conn, campaign_id, filters)
+    finally:
+        conn.close()
+
+
+@router.get("/api/workspaces/{workspace_id}/audit-log")
+def audit_log_api(workspace_id: int, request: Request, limit: int = 200):
+    """P15: append-only audit trail — owner-visible record of who changed what."""
+    email = actor_email(request)
+    conn = connect()
+    try:
+        try:
+            require_workspace_role(conn, workspace_id, email, "owner")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        return {"entries": read_audit(conn, workspace_id=workspace_id, limit=min(limit, 500))}
     finally:
         conn.close()
