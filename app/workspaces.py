@@ -1048,6 +1048,37 @@ def wizard_start(conn: sqlite3.Connection, workspace_id: int, actor: str, name: 
     return {"campaign_id": cid, "step": "purpose"}
 
 
+def materialize_campaign_sequence(conn: sqlite3.Connection, campaign_id: int, template_ids: list) -> int:
+    """The wizard collects template choices as abstract ids; the dispatch machinery needs a
+    real sequence with ordered steps. materialize deterministically: one campaign-owned
+    sequence, step_order 1..n, production-mirroring cadence (first touch immediate, follow-ups
+    3 days apart). rebuilding on every templates-step save is idempotent — same inputs, same
+    sequence. never touches enrollments already in flight: they reference this sequence by id
+    and the step identity (sequence, step_order) is stable across rebuilds."""
+    ts = now_iso()
+    name = f"campaign-{campaign_id}-sequence"
+    row = conn.execute("SELECT id FROM sequences WHERE name=?", (name,)).fetchone()
+    if row:
+        seq_id = int(row["id"])
+    else:
+        cur = conn.execute(
+            "INSERT INTO sequences(name, active, created_at, updated_at) VALUES(?,1,?,?)",
+            (name, ts, ts),
+        )
+        seq_id = int(cur.lastrowid)
+    conn.execute("DELETE FROM sequence_steps WHERE sequence_id=?", (seq_id,))
+    for idx, tid in enumerate(template_ids):
+        step_order = idx + 1
+        delay = 0 if step_order == 1 else 3
+        conn.execute(
+            "INSERT INTO sequence_steps(sequence_id, step_order, delay_days, channel, template_id) VALUES(?,?,?,?,?)",
+            (seq_id, step_order, delay, "email", int(tid)),
+        )
+    conn.execute("UPDATE campaigns SET sequence_id=?, updated_at=? WHERE id=?", (seq_id, ts, campaign_id))
+    conn.commit()
+    return seq_id
+
+
 def wizard_update(conn: sqlite3.Connection, campaign_id: int, actor: str, step: str, data: dict) -> dict:
     """One step at a time, server-validated. critical-content edits invalidate approval via
     snapshot_revision — the wizard can never smuggle a change past reapproval."""
@@ -1081,6 +1112,7 @@ def wizard_update(conn: sqlite3.Connection, campaign_id: int, actor: str, step: 
             errors.append("choose at least one template for the sequence")
         else:
             state["template_ids"] = tids
+            materialize_campaign_sequence(conn, campaign_id, [int(t) for t in tids])
     elif step == "route":
         sids = data.get("sender_account_ids") or []
         if not sids:
@@ -1162,6 +1194,15 @@ def wizard_complete(conn: sqlite3.Connection, campaign_id: int, actor: str, conf
     if confirm_revision != current:
         return {"activated": False, "errors": [f"confirmation mismatch — you confirmed revision {confirm_revision} but current is {current}; review the latest state first"]}
     approve_revision(conn, campaign_id, current, actor)
+    # enrollments created before the sequence existed (pipeline fills run during drafting)
+    # inherit the campaign sequence now — without this they would sit undriveable forever.
+    camp = conn.execute("SELECT sequence_id FROM campaigns WHERE id=?", (campaign_id,)).fetchone()
+    if camp and camp["sequence_id"]:
+        conn.execute(
+            "UPDATE enrollments SET sequence_id=?, updated_at=? WHERE campaign_id=? AND sequence_id IS NULL AND status='active'",
+            (int(camp["sequence_id"]), now_iso(), campaign_id),
+        )
+        conn.commit()
     return activate_campaign(conn, campaign_id, actor, confirm_revision=current)
 
 

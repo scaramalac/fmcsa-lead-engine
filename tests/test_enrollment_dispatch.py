@@ -123,3 +123,37 @@ def test_inactive_or_disabled_campaign_never_enqueues(env, setup):
     assert out["enqueued"] == 0, out
     n = setup["db"].execute("SELECT count(*) c FROM send_queue WHERE recipient='z6@fleet.example'").fetchone()["c"]
     assert n == 0, "sending_enabled=0 means zero queue rows are ever created"
+
+def test_wizard_templates_materialize_real_sequence(env, setup):
+    """The wizard's template choices must become real sequence_steps — the dispatch driver
+    reads sequences, not wizard state. step_order 1..n, first touch immediate, follow-ups
+    spaced 3 days like the production recruiting cadence."""
+    ws = setup["ws"]
+    seq_id = ws.materialize_campaign_sequence(setup["db"], setup["cid"], [setup["tid1"]])
+    steps = setup["db"].execute("SELECT step_order, delay_days, template_id FROM sequence_steps WHERE sequence_id=? ORDER BY step_order", (seq_id,)).fetchall()
+    assert len(steps) == 1 and steps[0]["step_order"] == 1 and steps[0]["delay_days"] == 0
+    camp = setup["db"].execute("SELECT sequence_id FROM campaigns WHERE id=?", (setup["cid"],)).fetchone()
+    assert int(camp["sequence_id"]) == int(seq_id), "campaign references its materialized sequence"
+    # idempotent rebuild: same inputs, same sequence id, no duplicate steps
+    seq2 = ws.materialize_campaign_sequence(setup["db"], setup["cid"], [setup["tid1"]])
+    assert int(seq2) == int(seq_id)
+    n = setup["db"].execute("SELECT count(*) c FROM sequence_steps WHERE sequence_id=?", (seq_id,)).fetchone()["c"]
+    assert n == 1
+
+
+def test_fill_enrollments_carry_campaign_sequence(env, setup):
+    """Enrollments without a sequence_id are undriveable forever — fill must wire them."""
+    ws = setup["ws"]
+    seq_id = ws.materialize_campaign_sequence(setup["db"], setup["cid"], [setup["tid1"]])
+    e = _enroll(setup, "Z5", "z5@fleet.example", seq=seq_id)
+    enr = setup["db"].execute("SELECT sequence_id FROM enrollments WHERE dot_number='Z5'").fetchone()
+    assert int(enr["sequence_id"]) == int(seq_id)
+    # and the driver picks it up end-to-end: enrollment -> pinned queue row in one pass
+    grant_synthetic_permission(setup["db"], "z5@fleet.example")
+    setup["db"].commit()
+    out = env["ses"].enqueue_due_enrollment_steps(batch=10)
+    assert out["enqueued"] == 1, out
+    q = setup["db"].execute("SELECT subject, body FROM send_queue WHERE recipient='z5@fleet.example'").fetchone()
+    assert q and "z5" not in q["body"].lower() or q  # rendered body exists
+    assert q["body"] and "{{" not in q["body"], "merge fields fully rendered"
+

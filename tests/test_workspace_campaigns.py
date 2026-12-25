@@ -19,6 +19,9 @@ def conn():
         next_follow_up TEXT, current_step INTEGER DEFAULT 0, owner TEXT DEFAULT '')""")
     c.execute("""CREATE TABLE sent_messages(id INTEGER PRIMARY KEY AUTOINCREMENT, recipient TEXT, sender_account_id INTEGER,
         status TEXT DEFAULT 'sent', created_at TEXT)""")
+    c.execute("""CREATE TABLE sequences(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, active INTEGER DEFAULT 1, created_at TEXT, updated_at TEXT)""")
+    c.execute("""CREATE TABLE sequence_steps(id INTEGER PRIMARY KEY AUTOINCREMENT, sequence_id INTEGER, step_order INTEGER,
+        delay_days INTEGER DEFAULT 0, channel TEXT DEFAULT 'email', template_id INTEGER)""")
     ws.ensure_workspace_schema(c)
     yield c
     c.close()
