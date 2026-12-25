@@ -2804,7 +2804,7 @@ window.loadPostmaster = loadPostmaster;
         html += '<div style="font-size:12px;font-weight:700;margin:8px 0 3px;color:' + esc(w.visual_color || '#4f46e5') + '">'
           + esc(w.name) + (w.configured ? '' : ' <span class="ws-badge unconfigured">unconfigured</span>')
           + (w.status !== 'active' ? ' <span class="ws-badge paused">' + esc(w.status) + '</span>' : '')
-          + (window._isAdmin && w.role === 'owner' ? ' <button class="button secondary" style="padding:1px 7px;font-size:10px" onclick="window._wsBrandEdit(' + w.id + ')">brand</button>' : '') + '</div>';
+          + (window._isAdmin && w.role === 'owner' ? ' <button class="button secondary" style="padding:1px 7px;font-size:10px" onclick="window._wsBrandEdit(' + w.id + ')">brand</button> <button class="button secondary" style="padding:1px 7px;font-size:10px" onclick="window._wsActivity(' + w.id + ')">activity</button>' : '') + '</div>';
         window._wsBrandData = window._wsBrandData || {};
         window._wsBrandData[w.id] = w;
         (w.campaigns || []).forEach(c => {
@@ -4679,6 +4679,37 @@ window._wsBrandEdit = function(wsId) {
     + '<div id="studioErrors" class="studio-errors"></div>'
     + '<div class="studio-foot"><span></span><button class="button primary" onclick="window._wsBrandSave(' + w.id + ')">save brand identity</button></div>'
     + '</div>';
+};
+
+// ---- P15: workspace activity — owner-visible audit trail ----
+window._wsActivity = async function(wsId) {
+  let host = document.getElementById('studioModal');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'studioModal';
+    host.className = 'studio-overlay';
+    document.body.appendChild(host);
+  }
+  host.innerHTML = '<div class="studio-card"><div class="studio-head"><strong>Workspace activity</strong><button class="studio-close" onclick="document.getElementById(\'studioModal\').remove()">✕</button></div><div class="studio-body" id="auditBody">loading…</div></div>';
+  try {
+    const r = await fetchJson('/api/workspaces/' + wsId + '/audit-log?limit=100');
+    const rows = r.entries || [];
+    if (!rows.length) {
+      document.getElementById('auditBody').innerHTML = '<div class="muted">no recorded activity yet — campaign lifecycle, brand and tag changes appear here</div>';
+      return;
+    }
+    let html = '<table style="width:100%;font-size:12px;border-collapse:collapse"><tr style="text-align:left;color:var(--muted)"><th style="padding:4px">when</th><th>who</th><th>action</th><th>target</th></tr>';
+    rows.forEach(e => {
+      html += '<tr style="border-top:1px solid var(--line)"><td style="padding:4px;white-space:nowrap">' + esc((e.ts || '').replace('T', ' ').slice(0, 19)) + '</td>'
+        + '<td>' + esc(e.actor_email || '') + '</td>'
+        + '<td>' + esc(e.action || '') + '</td>'
+        + '<td>' + esc((e.entity || '') + (e.entity_id ? ' #' + e.entity_id : '')) + '</td></tr>';
+    });
+    html += '</table>';
+    document.getElementById('auditBody').innerHTML = html;
+  } catch (e) {
+    document.getElementById('auditBody').innerHTML = '<div class="studio-errors">' + esc(e.message) + '</div>';
+  }
 };
 
 window._wsBrandSave = async function(wsId) {
