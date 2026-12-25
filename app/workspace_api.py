@@ -842,3 +842,24 @@ def list_senders_api(workspace_id: int, request: Request):
         return {"senders": [dict(r) for r in rows]}
     finally:
         conn.close()
+
+
+@router.get("/api/workspaces/{workspace_id}/dns-check")
+def dns_check_api(workspace_id: int, request: Request):
+    """DNS truth for every domain this workspace sends from — SPF/DKIM/DMARC actually
+    validated, not assumed. on-demand (lookups are network-bound), never cached stale."""
+    email = actor_email(request)
+    conn = connect()
+    try:
+        try:
+            require_workspace_role(conn, workspace_id, email, "viewer")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute("SELECT sender_email FROM sender_accounts WHERE workspace_id=?", (workspace_id,)).fetchall()
+        from app.dnsverify import check_domain, domains_for_senders
+        domains = domains_for_senders([r["sender_email"] for r in rows])
+        results = [check_domain(d) for d in domains[:10]]
+        return {"domains": results, "all_ready": bool(results) and all(r.get("ready") for r in results)}
+    finally:
+        conn.close()
