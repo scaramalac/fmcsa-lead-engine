@@ -5140,12 +5140,12 @@ def enqueue_due_enrollment_steps(batch: int = 25) -> dict:
             scheduled = iso_z(datetime.utcnow().replace(microsecond=0) + timedelta(seconds=random.randint(30, 120) + out["enqueued"] * random.randint(15, 40)))
             lid = logical_step_id(dot, seq_id, step_order)
             cur_ins = conn.execute(
-                """INSERT INTO send_queue(dot_number,template_id,sequence_id,step_order,recipient,subject,body,status,scheduled_at,attempts,error,created_at,updated_at,logical_id,sender_account_id)
-                   SELECT ?,?,?,?,?,?,?,'pending',?,0,'',?,?,?,?
+                """INSERT INTO send_queue(dot_number,template_id,sequence_id,step_order,recipient,subject,body,status,scheduled_at,attempts,error,created_at,updated_at,logical_id,sender_account_id,campaign_id)
+                   SELECT ?,?,?,?,?,?,?,'pending',?,0,'',?,?,?,?,?
                    WHERE NOT EXISTS (SELECT 1 FROM send_queue sq WHERE sq.logical_id=? AND sq.status IN ('pending','processing','uncertain'))
                      AND NOT EXISTS (SELECT 1 FROM send_attempts sa WHERE sa.logical_id=? AND (sa.outcome='accepted' OR sa.finished_at IS NULL))""",
                 (dot, variant_id, seq_id, step_order, recipient, subject, body, scheduled, ts, ts, lid,
-                 int(decision["sender_account_id"]), lid, lid),
+                 int(decision["sender_account_id"]), int(enr["campaign_id"]), lid, lid),
             )
             if cur_ins.rowcount < 1:
                 # the logical step already has evidence — repair advancement instead of churning.
