@@ -2817,6 +2817,7 @@ window.loadPostmaster = loadPostmaster;
             + (window._isAdmin
                ? '<button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._wsDuplicateCampaign(' + c.id + ')">duplicate</button>'
                + '<button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._wsFillPipeline(' + c.id + ')">fill pipeline</button>'
+               + '<button class="button secondary" style="padding:2px 8px;font-size:11px" title="automatically keep the pipeline topped up from the registry, biggest fleets first, sized to warmup-effective sending capacity" onclick="window._wsAutofillToggle(' + c.id + ',' + (c.audience_autofill ? '0' : '1') + ')">' + (c.audience_autofill ? 'autofill on' : 'autofill off') + '</button>'
                + (c.lifecycle === 'active' ? '<button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._wsPauseCampaign(' + c.id + ')">pause</button>' : '')
                + (c.lifecycle === 'paused' || c.lifecycle === 'active' ? '<button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._wsArchiveCampaign(' + c.id + ')">archive</button>' : '')
                + (c.lifecycle === 'archived' ? '<button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._wsRestoreCampaign(' + c.id + ')">restore to draft</button>' : '')
@@ -5032,5 +5033,24 @@ window._wsCreateSave = async function() {
   } catch (e) {
     if (errHost) errHost.textContent = 'creation failed — network error';
   }
+};
+
+// audience autofill toggle — biggest-first pipeline filling on the worker cadence
+window._wsAutofillToggle = async function(campaignId, enable) {
+  try {
+    const r = await fetchJson('/api/campaigns/' + campaignId + '/audience-autofill', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: !!enable, min_trucks: 50 }),
+    });
+    showToast(r.audience_autofill
+      ? 'Autofill on — the pipeline tops itself up biggest-first as capacity grows (enrollment only, never sends)'
+      : 'Autofill off — pipeline stays as-is');
+    const panel = document.getElementById('campaignsPanel') || document.body;
+    if (window.renderCampaigns) { /* re-render through the canonical entry */
+      try { window.renderCampaigns(); } catch (e) {}
+    } else {
+      window.location.reload();
+    }
+  } catch (e) { showToast(e.message); }
 };
 

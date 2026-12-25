@@ -47,3 +47,11 @@ Once mailboxes exist, everything else is self-service in the portal:
 
 - DNS verification automation (readiness check that SPF/DKIM actually validate)
 - Placement probe coverage for the new domain once sending begins
+
+## Pipeline autofill (added Dec 25)
+
+Once the cybersecurity campaign exists and is active, turn on **autofill** from the
+campaign row in the workspace panel ("autofill off" → "autofill on"). The worker then
+keeps the pipeline topped up automatically — biggest fleets first, sized to
+warmup-effective sending capacity (30 pipeline days), enrollment only, never sends.
+No manual button pressing needed as the ramp grows.

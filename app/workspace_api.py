@@ -77,7 +77,7 @@ def list_workspaces(request: Request):
         memberships = _memberships(conn, email)
         for m in memberships:
             camps = conn.execute(
-                """SELECT c.id, c.name, l.lifecycle, l.sending_enabled, l.auto_enroll_enabled, l.purpose,
+                """SELECT c.id, c.name, l.lifecycle, l.sending_enabled, l.auto_enroll_enabled, l.purpose, l.audience_autofill, l.audience_min_trucks,
                           (SELECT count(*) FROM enrollments e WHERE e.campaign_id=c.id AND e.status='active') active_enrollments
                    FROM campaigns c JOIN campaign_workspace_link l ON l.campaign_id=c.id
                    WHERE l.workspace_id=? ORDER BY c.id""",
@@ -470,6 +470,111 @@ def wizard_preview_api(campaign_id: int, step_order: int, request: Request):
         conn.close()
 
 
+def workspace_sender_capacity(conn, workspace_id: int) -> int:
+    """Warmup-effective daily capacity of a workspace's enabled senders — the honest
+    measure of what the operation can actually work today, not the nominal ceiling."""
+    cap = 0
+    try:
+        conn.row_factory = sqlite3.Row
+        from app.ses import effective_daily_cap
+        for r in conn.execute("SELECT daily_limit, enabled, warmup_enabled, ramp_start, created_at FROM sender_accounts WHERE workspace_id=? AND enabled=1", (workspace_id,)).fetchall():
+            cap += effective_daily_cap(dict(r))
+    except Exception:
+        # fixture/legacy schemas without warmup columns fall back to nominal limits
+        try:
+            for r in conn.execute("SELECT daily_limit FROM sender_accounts WHERE workspace_id=? AND enabled=1", (workspace_id,)).fetchall():
+                cap += int((r["daily_limit"] if hasattr(r, "keys") else r[0]) or 0)
+        except Exception:
+            cap = 0
+    return cap
+
+
+def fill_audience(conn, campaign_id: int, workspace_id: int, min_trucks: int = 50, max_rows: int = 100000) -> dict:
+    """Biggest-fleets-first pipeline fill — extracted so both the manual endpoint and the
+    automatic top-up worker share exactly one implementation. enrollment only, never sends.
+    requires the registry already attached as 'fmcsa' by the caller."""
+    cap = workspace_sender_capacity(conn, workspace_id)
+    tranche = max(200, cap * 30)
+    tranche = min(tranche, max_rows)
+    already = int(conn.execute("SELECT count(*) FROM enrollments WHERE campaign_id=?", (campaign_id,)).fetchone()[0] or 0)
+    remaining = max(0, tranche - already)
+    inserted = 0
+    if remaining:
+        ts = now_iso()
+        supp_sql = ""
+        try:
+            conn.execute("SELECT 1 FROM suppressions LIMIT 1")
+            supp_sql = " AND NOT EXISTS(SELECT 1 FROM suppressions s WHERE lower(s.email)=lower(l.email_address))"
+        except Exception:
+            pass
+        rows_out = conn.execute(
+            """
+            SELECT l.dot_number, l.email_address, l.power_units FROM fmcsa.leads l
+            WHERE l.power_units >= ? AND l.email_address IS NOT NULL AND l.email_address != ''
+              AND NOT EXISTS(SELECT 1 FROM enrollments e WHERE e.campaign_id=? AND e.dot_number=l.dot_number)
+            """ + supp_sql + """
+            ORDER BY l.power_units DESC, l.dot_number ASC
+            LIMIT ?
+            """,
+            (int(min_trucks), campaign_id, remaining),
+        ).fetchall()
+        for r in rows_out:
+            try:
+                conn.execute(
+                    "INSERT OR IGNORE INTO enrollments(workspace_id,campaign_id,dot_number,contact_email,status,enrolled_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+                    (workspace_id, campaign_id, r["dot_number"], (r["email_address"] or "").lower(), "active", ts, ts),
+                )
+                inserted += 1
+            except Exception:
+                pass
+        conn.commit()
+    total = int(conn.execute("SELECT count(*) FROM enrollments WHERE campaign_id=?", (campaign_id,)).fetchone()[0] or 0)
+    return {"inserted": inserted, "total_enrolled": total, "tranche": tranche, "capacity_per_day": cap}
+
+
+def auto_fill_due_campaigns(conn_factory=None) -> dict:
+    """Stan's spec: the pipeline auto-fills based on sending capability — no manual button
+    needed. runs on the worker cadence; for every campaign whose workspace link wants
+    automatic enrollment AND is live, top up to the capacity-proportional tranche using
+    the campaign's audience floor. no-op when the tranche is full or nothing qualifies."""
+    if conn_factory is None:
+        conn_factory = connect
+    results = []
+    conn = conn_factory()
+    try:
+        conn.row_factory = sqlite3.Row
+        # audience_autofill is deliberately NOT auto_enroll_enabled: the legacy recruiting
+        # engine already reads the latter, and production campaign 1 runs live with it —
+        # filling that pipeline with 50+ truck mega-fleets would corrupt it. this machinery
+        # only acts on campaigns explicitly opted into biggest-first audience autofill.
+        try:
+            links = conn.execute(
+                "SELECT campaign_id, workspace_id, audience_min_trucks FROM campaign_workspace_link WHERE audience_autofill=1 AND lifecycle='active'"
+            ).fetchall()
+        except Exception:
+            return {"filled": [], "note": "link schema not ready"}
+        if not links:
+            return {"filled": []}
+        from pathlib import Path as _P
+        fmcsa_path = _P(str(FMCSA_DB_PATH))
+        if not fmcsa_path.is_absolute():
+            fmcsa_path = _P(__file__).resolve().parent.parent / str(FMCSA_DB_PATH)
+        if not fmcsa_path.exists():
+            return {"filled": [], "note": "registry not built"}
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(fmcsa_path),))
+        for link in links:
+            try:
+                min_trucks = int(link["audience_min_trucks"] or 50) if "audience_min_trucks" in link.keys() else 50
+                r = fill_audience(conn, int(link["campaign_id"]), int(link["workspace_id"]), min_trucks=min_trucks)
+                if r["inserted"]:
+                    results.append({"campaign_id": int(link["campaign_id"]), **r})
+            except Exception:
+                continue
+    finally:
+        conn.close()
+    return {"filled": results}
+
+
 @router.post("/api/campaigns/{campaign_id}/audience-fill")
 def audience_fill_api(campaign_id: int, request: Request, min_trucks: int = 50, max_rows: int = 100000):
     """Fill the campaign pipeline from the registry, biggest fleets first — enrollment
@@ -494,53 +599,40 @@ def audience_fill_api(campaign_id: int, request: Request, min_trucks: int = 50, 
             raise HTTPException(status_code=503, detail="registry not built")
         conn.execute("ATTACH DATABASE ? AS fmcsa", (str(fmcsa_path),))
         wid = int(link["workspace_id"])
-        # capacity-proportional tranche: 30 pipeline days at the workspace's own sender
-        # capacity, floor of 200 so an unconfigured workspace can still build its reviewable
-        # pipeline — enrollment is not sending, and nothing sends while unconfigured.
-        cap = 0
-        try:
-            for r in conn.execute("SELECT daily_limit, enabled FROM sender_accounts WHERE workspace_id=? AND enabled=1", (wid,)).fetchall():
-                cap += int(r["daily_limit"] or 0)
-        except Exception:
-            cap = 0
-        tranche = max(200, cap * 30)
-        tranche = min(tranche, max_rows)
-        already = int(conn.execute("SELECT count(*) FROM enrollments WHERE campaign_id=?", (campaign_id,)).fetchone()[0] or 0)
-        remaining = max(0, tranche - already)
-        inserted = 0
-        if remaining:
-            ts = now_iso()
-            supp_sql = ""
-            try:
-                conn.execute("SELECT 1 FROM suppressions LIMIT 1")
-                supp_sql = " AND NOT EXISTS(SELECT 1 FROM suppressions s WHERE lower(s.email)=lower(l.email_address))"
-            except Exception:
-                pass
-            rows_out = conn.execute(
-                """
-                SELECT l.dot_number, l.email_address, l.power_units FROM fmcsa.leads l
-                WHERE l.power_units >= ? AND l.email_address IS NOT NULL AND l.email_address != ''
-                  AND NOT EXISTS(SELECT 1 FROM enrollments e WHERE e.campaign_id=? AND e.dot_number=l.dot_number)
-                """ + supp_sql + """
-                ORDER BY l.power_units DESC, l.dot_number ASC
-                LIMIT ?
-                """,
-                (int(min_trucks), campaign_id, remaining),
-            ).fetchall()
-            for r in rows_out:
-                try:
-                    conn.execute(
-                        "INSERT OR IGNORE INTO enrollments(workspace_id,campaign_id,dot_number,contact_email,status,enrolled_at,updated_at) VALUES(?,?,?,?,?,?,?)",
-                        (wid, campaign_id, r["dot_number"], (r["email_address"] or "").lower(), "active", ts, ts),
-                    )
-                    inserted += 1
-                except Exception:
-                    pass
-            conn.commit()
-        total = int(conn.execute("SELECT count(*) FROM enrollments WHERE campaign_id=?", (campaign_id,)).fetchone()[0] or 0)
-        return {"ok": True, "inserted": inserted, "total_enrolled": total, "tranche": tranche,
-                "capacity_per_day": cap, "min_trucks": int(min_trucks),
+        # one shared implementation with the automatic worker fill — never diverge.
+        r = fill_audience(conn, campaign_id, wid, min_trucks=min_trucks, max_rows=max_rows)
+        return {"ok": True, "inserted": r["inserted"], "total_enrolled": r["total_enrolled"], "tranche": r["tranche"],
+                "capacity_per_day": r["capacity_per_day"], "min_trucks": int(min_trucks),
                 "note": "enrollment only — nothing sends until senders are configured, the campaign is approved and sending is enabled"}
+    finally:
+        conn.close()
+
+
+@router.post("/api/campaigns/{campaign_id}/audience-autofill")
+def audience_autofill_config_api(campaign_id: int, request: Request, payload: dict):
+    """Opt a campaign into/out of automatic biggest-first pipeline filling. deliberately
+    separate from auto_enroll_enabled (the legacy recruiting engine reads that one).
+    enrollment only — never sends."""
+    email = actor_email(request)
+    conn = connect()
+    try:
+        link = conn.execute("SELECT workspace_id FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
+        if not link:
+            raise HTTPException(status_code=404, detail="campaign not found")
+        wid = int(link["workspace_id"])
+        try:
+            require_workspace_role(conn, wid, email, "owner")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        enabled = 1 if payload.get("enabled") else 0
+        min_trucks = max(1, min(50000, int(payload.get("min_trucks") or 50)))
+        conn.execute(
+            "UPDATE campaign_workspace_link SET audience_autofill=?, audience_min_trucks=?, updated_at=? WHERE campaign_id=?",
+            (enabled, min_trucks, now_iso(), campaign_id),
+        )
+        conn.commit()
+        log_audit(conn, email, "campaign.autofill_on" if enabled else "campaign.autofill_off", "campaign", campaign_id, workspace_id=wid, detail=f"min_trucks={min_trucks}")
+        return {"ok": True, "campaign_id": campaign_id, "audience_autofill": bool(enabled), "min_trucks": min_trucks}
     finally:
         conn.close()
 
