@@ -6991,17 +6991,6 @@ async def staggered_sender_loop() -> None:
             await asyncio.to_thread(process_send_queue, 3)
         except Exception as exc:
             _log_worker_error("process_send_queue", exc)
-        if time.time() - _last_auto_fill > 3600:
-            _last_auto_fill = time.time()
-            try:
-                # stan's spec: pipelines auto-fill based on sending capability — the manual
-                # button exists for immediacy, but no human should have to remember it.
-                def _auto_fill():
-                    from app.workspace_api import auto_fill_due_campaigns
-                    return auto_fill_due_campaigns()
-                await asyncio.to_thread(_auto_fill)
-            except Exception as exc:
-                _log_worker_error("auto_fill_campaigns", exc)
         if time.time() - _last_imap_poll > 60:
             _last_imap_poll = time.time()
             try:
@@ -7062,6 +7051,17 @@ async def staggered_sender_loop() -> None:
                 await asyncio.to_thread(_probes)
             except Exception:
                 pass
+            if time.time() - _last_auto_fill > 3600:
+                _last_auto_fill = time.time()
+                try:
+                    # stan's spec: pipelines auto-fill based on sending capability — the manual
+                    # button exists for immediacy, but no human should have to remember it.
+                    def _auto_fill():
+                        from app.workspace_api import auto_fill_due_campaigns
+                        return auto_fill_due_campaigns()
+                    await asyncio.to_thread(_auto_fill)
+                except Exception as exc:
+                    _log_worker_error("auto_fill_campaigns", exc)
             try:
                 def _escalate():
                     c = connect()
