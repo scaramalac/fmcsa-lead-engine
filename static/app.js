@@ -4786,6 +4786,36 @@ window._tagRemove = async function(emailAddr, tag) {
 
 
 
+
+// ---- DNS verification — SPF/DKIM/DMARC truth per sender domain ----
+window._wsDnsCheck = async function(wsId) {
+  const body = document.getElementById('sendersBody');
+  if (!body) return;
+  body.innerHTML = '<div class="muted" style="font-size:12px">querying DNS — a few seconds…</div>';
+  try {
+    const r = await fetchJson('/api/workspaces/' + wsId + '/dns-check');
+    const ds = r.domains || [];
+    if (!ds.length) {
+      body.innerHTML = '<div class="muted" style="font-size:12px">no senders yet — nothing to verify</div>';
+      return;
+    }
+    let html = '';
+    ds.forEach(d => {
+      const mark = (ok) => ok ? '<span style="color:#15803d">✓</span>' : '<span style="color:#b45309">✗</span>';
+      html += '<div style="border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:6px;font-size:12px">'
+        + '<strong>' + esc(d.domain) + '</strong> ' + (d.ready ? '<span style="color:#15803d">ready</span>' : '<span style="color:#b45309">not ready</span>')
+        + '<div style="margin-top:4px">' + mark(d.spf && d.spf.present) + ' SPF ' + (d.spf && d.spf.includes_google ? '<span class="muted">(google included)</span>' : '')
+        + '<br>' + mark(d.dkim && d.dkim.present) + ' DKIM ' + (d.dkim && !d.dkim.present ? '<span class="muted" style="font-size:10px">' + esc(d.dkim.note || '') + '</span>' : '')
+        + '<br>' + mark(d.dmarc && d.dmarc.present) + ' DMARC ' + (d.dmarc && d.dmarc.policy ? '<span class="muted">p=' + esc(d.dmarc.policy) + '</span>' : '') + '</div>'
+        + '</div>';
+    });
+    html += '<div style="margin-top:8px"><a href="#" onclick="window._wsSendersList(' + wsId + ');return false" style="font-size:11px">← back to sender list</a></div>';
+    body.innerHTML = html;
+  } catch (e) {
+    body.innerHTML = '<div class="studio-errors">' + esc(e.message) + '</div>';
+  }
+};
+
 // ---- workspace sender manager — onboard/monitor sending mailboxes (owner only) ----
 window._wsSenders = async function(wsId) {
   let host = document.getElementById('studioModal');
@@ -4806,7 +4836,7 @@ window._wsSenders = async function(wsId) {
     + '<input id="sndLimit" type="number" class="studio-input" style="width:110px" placeholder="daily limit" value="40">'
     + '</div>'
     + '<div id="studioErrors" class="studio-errors"></div>'
-    + '<div class="studio-foot"><span></span><button class="button primary" onclick="window._wsSenderAdd(' + wsId + ')">add sender</button></div>'
+    + '<div class="studio-foot"><button class="button secondary" onclick="window._wsDnsCheck(' + wsId + ')">verify DNS</button><button class="button primary" onclick="window._wsSenderAdd(' + wsId + ')">add sender</button></div>'
     + '</div>';
   window._wsSendersList(wsId);
 };
