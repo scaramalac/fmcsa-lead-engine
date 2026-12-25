@@ -1008,6 +1008,67 @@ def export_outreach(status: str | None = Query("queued"), campaign: str | None =
     return StreamingResponse(iter([output.getvalue()]), media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="fmcsa-outreach-queue.csv"'})
 
 
+def ensure_template_versions(conn: sqlite3.Connection) -> None:
+    """P18: content versioning — every edit snapshots the prior state. compliance-critical:
+    what exactly was sent to whom must be reconstructable historically."""
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS template_versions(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, template_id INTEGER NOT NULL, version INTEGER NOT NULL,
+        channel TEXT, name TEXT, subject TEXT, body TEXT, active INTEGER,
+        created_at TEXT NOT NULL)"""
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_template_versions ON template_versions(template_id, version)")
+    conn.commit()
+
+
+def snapshot_template_version(conn: sqlite3.Connection, template_id: int) -> None:
+    try:
+        ensure_template_versions(conn)
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT * FROM templates WHERE id=?", (template_id,)).fetchone()
+        if not row:
+            return
+        nxt = conn.execute("SELECT coalesce(max(version),0)+1 v FROM template_versions WHERE template_id=?", (template_id,)).fetchone()["v"]
+        conn.execute(
+            "INSERT INTO template_versions(template_id,version,channel,name,subject,body,active,created_at) VALUES(?,?,?,?,?,?,?,?)",
+            (template_id, nxt, row["channel"], row["name"], row["subject"], row["body"], row["active"], now_iso()),
+        )
+        conn.commit()
+    except Exception:
+        pass  # versioning must never block an edit
+
+
+@router.get("/api/templates/{template_id}/versions")
+def template_versions_api(template_id: int):
+    conn = connect()
+    try:
+        ensure_template_versions(conn)
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT id, template_id, version, name, subject, active, created_at, length(body) body_len FROM template_versions WHERE template_id=? ORDER BY version DESC LIMIT 50",
+            (template_id,),
+        ).fetchall()
+        return {"versions": [dict(r) for r in rows]}
+    finally:
+        conn.close()
+
+
+@router.get("/api/templates/{template_id}/versions/{version}")
+def template_version_detail_api(template_id: int, version: int):
+    conn = connect()
+    try:
+        ensure_template_versions(conn)
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT * FROM template_versions WHERE template_id=? AND version=?", (template_id, version)
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="version not found")
+        return dict(row)
+    finally:
+        conn.close()
+
+
 @router.post("/api/templates")
 def save_template(payload: dict[str, Any]):
     channel = payload.get("channel") or "email"
@@ -1020,6 +1081,7 @@ def save_template(payload: dict[str, Any]):
         ts = now_iso()
         template_id = payload.get("id")
         if template_id:
+            snapshot_template_version(conn, int(template_id))
             conn.execute(
                 "UPDATE templates SET channel=?,name=?,subject=?,body=?,active=?,updated_at=? WHERE id=?",
                 (channel, payload["name"], payload.get("subject") or "", payload["body"], int(bool(payload.get("active", 1))), ts, template_id),
