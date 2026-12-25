@@ -890,10 +890,19 @@ def list_senders_api(workspace_id: int, request: Request):
             raise HTTPException(status_code=403, detail=str(exc))
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
-            "SELECT id, label, sender_email, sender_name, reply_to, daily_limit, enabled, created_at FROM sender_accounts WHERE workspace_id=? ORDER BY id",
+            "SELECT id, label, sender_email, sender_name, reply_to, daily_limit, enabled, warmup_enabled, ramp_start, created_at FROM sender_accounts WHERE workspace_id=? ORDER BY id",
             (workspace_id,),
         ).fetchall()
-        return {"senders": [dict(r) for r in rows]}
+        # surface warmup truth so operators can watch the ramp instead of guessing:
+        # today's effective cap per sender.
+        from app.ses import effective_daily_cap
+        senders = []
+        for r in rows:
+            d = dict(r)
+            d["effective_cap"] = effective_daily_cap(d) if d.get("enabled") else 0
+            d.pop("warmup_enabled", None)  # internal mechanics; the cap is the actionable truth
+            senders.append(d)
+        return {"senders": senders}
     finally:
         conn.close()
 
