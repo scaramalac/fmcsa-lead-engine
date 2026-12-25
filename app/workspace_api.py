@@ -744,3 +744,101 @@ def workspace_readiness_api(workspace_id: int, request: Request):
         }
     finally:
         conn.close()
+
+
+def _valid_email(e: str) -> bool:
+    import re
+    return bool(re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", (e or "").strip()))
+
+
+@router.post("/api/workspaces/{workspace_id}/senders")
+def add_sender_api(workspace_id: int, payload: dict, request: Request):
+    """Onboard a sending mailbox into this workspace. owner-only — sender identity is
+    a compliance-critical resource. the app password is write-only: never returned by any endpoint."""
+    email = actor_email(request)
+    conn = connect()
+    try:
+        try:
+            require_workspace_role(conn, workspace_id, email, "owner")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        sender = (payload.get("sender_email") or "").strip().lower()
+        if not _valid_email(sender):
+            raise HTTPException(status_code=400, detail="valid sender_email required")
+        app_password = (payload.get("app_password") or "").strip()
+        if not app_password:
+            raise HTTPException(status_code=400, detail="app_password required — the mailbox's Google app password")
+        daily = payload.get("daily_limit")
+        try:
+            daily = max(0, min(500, int(daily if daily is not None else 40)))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="daily_limit must be a number 0-500")
+        existing = conn.execute("SELECT id, workspace_id FROM sender_accounts WHERE sender_email=?", (sender,)).fetchone()
+        if existing:
+            raise HTTPException(status_code=409, detail="sender already exists — reassignment is a separate deliberate action")
+        conn.execute(
+            """INSERT INTO sender_accounts(label, sender_email, sender_name, smtp_username, app_password, reply_to, daily_limit, enabled, workspace_id, created_at)
+               VALUES(?,?,?,?,?,?,?,0,?,datetime('now'))""",
+            (
+                (payload.get("label") or "").strip()[:120],
+                sender,
+                (payload.get("sender_name") or "").strip()[:120],
+                (payload.get("smtp_username") or sender).strip(),
+                app_password,
+                (payload.get("reply_to") or sender).strip(),
+                daily,
+                workspace_id,
+            ),
+        )
+        conn.commit()
+        new_id = conn.execute("SELECT id FROM sender_accounts WHERE sender_email=?", (sender,)).fetchone()["id"]
+        log_audit(conn, email, "sender.add", "sender", new_id, workspace_id=workspace_id,
+                  detail={"sender_email": sender, "daily_limit": daily, "note": "created disabled — enable after DNS/warmup verification"})
+        return {"ok": True, "sender_id": new_id, "enabled": False,
+                "note": "created DISABLED — verify DNS and enable deliberately; new domains need warmup"}
+    finally:
+        conn.close()
+
+
+@router.post("/api/workspaces/{workspace_id}/senders/{sender_id}/toggle")
+def toggle_sender_api(workspace_id: int, sender_id: int, request: Request):
+    """Enable/disable a workspace sender. enabling is a deliberate compliance action —
+    disabled senders contribute zero capacity everywhere (P02 semantics)."""
+    email = actor_email(request)
+    conn = connect()
+    try:
+        try:
+            require_workspace_role(conn, workspace_id, email, "owner")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        conn.row_factory = sqlite3.Row
+        row = conn.execute("SELECT id, enabled, workspace_id FROM sender_accounts WHERE id=?", (sender_id,)).fetchone()
+        if not row or int(row["workspace_id"] or 0) != workspace_id:
+            raise HTTPException(status_code=404, detail="sender not found in this workspace")
+        new_state = 0 if int(row["enabled"] or 0) else 1
+        conn.execute("UPDATE sender_accounts SET enabled=? WHERE id=?", (new_state, sender_id))
+        conn.commit()
+        log_audit(conn, email, "sender.enable" if new_state else "sender.disable", "sender", sender_id, workspace_id=workspace_id)
+        return {"ok": True, "sender_id": sender_id, "enabled": bool(new_state)}
+    finally:
+        conn.close()
+
+
+@router.get("/api/workspaces/{workspace_id}/senders")
+def list_senders_api(workspace_id: int, request: Request):
+    """Workspace sender inventory — secrets never included."""
+    email = actor_email(request)
+    conn = connect()
+    try:
+        try:
+            require_workspace_role(conn, workspace_id, email, "viewer")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT id, label, sender_email, sender_name, reply_to, daily_limit, enabled, created_at FROM sender_accounts WHERE workspace_id=? ORDER BY id",
+            (workspace_id,),
+        ).fetchall()
+        return {"senders": [dict(r) for r in rows]}
+    finally:
+        conn.close()
