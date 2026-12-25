@@ -89,6 +89,48 @@ def list_workspaces(request: Request):
         conn.close()
 
 
+@router.post("/api/workspaces")
+def create_workspace_api(payload: dict, request: Request):
+    """P16/P20 foundation: self-service workspace provisioning. any authenticated operator
+    can create a business workspace — they become its owner. born DISABLED and unconfigured:
+    safety invariants are structural, not courtesy. slug is immutable once chosen."""
+    import re as _re
+    email = actor_email(request)
+    if not email:
+        raise HTTPException(status_code=401, detail="authentication required")
+    conn = connect()
+    try:
+        ensure_workspace_schema(conn)
+        name = (payload.get("name") or "").strip()[:120]
+        if len(name) < 2:
+            raise HTTPException(status_code=400, detail="workspace name required (2+ characters)")
+        slug = (payload.get("slug") or "").strip().lower() or _re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+        if not _re.match(r"^[a-z][a-z0-9-]{1,60}$", slug):
+            raise HTTPException(status_code=400, detail="slug must be 2-61 chars, lowercase letters/digits/dashes, starting with a letter")
+        if slug in ("truck-provider", "cybersecurity", "admin", "system", "api"):
+            raise HTTPException(status_code=409, detail="slug reserved")
+        existing = conn.execute("SELECT id FROM workspaces WHERE slug=?", (slug,)).fetchone()
+        if existing:
+            raise HTTPException(status_code=409, detail="slug already taken")
+        ts = now_iso()
+        cur = conn.execute(
+            "INSERT INTO workspaces(slug,name,brand_label,status,visual_color,configured,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+            (slug, name, name, "disabled", "#6b7280", 0, ts, ts),
+        )
+        wsid = int(cur.lastrowid)
+        conn.execute(
+            "INSERT INTO workspace_memberships(workspace_id,user_email,role,created_at) VALUES(?,?,?,?)",
+            (wsid, email, "owner", ts),
+        )
+        conn.commit()
+        log_audit(conn, email, "workspace.create", "workspace", wsid, workspace_id=wsid,
+                  detail={"slug": slug, "name": name, "note": "born disabled+unconfigured by structural default"})
+        return {"workspace_id": wsid, "slug": slug, "status": "disabled", "configured": False,
+                "note": "born disabled — configure senders, brand and templates, then activate deliberately"}
+    finally:
+        conn.close()
+
+
 @router.post("/api/workspaces/{workspace_id}/brand")
 def update_workspace_brand_api(workspace_id: int, payload: dict[str, Any], request: Request):
     """P07: per-workspace brand identity — CAN-SPAM postal address, signature block, brand label.
