@@ -718,7 +718,11 @@ PURPOSE_POLICIES = {
         "call": {"regime": "affirmative_required", "note": "TCPA: affirmative consent required"},
     },
     "security services": {
-        "email": {"regime": "affirmative_required", "note": "no cross-purpose inference: recruiting contact never implies cybersecurity permission"},
+        # operator-confirmed regime (Stan, Dec 25): cyber outreach is cold B2B email to
+        # FMCSA-registered carriers — the same CAN-SPAM opt-out regime as recruiting.
+        # explicit withdrawal (unsubscribe/complaint) still hard-stops everywhere, and the
+        # cross-workspace frequency guard keeps the two businesses' mail spaced.
+        "email": {"regime": "opt_out", "note": "operator-confirmed opt-out regime: cold B2B outreach to public FMCSA listings, same as recruiting"},
         "sms": {"regime": "disabled", "note": "SMS off for cybersecurity per master prompt"},
         "call": {"regime": "disabled", "note": "calling off for cybersecurity per master prompt"},
     },

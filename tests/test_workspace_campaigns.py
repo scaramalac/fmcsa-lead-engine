@@ -291,24 +291,21 @@ def test_brand_aware_unsubscribe_pages():
     conn.close()
 
 
-def test_cybersecurity_requires_affirmative_evidence_recruiting_does_not(conn):
-    """B4: a public listing, shared audience or earlier recruiting contact provides NO
-    automatic cybersecurity permission; missing or ambiguous evidence blocks the route."""
+def test_cybersecurity_email_opt_out_regime_sms_still_disabled(conn):
+    """Operator-confirmed regime (Stan, Dec 25 — see PR discussion): cybersecurity email is
+    cold B2B outreach under the SAME CAN-SPAM opt-out regime as recruiting. withdrawal still
+    hard-stops everywhere; SMS/calling remain disabled for security services regardless."""
     ids = _setup_two(conn)
     cyber = ws.create_campaign(conn, ids["cybersecurity"], "Sec", "security services", "owner@example.test")
     recr = ws.create_campaign(conn, ids["truck-provider"], "Rec", "recruiting", "owner@example.test")
     conn.commit()
-    # cybersecurity email: blocked without evidence
+    # cybersecurity email: opt-out regime allows by policy, same as recruiting
     r = ws.evaluate_channel_authorization(conn, cyber, "email", "c@example.test")
-    assert not r["allow"] and r["evidence_state"] == "missing_blocked"
-    # ambiguous legacy evidence: blocked, held for review
-    r = ws.evaluate_channel_authorization(conn, cyber, "email", "c@example.test", {"affirmative_consent": "ambiguous"})
-    assert not r["allow"] and r["evidence_state"] == "ambiguous_blocked"
-    # documented affirmative evidence: allowed
-    r = ws.evaluate_channel_authorization(conn, cyber, "email", "c@example.test", {"affirmative_consent": {"documented": True}})
-    assert r["allow"]
-    # SMS/calling OFF for cybersecurity even WITH evidence
+    assert r["allow"] and r["regime"] == "opt_out"
+    # SMS/calling OFF for cybersecurity even WITH evidence — unchanged hard boundary
     r = ws.evaluate_channel_authorization(conn, cyber, "sms", "c@example.test", {"affirmative_consent": {"documented": True}})
+    assert not r["allow"] and r["regime"] == "disabled"
+    r = ws.evaluate_channel_authorization(conn, cyber, "call", "c@example.test", {"affirmative_consent": {"documented": True}})
     assert not r["allow"] and r["regime"] == "disabled"
     # recruiting email: opt-out regime allows by policy
     r = ws.evaluate_channel_authorization(conn, recr, "email", "c@example.test")
@@ -462,11 +459,13 @@ def test_prepare_campaign_submission_full_gate(conn):
     # draft campaign: not ready
     r = ws.prepare_campaign_submission(conn, e["enrollment_id"], step=1, recipient="c@x.test", subject="s", body="b")
     assert not r["ready"] and any(x["reason"] == "campaign_not_active" for x in r["reasons"])
-    # activate lifecycle + sending, but no affirmative evidence: authorization blocks
+    # activate lifecycle + sending: under the operator-confirmed opt-out regime (Dec 25)
+    # authorization passes — the remaining gates (workspace, suppression, frequency, sender
+    # ownership) are what the decision layer enforces for cyber
     conn.execute("UPDATE campaign_workspace_link SET lifecycle='active', sending_enabled=1 WHERE campaign_id=?", (cyber,))
     conn.commit()
     r = ws.prepare_campaign_submission(conn, e["enrollment_id"], step=1, recipient="c@x.test", subject="s", body="b")
-    assert not r["ready"] and any(x["reason"] == "authorization_blocked" for x in r["reasons"])
+    assert r["ready"] and r["sender_account_id"] == sec_sid
     # recruiting campaign: opt-out regime passes authorization
     recr = ws.create_campaign(conn, ids["truck-provider"], "R", "recruiting", "owner@example.test")
     tp_sid = conn.execute("SELECT id FROM sender_accounts WHERE sender_email='a@tp.example.test'").fetchone()["id"]
