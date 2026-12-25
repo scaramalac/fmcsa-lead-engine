@@ -862,9 +862,15 @@ def add_sender_api(workspace_id: int, payload: dict, request: Request):
 
 
 @router.post("/api/workspaces/{workspace_id}/senders/{sender_id}/toggle")
-def toggle_sender_api(workspace_id: int, sender_id: int, request: Request):
+def toggle_sender_api(workspace_id: int, sender_id: int, request: Request, payload: dict | None = None):
     """Enable/disable a workspace sender. enabling is a deliberate compliance action —
-    disabled senders contribute zero capacity everywhere (P02 semantics)."""
+    disabled senders contribute zero capacity everywhere (P02 semantics).
+
+    P16 anti-abuse gate: enabling requires the sender domain to actually publish SPF.
+    No legitimate Google Workspace sender lacks it, and enabling without it guarantees
+    spam-folder placement or worse. DKIM/DMARC gaps are surfaced as warnings (they hurt
+    reputation but don't make delivery impossible). force=true in the payload overrides
+    for deliberate edge cases — audit-logged, never silent."""
     email = actor_email(request)
     conn = connect()
     try:
@@ -873,10 +879,29 @@ def toggle_sender_api(workspace_id: int, sender_id: int, request: Request):
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc))
         conn.row_factory = sqlite3.Row
-        row = conn.execute("SELECT id, enabled, workspace_id FROM sender_accounts WHERE id=?", (sender_id,)).fetchone()
+        row = conn.execute("SELECT id, enabled, workspace_id, sender_email FROM sender_accounts WHERE id=?", (sender_id,)).fetchone()
         if not row or int(row["workspace_id"] or 0) != workspace_id:
             raise HTTPException(status_code=404, detail="sender not found in this workspace")
         new_state = 0 if int(row["enabled"] or 0) else 1
+        dns_warnings = []
+        if new_state:
+            force = bool((payload or {}).get("force"))
+            try:
+                from app.dnsverify import check_domain
+                domain = (row["sender_email"] or "").split("@")[-1]
+                dns = check_domain(domain)
+            except Exception as exc:
+                dns = {"error": str(exc)[:120], "spf": {"present": False}, "dkim": {"present": False}, "dmarc": {"present": False}}
+            spf_ok = bool((dns.get("spf") or {}).get("present"))
+            if not spf_ok and not force:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"cannot enable: no SPF record found for {domain} — publish 'v=spf1 include:_spf.google.com ~all' first, verify with the DNS check, then enable. (force=true overrides, audit-logged)")
+            if not spf_ok and force:
+                log_audit(conn, email, "sender.enable_forced_no_spf", "sender", sender_id, workspace_id=workspace_id, detail=domain)
+            for key, label in (("dkim", "DKIM"), ("dmarc", "DMARC")):
+                if not (dns.get(key) or {}).get("present"):
+                    dns_warnings.append(f"{label} not found for {domain} — reputation suffers without it")
         if new_state:
             # first activation starts the warmup clock — never before, so a sender
             # created weeks ago but enabled today still ramps from 8/day. ramp_start
@@ -890,7 +915,7 @@ def toggle_sender_api(workspace_id: int, sender_id: int, request: Request):
             conn.execute("UPDATE sender_accounts SET enabled=0 WHERE id=?", (sender_id,))
         conn.commit()
         log_audit(conn, email, "sender.enable" if new_state else "sender.disable", "sender", sender_id, workspace_id=workspace_id)
-        return {"ok": True, "sender_id": sender_id, "enabled": bool(new_state)}
+        return {"ok": True, "sender_id": sender_id, "enabled": bool(new_state), "dns_warnings": dns_warnings}
     finally:
         conn.close()
 

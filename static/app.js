@@ -4916,7 +4916,8 @@ window._wsSenderAdd = async function(wsId) {
 window._wsSenderToggle = async function(wsId, senderId) {
   try {
     const r = await fetchJson('/api/workspaces/' + wsId + '/senders/' + senderId + '/toggle', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' });
-    showToast(r.enabled ? 'Sender enabled — it now contributes sending capacity' : 'Sender disabled — zero capacity');
+    const warns = (r.dns_warnings || []).length ? ' — heads-up: ' + r.dns_warnings.join('; ') : '';
+    showToast((r.enabled ? 'Sender enabled — warmup starts at 8/day and climbs automatically' : 'Sender disabled — zero capacity') + warns);
     window._wsSendersList(wsId);
   } catch (e) { showToast(e.message); }
 };

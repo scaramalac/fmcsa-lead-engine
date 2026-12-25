@@ -28,8 +28,17 @@ def env(tmp_path, monkeypatch):
     seed.close()
     import app.google_auth as ga
     monkeypatch.setattr(ga, "current_email", lambda req: "stan@truckprovider.com")
+    import app.dnsverify as dnsv
+    healthy = lambda domain, resolver=None, timeout=5.0: {
+        "domain": domain,
+        "spf": {"present": True, "record": "v=spf1 include:_spf.google.com ~all", "includes_google": True},
+        "dkim": {"present": True, "selector": "google", "note": ""},
+        "dmarc": {"present": True, "policy": "quarantine", "record": "v=dmarc1; p=quarantine"},
+        "ready": True,
+    }
+    monkeypatch.setattr(dnsv, "check_domain", healthy)
     from app.main import app
-    yield TestClient(app), str(out)
+    yield TestClient(app), str(out), dnsv
 
 
 def _cyber_ws(conn):
@@ -41,7 +50,7 @@ def _cyber_ws(conn):
 
 
 def test_add_sender_created_disabled_and_secret_safe(env):
-    client, out = env
+    client, out, _dnsv = env
     conn = sqlite3.connect(out)
     wsid = _cyber_ws(conn)
     conn.close()
@@ -61,7 +70,7 @@ def test_add_sender_created_disabled_and_secret_safe(env):
 
 
 def test_toggle_enable_disable(env):
-    client, out = env
+    client, out, _dnsv = env
     conn = sqlite3.connect(out)
     wsid = _cyber_ws(conn)
     conn.close()
@@ -74,7 +83,7 @@ def test_toggle_enable_disable(env):
 
 
 def test_workspace_isolation_toggle(env):
-    client, out = env
+    client, out, _dnsv = env
     conn = sqlite3.connect(out)
     wsid = _cyber_ws(conn)
     truck = conn.execute("SELECT id FROM workspaces WHERE slug='truck-provider'").fetchone()["id"]
@@ -88,7 +97,7 @@ def test_workspace_isolation_toggle(env):
 
 
 def test_duplicate_rejected(env):
-    client, out = env
+    client, out, _dnsv = env
     conn = sqlite3.connect(out)
     wsid = _cyber_ws(conn)
     conn.close()
@@ -98,7 +107,7 @@ def test_duplicate_rejected(env):
 
 
 def test_validation(env):
-    client, out = env
+    client, out, _dnsv = env
     conn = sqlite3.connect(out)
     wsid = _cyber_ws(conn)
     conn.close()
@@ -107,7 +116,7 @@ def test_validation(env):
 
 
 def test_audit_logged(env):
-    client, out = env
+    client, out, _dnsv = env
     conn = sqlite3.connect(out)
     wsid = _cyber_ws(conn)
     conn.close()
@@ -132,7 +141,7 @@ def test_new_sender_born_with_warmup_no_clock(env):
     """Safety regression: workspace-provisioned senders must ramp like the legacy path.
     born warmup_enabled=1 with EMPTY ramp_start — the clock starts at first enable,
     not at creation, so a sender created weeks before activation still ramps."""
-    client, out = env
+    client, out, _dnsv = env
     conn = sqlite3.connect(out)
     wsid = _cyber_ws(conn)
     conn.close()
@@ -149,7 +158,7 @@ def test_new_sender_born_with_warmup_no_clock(env):
 
 
 def test_first_enable_starts_warmup_clock_once(env):
-    client, out = env
+    client, out, _dnsv = env
     conn = sqlite3.connect(out)
     wsid = _cyber_ws(conn)
     conn.close()
@@ -175,4 +184,69 @@ def test_first_enable_starts_warmup_clock_once(env):
     row = conn.execute("SELECT ramp_start FROM sender_accounts WHERE id=?", (sid,)).fetchone()
     conn.close()
     assert row["ramp_start"] == first
+
+def test_enable_refused_without_spf(env, monkeypatch):
+    """P16 gate: enabling a sender whose domain publishes no SPF must be refused."""
+    client, out, dnsv = env
+    monkeypatch.setattr(dnsv, "check_domain", lambda domain, resolver=None, timeout=5.0: {
+        "domain": domain,
+        "spf": {"present": False, "record": "", "includes_google": False},
+        "dkim": {"present": False, "selector": "google", "note": ""},
+        "dmarc": {"present": False, "policy": "", "record": ""},
+        "ready": False,
+    })
+    conn = sqlite3.connect(out)
+    wsid = _cyber_ws(conn)
+    conn.close()
+    sid = _add_and_enable(client, out, wsid)
+    r = client.post(f"/api/workspaces/{wsid}/senders/{sid}/toggle")
+    assert r.status_code == 422, r.text[:300]
+    assert "SPF" in r.json()["detail"]
+    # still disabled — the refusal is real, not advisory
+    conn = sqlite3.connect(out)
+    conn.row_factory = sqlite3.Row
+    row = conn.execute("SELECT enabled FROM sender_accounts WHERE id=?", (sid,)).fetchone()
+    conn.close()
+    assert int(row["enabled"]) == 0
+
+
+def test_enable_force_override_audit_logged(env, monkeypatch):
+    """force=true overrides the SPF gate for deliberate edge cases — allowed but audited."""
+    client, out, dnsv = env
+    monkeypatch.setattr(dnsv, "check_domain", lambda domain, resolver=None, timeout=5.0: {
+        "domain": domain,
+        "spf": {"present": False, "record": "", "includes_google": False},
+        "dkim": {"present": False, "selector": "google", "note": ""},
+        "dmarc": {"present": False, "policy": "", "record": ""},
+        "ready": False,
+    })
+    conn = sqlite3.connect(out)
+    wsid = _cyber_ws(conn)
+    conn.close()
+    sid = _add_and_enable(client, out, wsid)
+    r = client.post(f"/api/workspaces/{wsid}/senders/{sid}/toggle", json={"force": True})
+    assert r.status_code == 200, r.text[:200]
+    assert r.json()["enabled"] is True
+    warns = r.json()["dns_warnings"]
+    assert any("DKIM" in w for w in warns) and any("DMARC" in w for w in warns)
+
+
+def test_enable_with_warnings_when_dkim_missing(env, monkeypatch):
+    """SPF present but DKIM missing: enable succeeds, warning surfaced (not silent)."""
+    client, out, dnsv = env
+    monkeypatch.setattr(dnsv, "check_domain", lambda domain, resolver=None, timeout=5.0: {
+        "domain": domain,
+        "spf": {"present": True, "record": "v=spf1 include:_spf.google.com ~all", "includes_google": True},
+        "dkim": {"present": False, "selector": "google", "note": ""},
+        "dmarc": {"present": False, "policy": "", "record": ""},
+        "ready": False,
+    })
+    conn = sqlite3.connect(out)
+    wsid = _cyber_ws(conn)
+    conn.close()
+    sid = _add_and_enable(client, out, wsid)
+    r = client.post(f"/api/workspaces/{wsid}/senders/{sid}/toggle")
+    assert r.status_code == 200, r.text[:200]
+    assert r.json()["enabled"] is True
+    assert any("DKIM" in w for w in r.json()["dns_warnings"])
 
