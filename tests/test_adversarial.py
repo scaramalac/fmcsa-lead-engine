@@ -1307,10 +1307,13 @@ def test_delete_lead_blocklists_email(conn):
 def test_followups_prioritized_over_new_sequence_starts():
     """queue claim must pick in-flight follow-up steps before new first touches (Stan's rule)."""
     src = open("app/ses.py").read()
-    i = src.find("SELECT id FROM send_queue\n")
-    assert i > 0
-    seg = src[i:i + 250]
+    # the claim ordering policy lives in next_claimable_id (extracted for fair tenant
+    # scheduling); both its legacy fallback and the fair path must prioritize follow-ups.
+    i = src.find("def next_claimable_id")
+    assert i > 0, "claim ordering helper missing — follow-up prioritization unverifiable"
+    seg = src[i:i + 2200]
     assert "status='pending'" in seg and "step_order DESC" in seg, "claim does not prioritize follow-up steps — new starts can starve in-flight sequences"
+    assert src.count("step_order DESC") >= 2, "both the legacy fallback AND the fair path must carry the follow-up-first ordering"
 
 
 def test_no_public_resubscribe_path():
