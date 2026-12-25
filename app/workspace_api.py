@@ -507,6 +507,8 @@ def fill_audience(conn, campaign_id: int, workspace_id: int, min_trucks: int = 5
             supp_sql = " AND NOT EXISTS(SELECT 1 FROM suppressions s WHERE lower(s.email)=lower(l.email_address))"
         except Exception:
             pass
+        camp_row = conn.execute("SELECT sequence_id FROM campaigns WHERE id=?", (campaign_id,)).fetchone()
+        camp_seq = int(camp_row["sequence_id"]) if camp_row and camp_row["sequence_id"] else None
         rows_out = conn.execute(
             """
             SELECT l.dot_number, l.email_address, l.power_units FROM fmcsa.leads l
@@ -521,8 +523,8 @@ def fill_audience(conn, campaign_id: int, workspace_id: int, min_trucks: int = 5
         for r in rows_out:
             try:
                 conn.execute(
-                    "INSERT OR IGNORE INTO enrollments(workspace_id,campaign_id,dot_number,contact_email,status,enrolled_at,updated_at) VALUES(?,?,?,?,?,?,?)",
-                    (workspace_id, campaign_id, r["dot_number"], (r["email_address"] or "").lower(), "active", ts, ts),
+                    "INSERT OR IGNORE INTO enrollments(workspace_id,campaign_id,dot_number,contact_email,status,sequence_id,enrolled_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                    (workspace_id, campaign_id, r["dot_number"], (r["email_address"] or "").lower(), "active", camp_seq, ts, ts),
                 )
                 inserted += 1
             except Exception:

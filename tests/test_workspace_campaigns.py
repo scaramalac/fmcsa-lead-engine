@@ -19,6 +19,9 @@ def conn():
         next_follow_up TEXT, current_step INTEGER DEFAULT 0, owner TEXT DEFAULT '')""")
     c.execute("""CREATE TABLE sent_messages(id INTEGER PRIMARY KEY AUTOINCREMENT, recipient TEXT, sender_account_id INTEGER,
         status TEXT DEFAULT 'sent', created_at TEXT)""")
+    c.execute("""CREATE TABLE sequences(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, active INTEGER DEFAULT 1, created_at TEXT, updated_at TEXT)""")
+    c.execute("""CREATE TABLE sequence_steps(id INTEGER PRIMARY KEY AUTOINCREMENT, sequence_id INTEGER, step_order INTEGER,
+        delay_days INTEGER DEFAULT 0, channel TEXT DEFAULT 'email', template_id INTEGER)""")
     ws.ensure_workspace_schema(c)
     yield c
     c.close()
@@ -310,11 +313,16 @@ def test_cybersecurity_requires_affirmative_evidence_recruiting_does_not(conn):
 
 
 def test_cross_workspace_suppression_applies_to_both(conn):
-    conn.execute("CREATE TABLE suppression(email TEXT, kind TEXT DEFAULT 'email', value TEXT, reason TEXT)")
-    conn.execute("INSERT INTO suppression VALUES('c@example.test','email','c@example.test','complaint')")
+    # real evidence tables (the historical `suppression` table never existed in production —
+    # the original version of this test tested a placebo). complaints in the blocklist are global.
+    conn.execute("INSERT INTO blocklist(value,kind,reason,created_at) VALUES('c@example.test','email','complaint seed','2026-01-01')")
+    conn.execute("INSERT INTO unsubscribe_events(recipient,created_at) VALUES('u@example.test','2026-01-01')")
     conn.commit()
     r = ws.cross_workspace_suppression_check(conn, "c@example.test")
     assert r["blocked"] and r["scope"] == "global" and "complaint" in r["reason"]
+    # confirmed opt-outs are stop-all across both businesses
+    r = ws.cross_workspace_suppression_check(conn, "u@example.test")
+    assert r["blocked"] and r["scope"] == "global" and "opt-out" in r["reason"]
     r = ws.cross_workspace_suppression_check(conn, "clean@example.test")
     assert not r["blocked"]
 

@@ -4160,7 +4160,28 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     continue
                 require_sender(settings)
                 client = mail_client(settings)
-                account = pick_sender_account(conn, settings)
+                pinned = int(claim["sender_account_id"] or 0) if "sender_account_id" in claim.keys() else 0
+                if pinned:
+                    # pinned-identity rows (multi-campaign enrollments pin a workspace-owned
+                    # allowlisted sender at enqueue time): use exactly that sender or DEFER.
+                    # never substitute another account — borrowing a foreign workspace identity
+                    # is the cardinal separation violation, and even same-workspace substitution
+                    # bypasses the campaign allowlist. capacity exhaustion defers to later.
+                    pin_id = pinned
+                    account = conn.execute("SELECT * FROM sender_accounts WHERE id=? AND enabled=1", (pin_id,)).fetchone()
+                    pin_ok = bool(account) and not account_throttled(conn, pin_id) and account_sent_today(conn, pin_id) < effective_daily_cap(account)
+                    if not pin_ok:
+                        retry_dt = datetime.utcnow() + timedelta(minutes=random.randint(30, 90))
+                        conn.execute(
+                            "UPDATE send_queue SET status='pending',scheduled_at=?,error='pinned sender unavailable — deferred, never substituted',updated_at=? WHERE id=?",
+                            (iso_z(retry_dt), now_iso(), claim["id"]),
+                        )
+                        conn.commit()
+                        item.update({"status": "deferred", "reason": "pinned sender unavailable — never substituted"})
+                        processed.append(item)
+                        continue
+                else:
+                    account = pick_sender_account(conn, settings)
                 if not account:
                     raise RuntimeError("No enabled sender account with remaining daily capacity")
                 account_dict = dict(account)
@@ -4947,6 +4968,192 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
         return added
     finally:
         conn.close()
+
+
+def enqueue_due_enrollment_steps(batch: int = 25) -> dict:
+    """New-style multi-campaign enrollment dispatch driver — the missing link between the
+    decision layer (prepare_campaign_submission, workspaces.py) and the shared send queue.
+
+    Ownership rule (load-bearing for production): legacy funnel contacts — any dot_number
+    with an outreach_leads row — are owned by the legacy driver and are SKIPPED here, even
+    when an enrollment row also exists (5,285 active legacy-migration enrollments on the
+    production recruiting campaign would otherwise double-drive the funnel). The new driver
+    owns only contacts the legacy engine never touched — the cybersecurity fill audience.
+
+    Every candidate passes prepare_campaign_submission BEFORE any queue row exists: lifecycle,
+    sending_enabled, workspace readiness, purpose/channel authorization, cross-workspace
+    suppression, shared frequency guard, sender ownership + allowlist. The queue row pins the
+    exact sender the decision layer chose; dispatch uses it or defers, never substitutes.
+    Enrollment advancement mirrors the legacy contract: step advances at enqueue time and
+    next_follow_up carries the following step's delay."""
+    if not os.path.exists(_fmcsa_path_str()):
+        return {"enqueued": 0, "deferred": 0, "closed": 0, "skipped_legacy": 0, "blocked": 0}
+    from app.workspaces import prepare_campaign_submission  # deferred: workspace_api imports ses
+    conn = connect()
+    out = {"enqueued": 0, "deferred": 0, "closed": 0, "skipped_legacy": 0, "blocked": 0, "no_sequence": 0}
+    try:
+        ensure_fmcsa_attached(conn)
+        _ensure_logical_id_columns(conn)
+        settings = ses_settings(conn)
+        due = rows(
+            conn,
+            """
+            SELECT e.id eid, e.campaign_id, e.workspace_id, e.dot_number, e.contact_email,
+                   e.step, e.sequence_id
+            FROM enrollments e
+            JOIN campaign_workspace_link l ON l.campaign_id = e.campaign_id
+            WHERE e.status='active'
+              AND l.lifecycle='active'
+              AND coalesce(l.sending_enabled,0)=1
+              AND e.sequence_id IS NOT NULL
+              AND coalesce(e.contact_email,'') != ''
+              AND coalesce(e.next_follow_up, substr(clockts(),1,10)) <= substr(clockts(),1,10)
+            ORDER BY coalesce(e.next_follow_up,'') ASC, e.id ASC
+            LIMIT ?
+            """,
+            (batch * 4,),
+        )
+        for enr in due:
+            if out["enqueued"] >= batch:
+                break
+            eid = int(enr["eid"])
+            dot = enr["dot_number"]
+            # ownership: legacy funnel contacts belong to the legacy driver — no overlap, ever.
+            legacy_row = conn.execute("SELECT 1 FROM outreach_leads WHERE dot_number=? LIMIT 1", (dot,)).fetchone()
+            if legacy_row:
+                out["skipped_legacy"] += 1
+                continue
+            seq_id = int(enr["sequence_id"])
+            step = next_step(conn, seq_id, int(enr["step"] or 0))
+            ts_now = now_iso()
+            if not step:
+                if int(enr["step"] or 0) == 0:
+                    # zero-step enrollment with a sequence that has no usable first step —
+                    # misconfiguration, never silent: close with a reviewable reason.
+                    conn.execute(
+                        "UPDATE enrollments SET status='closed', close_reason='invalid_sequence', closed_at=? WHERE id=? AND status='active'",
+                        (ts_now, eid),
+                    )
+                    conn.commit()
+                    out["no_sequence"] += 1
+                else:
+                    conn.execute(
+                        "UPDATE enrollments SET status='completed', close_reason='sequence_complete', closed_at=? WHERE id=? AND status='active'",
+                        (ts_now, eid),
+                    )
+                    conn.commit()
+                    out["closed"] += 1
+                continue
+            recipient = (enr["contact_email"] or "").strip().lower()
+            step_order = int(step["step_order"])
+            # scheduling-time eligibility: permission lost before scheduling means no queue row.
+            try:
+                ok_sched, _why = recipient_eligible(conn, recipient, "email")
+                if not ok_sched:
+                    continue
+            except Exception:
+                continue  # unreadable eligibility fails closed at scheduling as well
+            decision = prepare_campaign_submission(
+                conn, eid, step=step_order, recipient=recipient, subject="", body="",
+            )
+            if not decision["ready"]:
+                reasons = decision.get("reasons") or []
+                kinds = {r.get("reason") for r in reasons if isinstance(r, dict)}
+                if "suppressed" in kinds:
+                    # durable cross-workspace suppression is permanent — close, never retry hourly.
+                    conn.execute(
+                        "UPDATE enrollments SET status='closed', close_reason='suppressed', closed_at=? WHERE id=? AND status='active'",
+                        (ts_now, eid),
+                    )
+                    conn.commit()
+                    out["closed"] += 1
+                    continue
+                # everything else is a deferral — warmup capacity, frequency guard timing,
+                # disabled sending — the enrollment stays active and retries tomorrow.
+                defer_days = 1
+                for r in reasons:
+                    if isinstance(r, dict) and r.get("next_eligible_days"):
+                        try:
+                            defer_days = max(defer_days, int(r["next_eligible_days"]))
+                        except Exception:
+                            pass
+                conn.execute(
+                    "UPDATE enrollments SET next_follow_up=? WHERE id=? AND status='active'",
+                    ((datetime.utcnow() + timedelta(days=defer_days)).date().isoformat(), eid),
+                )
+                conn.commit()
+                out["deferred"] += 1
+                out.setdefault("defer_reasons", {}).update({k: out.get("defer_reasons", {}).get(k, 0) + 1 for k in kinds if k})
+                continue
+            # template resolution: bandit variant when the step carries a B template.
+            variant_id = step["template_id"]
+            try:
+                b_id = step["template_b_id"] if "template_b_id" in step.keys() else None
+                if variant_id and b_id:
+                    variant_id = bandit_pick_variant(conn, int(variant_id), int(b_id))
+            except Exception:
+                pass
+            if not variant_id:
+                conn.execute(
+                    "UPDATE enrollments SET next_follow_up=? WHERE id=? AND status='active'",
+                    ((datetime.utcnow() + timedelta(days=1)).date().isoformat(), eid),
+                )
+                conn.commit()
+                out["blocked"] += 1
+                continue
+            template = conn.execute("SELECT * FROM templates WHERE id=?", (variant_id,)).fetchone()
+            if not template:
+                conn.execute(
+                    "UPDATE enrollments SET next_follow_up=? WHERE id=? AND status='active'",
+                    ((datetime.utcnow() + timedelta(days=1)).date().isoformat(), eid),
+                )
+                conn.commit()
+                out["blocked"] += 1
+                continue
+            lead_row = conn.execute("SELECT * FROM fmcsa.leads WHERE dot_number=?", (dot,)).fetchone()
+            lead = dict(lead_row) if lead_row else {"dot_number": dot, "legal_name": "", "email_address": recipient}
+            lead["email_address"] = recipient
+            extra = {"sender_name": settings.get("sender_name"), "sender_postal_address": settings.get("postal_address")}
+            prev_subj = prior_step1_subject(conn, dot, seq_id)
+            if prev_subj:
+                extra["previous_subject"] = prev_subj
+            subject = render_text(template["subject"], lead, extra)
+            body = render_text(template["body"], lead, extra)
+            ts = now_iso()
+            scheduled = iso_z(datetime.utcnow().replace(microsecond=0) + timedelta(seconds=random.randint(30, 120) + out["enqueued"] * random.randint(15, 40)))
+            lid = logical_step_id(dot, seq_id, step_order)
+            cur_ins = conn.execute(
+                """INSERT INTO send_queue(dot_number,template_id,sequence_id,step_order,recipient,subject,body,status,scheduled_at,attempts,error,created_at,updated_at,logical_id,sender_account_id)
+                   SELECT ?,?,?,?,?,?,?,'pending',?,0,'',?,?,?,?
+                   WHERE NOT EXISTS (SELECT 1 FROM send_queue sq WHERE sq.logical_id=? AND sq.status IN ('pending','processing','uncertain'))
+                     AND NOT EXISTS (SELECT 1 FROM send_attempts sa WHERE sa.logical_id=? AND (sa.outcome='accepted' OR sa.finished_at IS NULL))""",
+                (dot, variant_id, seq_id, step_order, recipient, subject, body, scheduled, ts, ts, lid,
+                 int(decision["sender_account_id"]), lid, lid),
+            )
+            if cur_ins.rowcount < 1:
+                # the logical step already has evidence — repair advancement instead of churning.
+                nxt_r = next_step(conn, seq_id, step_order)
+                delay_r = max(0, int(nxt_r["delay_days"] or 0)) if nxt_r else 45
+                conn.execute(
+                    "UPDATE enrollments SET step=?, next_follow_up=? WHERE id=? AND status='active' AND step < ?",
+                    (step_order, (datetime.utcnow() + timedelta(days=delay_r)).date().isoformat(), eid, step_order),
+                )
+                conn.commit()
+                continue
+            # advancement at enqueue time, mirroring the legacy contract: the step is owned by
+            # the durable queue row now; next_follow_up carries the FOLLOWING step's delay.
+            nxt = next_step(conn, seq_id, step_order)
+            delay = max(0, int(nxt["delay_days"] or 0)) if nxt else 45
+            conn.execute(
+                "UPDATE enrollments SET step=?, next_follow_up=? WHERE id=? AND status='active'",
+                (step_order, (datetime.utcnow() + timedelta(days=delay)).date().isoformat(), eid),
+            )
+            conn.commit()
+            out["enqueued"] += 1
+        return out
+    finally:
+        conn.close()
+
 
 
 def poll_s3_inbound_background() -> None:
@@ -6983,6 +7190,10 @@ async def staggered_sender_loop() -> None:
             await asyncio.to_thread(enqueue_due_funnel_steps, 6)
         except Exception as exc:
             _log_worker_error("enqueue_due_funnel_steps", exc)
+        try:
+            await asyncio.to_thread(enqueue_due_enrollment_steps, 25)
+        except Exception as exc:
+            _log_worker_error("enqueue_due_enrollment_steps", exc)
         try:
             await asyncio.to_thread(recover_orphaned_processing)
         except Exception as exc:

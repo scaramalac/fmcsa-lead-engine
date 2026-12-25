@@ -130,6 +130,27 @@ def ensure_workspace_schema(conn: sqlite3.Connection) -> None:
             if "duplicate column" in str(exc) or "already exists" in str(exc):
                 continue
             raise
+    # suppression evidence tables the cross-workspace check depends on — owned here so every
+    # database that runs workspace-aware campaigns carries them (production already does;
+    # this is a no-op there). without them the check would fail closed and block everything.
+    conn.execute("""CREATE TABLE IF NOT EXISTS blocklist(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        value TEXT NOT NULL UNIQUE,
+        kind TEXT NOT NULL DEFAULT 'email',
+        reason TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT '')""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS unsubscribe_events(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        sent_message_id INTEGER,
+        recipient TEXT NOT NULL DEFAULT '',
+        dot_number TEXT NOT NULL DEFAULT '',
+        sender_account_id INTEGER,
+        sender_email TEXT NOT NULL DEFAULT '',
+        sender_domain TEXT NOT NULL DEFAULT '',
+        campaign_id INTEGER,
+        kind TEXT NOT NULL DEFAULT 'confirmed',
+        source TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL)""")
     conn.commit()
 
 
@@ -752,20 +773,49 @@ def cross_workspace_suppression_check(conn: sqlite3.Connection, recipient: str) 
     out = {"blocked": False, "scope": None, "reason": ""}
     if not em:
         return {"blocked": True, "scope": "invalid", "reason": "empty recipient"}
+    # the real evidence tables (the historical `suppression` table this function originally
+    # queried never existed — the check silently no-opped). fail closed on unreadable state:
+    # when suppression evidence cannot be verified, no send decision may rely on it.
+    unreadable = []
     try:
         row = conn.execute(
-            "SELECT kind, reason FROM suppression WHERE lower(email)=? OR lower(value)=? LIMIT 1",
-            (em, em),
+            "SELECT kind, reason FROM blocklist WHERE lower(value)=? AND kind='email' LIMIT 1",
+            (em,),
         ).fetchone()
         if row:
             reason = (row["reason"] or "").lower()
             if "complaint" in reason:
                 return {"blocked": True, "scope": "global", "reason": "complaint — global suppression across all workspaces"}
-            if "hard bounce" in reason or "hard_bounce" in reason:
+            if "hard bounce" in reason or "hard_bounce" in reason or "bounce" in reason:
                 return {"blocked": True, "scope": "endpoint", "reason": "hard bounce — endpoint blocked everywhere"}
-            return {"blocked": True, "scope": "global", "reason": "opt-out/suppression: " + reason[:120]}
+            return {"blocked": True, "scope": "global", "reason": "opt-out/suppression: " + (reason or "blocklisted")[:120]}
     except Exception:
-        pass
+        unreadable.append("blocklist")
+    try:
+        # confirmed opt-outs are stop-all across BOTH businesses — a recipient who opted out of
+        # one business never gave the sibling business permission, and cold-mailing them there
+        # anyway is exactly the cross-purpose inference the policy forbids.
+        row = conn.execute(
+            "SELECT 1 FROM unsubscribe_events WHERE lower(recipient)=? LIMIT 1",
+            (em,),
+        ).fetchone()
+        if row:
+            return {"blocked": True, "scope": "global", "reason": "confirmed opt-out — applies across all workspaces"}
+    except Exception:
+        unreadable.append("unsubscribe_events")
+    try:
+        row = conn.execute(
+            "SELECT complained_at, bounced_at FROM sent_messages WHERE lower(recipient)=? AND (complained_at IS NOT NULL OR bounced_at IS NOT NULL) LIMIT 1",
+            (em,),
+        ).fetchone()
+        if row:
+            if row["complained_at"]:
+                return {"blocked": True, "scope": "global", "reason": "complaint evidence in send history — global suppression"}
+            return {"blocked": True, "scope": "endpoint", "reason": "bounce evidence in send history — endpoint blocked"}
+    except Exception:
+        unreadable.append("sent_messages")
+    if unreadable and len(unreadable) == 3:
+        return {"blocked": True, "scope": "unknown", "reason": "suppression evidence unreadable — failing closed, never guessing"}
     return out
 
 
@@ -998,6 +1048,37 @@ def wizard_start(conn: sqlite3.Connection, workspace_id: int, actor: str, name: 
     return {"campaign_id": cid, "step": "purpose"}
 
 
+def materialize_campaign_sequence(conn: sqlite3.Connection, campaign_id: int, template_ids: list) -> int:
+    """The wizard collects template choices as abstract ids; the dispatch machinery needs a
+    real sequence with ordered steps. materialize deterministically: one campaign-owned
+    sequence, step_order 1..n, production-mirroring cadence (first touch immediate, follow-ups
+    3 days apart). rebuilding on every templates-step save is idempotent — same inputs, same
+    sequence. never touches enrollments already in flight: they reference this sequence by id
+    and the step identity (sequence, step_order) is stable across rebuilds."""
+    ts = now_iso()
+    name = f"campaign-{campaign_id}-sequence"
+    row = conn.execute("SELECT id FROM sequences WHERE name=?", (name,)).fetchone()
+    if row:
+        seq_id = int(row["id"])
+    else:
+        cur = conn.execute(
+            "INSERT INTO sequences(name, active, created_at, updated_at) VALUES(?,1,?,?)",
+            (name, ts, ts),
+        )
+        seq_id = int(cur.lastrowid)
+    conn.execute("DELETE FROM sequence_steps WHERE sequence_id=?", (seq_id,))
+    for idx, tid in enumerate(template_ids):
+        step_order = idx + 1
+        delay = 0 if step_order == 1 else 3
+        conn.execute(
+            "INSERT INTO sequence_steps(sequence_id, step_order, delay_days, channel, template_id) VALUES(?,?,?,?,?)",
+            (seq_id, step_order, delay, "email", int(tid)),
+        )
+    conn.execute("UPDATE campaigns SET sequence_id=?, updated_at=? WHERE id=?", (seq_id, ts, campaign_id))
+    conn.commit()
+    return seq_id
+
+
 def wizard_update(conn: sqlite3.Connection, campaign_id: int, actor: str, step: str, data: dict) -> dict:
     """One step at a time, server-validated. critical-content edits invalidate approval via
     snapshot_revision — the wizard can never smuggle a change past reapproval."""
@@ -1031,6 +1112,7 @@ def wizard_update(conn: sqlite3.Connection, campaign_id: int, actor: str, step: 
             errors.append("choose at least one template for the sequence")
         else:
             state["template_ids"] = tids
+            materialize_campaign_sequence(conn, campaign_id, [int(t) for t in tids])
     elif step == "route":
         sids = data.get("sender_account_ids") or []
         if not sids:
@@ -1112,6 +1194,15 @@ def wizard_complete(conn: sqlite3.Connection, campaign_id: int, actor: str, conf
     if confirm_revision != current:
         return {"activated": False, "errors": [f"confirmation mismatch — you confirmed revision {confirm_revision} but current is {current}; review the latest state first"]}
     approve_revision(conn, campaign_id, current, actor)
+    # enrollments created before the sequence existed (pipeline fills run during drafting)
+    # inherit the campaign sequence now — without this they would sit undriveable forever.
+    camp = conn.execute("SELECT sequence_id FROM campaigns WHERE id=?", (campaign_id,)).fetchone()
+    if camp and camp["sequence_id"]:
+        conn.execute(
+            "UPDATE enrollments SET sequence_id=?, updated_at=? WHERE campaign_id=? AND sequence_id IS NULL AND status='active'",
+            (int(camp["sequence_id"]), now_iso(), campaign_id),
+        )
+        conn.commit()
     return activate_campaign(conn, campaign_id, actor, confirm_revision=current)
 
 

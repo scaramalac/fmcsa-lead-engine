@@ -31,7 +31,7 @@ def env(tmp_path, monkeypatch):
     seed = sqlite3.connect(str(out))
     seed.row_factory = sqlite3.Row
     seed.execute("CREATE TABLE IF NOT EXISTS sender_accounts(id INTEGER PRIMARY KEY AUTOINCREMENT, sender_email TEXT, label TEXT, enabled INTEGER DEFAULT 1, daily_limit INTEGER DEFAULT 40, workspace_id INTEGER, created_at TEXT)")
-    seed.execute("CREATE TABLE IF NOT EXISTS campaigns(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, active INTEGER DEFAULT 0)")
+    seed.execute("CREATE TABLE IF NOT EXISTS campaigns(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, active INTEGER DEFAULT 0, sequence_id INTEGER, updated_at TEXT)")
     seed.execute("CREATE TABLE IF NOT EXISTS suppressions(email TEXT, created_at TEXT)")
     ws.ensure_workspace_schema(seed)
     ws.bootstrap_base_workspaces(seed, operator_email="stan@truckprovider.com")

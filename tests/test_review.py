@@ -436,3 +436,34 @@ def test_unrelated_deferred_leads_not_unparked(audit):
     due = a.db.execute("SELECT next_follow_up FROM outreach_leads WHERE dot_number='H2'").fetchone()[0]
     today = a.s.now_iso()[:10]
     assert due != today, "wrong-status lead must stay parked"
+
+def test_pinned_sender_never_substituted_when_unavailable(audit):
+    """Multi-campaign integrity: a queue row pinned to a workspace-owned sender must use
+    exactly that sender or defer. borrowing any other enabled account — even with capacity —
+    would break workspace separation and bypass the campaign allowlist."""
+    a = audit
+    a.prepare()
+    row = a.db.execute("SELECT id, sender_account_id FROM send_queue WHERE status='pending' LIMIT 1").fetchone()
+    assert row, "fixture should produce one pending row"
+    # pin to a sender that does not exist / is unusable while normal accounts have capacity
+    a.db.execute("UPDATE send_queue SET sender_account_id=9999 WHERE id=?", (row[0],))
+    a.db.commit()
+    out = a.s.process_send_queue(1)
+    assert a.calls == [], f"no provider call may happen when the pinned sender is unavailable — got {a.calls}"
+    q = a.db.execute("SELECT status, error FROM send_queue WHERE id=?", (row[0],)).fetchone()
+    assert q[0] == "pending" and "never substituted" in (q[1] or ""), f"row should defer pending, got {q[0]} {q[1]}"
+
+
+def test_pinned_sender_used_exactly(audit):
+    a = audit
+    a.prepare()
+    acct = a.db.execute("SELECT id FROM sender_accounts WHERE enabled=1 ORDER BY id LIMIT 1").fetchone()
+    assert acct, "fixture needs an enabled sender"
+    row = a.db.execute("SELECT id FROM send_queue WHERE status='pending' LIMIT 1").fetchone()
+    a.db.execute("UPDATE send_queue SET sender_account_id=? WHERE id=?", (acct[0], row[0]))
+    a.db.commit()
+    out = a.s.process_send_queue(1)
+    assert len(a.calls) == 1, f"pinned valid sender should send exactly once — got {a.calls}"
+    sm = a.db.execute("SELECT sender_account_id FROM sent_messages ORDER BY id DESC LIMIT 1").fetchone()
+    assert sm and int(sm[0]) == int(acct[0]), f"sent message must carry the pinned account, got {sm}"
+
