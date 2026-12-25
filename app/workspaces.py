@@ -102,6 +102,8 @@ WORKSPACE_SCHEMA = [
     "ALTER TABLE workspaces ADD COLUMN postal_address TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE workspaces ADD COLUMN signature_block TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE campaigns ADD COLUMN workspace_id INTEGER",
+    "ALTER TABLE campaign_workspace_link ADD COLUMN audience_min_trucks INTEGER NOT NULL DEFAULT 50",
+    "ALTER TABLE campaign_workspace_link ADD COLUMN audience_autofill INTEGER NOT NULL DEFAULT 0",
     """CREATE TABLE IF NOT EXISTS workspace_migration_log(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         version INTEGER NOT NULL,

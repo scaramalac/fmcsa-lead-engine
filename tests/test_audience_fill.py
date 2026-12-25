@@ -97,3 +97,90 @@ def test_fill_respects_suppressions(env, monkeypatch):
             assert n == 0, "suppressed contact must never be enrolled"
     finally:
         conn.close()
+
+def test_auto_fill_only_active_auto_enroll(env, monkeypatch):
+    """the worker pass fills campaigns whose link is active + auto_enroll, and nothing else."""
+    client, out = env
+    conn = sqlite3.connect(str(out))
+    conn.row_factory = sqlite3.Row
+    wsid = conn.execute("SELECT id FROM workspaces WHERE slug='cybersecurity'").fetchone()["id"]
+    # campaign 2: active + auto — should fill. campaign 3: draft — must not. campaign 4: active but auto off — must not.
+    conn.execute("INSERT OR IGNORE INTO campaigns(id, name, active) VALUES (2, 'Auto Campaign', 0)")
+    conn.execute("INSERT OR IGNORE INTO campaigns(id, name, active) VALUES (3, 'Draft Campaign', 0)")
+    conn.execute("INSERT OR IGNORE INTO campaigns(id, name, active) VALUES (4, 'Manual Campaign', 0)")
+    conn.execute("INSERT OR IGNORE INTO campaign_workspace_link(campaign_id, workspace_id, lifecycle, sending_enabled, auto_enroll_enabled, audience_autofill, created_at, updated_at) VALUES (2, ?, 'active', 0, 1, 1, '2026-01-01', '2026-01-01')", (wsid,))
+    conn.execute("INSERT OR IGNORE INTO campaign_workspace_link(campaign_id, workspace_id, lifecycle, sending_enabled, auto_enroll_enabled, audience_autofill, created_at, updated_at) VALUES (3, ?, 'draft', 0, 1, 1, '2026-01-01', '2026-01-01')", (wsid,))
+    conn.execute("INSERT OR IGNORE INTO campaign_workspace_link(campaign_id, workspace_id, lifecycle, sending_enabled, auto_enroll_enabled, audience_autofill, created_at, updated_at) VALUES (4, ?, 'active', 0, 0, 0, '2026-01-01', '2026-01-01')", (wsid,))
+    conn.commit()
+    conn.close()
+    import app.workspace_api as wapi
+    monkeypatch.setattr(wapi, "connect", lambda: sqlite3.connect(str(out)))
+    r = wapi.auto_fill_due_campaigns()
+    filled_ids = [f["campaign_id"] for f in r["filled"]]
+    assert filled_ids == [2], f"only the active+auto campaign should fill, got {filled_ids}"
+    conn = sqlite3.connect(str(out))
+    n2 = conn.execute("SELECT count(*) FROM enrollments WHERE campaign_id=2").fetchone()[0]
+    n3 = conn.execute("SELECT count(*) FROM enrollments WHERE campaign_id=3").fetchone()[0]
+    n4 = conn.execute("SELECT count(*) FROM enrollments WHERE campaign_id=4").fetchone()[0]
+    conn.close()
+    assert n2 == 4  # the 4 registry carriers at 50+ with email
+    assert n3 == 0 and n4 == 0
+    # idempotent on re-run
+    r2 = wapi.auto_fill_due_campaigns()
+    assert r2["filled"] == []
+
+
+def test_auto_fill_uses_warmup_effective_capacity(env, monkeypatch):
+    """capacity sizing must be warmup-effective, not nominal — Stan's spec is
+    'based on sending capability', and capability during warmup is the ramp cap."""
+    client, out = env
+    conn = sqlite3.connect(str(out))
+    conn.row_factory = sqlite3.Row
+    wsid = conn.execute("SELECT id FROM workspaces WHERE slug='cybersecurity'").fetchone()["id"]
+    conn.execute("INSERT OR IGNORE INTO campaigns(id, name, active) VALUES (2, 'Auto Campaign', 0)")
+    conn.execute("INSERT OR IGNORE INTO campaign_workspace_link(campaign_id, workspace_id, lifecycle, sending_enabled, auto_enroll_enabled, audience_autofill, created_at, updated_at) VALUES (2, ?, 'active', 0, 1, 1, '2026-01-01', '2026-01-01')", (wsid,))
+    # enabled sender at warmup day 0: nominal 100 but effective 8
+    from datetime import date
+    today = date.today().isoformat()
+    try:
+        conn.execute("ALTER TABLE sender_accounts ADD COLUMN warmup_enabled INTEGER NOT NULL DEFAULT 0")
+    except Exception:
+        pass
+    try:
+        conn.execute("ALTER TABLE sender_accounts ADD COLUMN ramp_start TEXT NOT NULL DEFAULT ''")
+    except Exception:
+        pass
+    conn.execute("INSERT INTO sender_accounts(sender_email, enabled, daily_limit, workspace_id, warmup_enabled, ramp_start, created_at) VALUES ('w@cyber.example.com', 1, 100, ?, 1, ?, ?)", (wsid, today, today))
+    conn.commit()
+    conn.close()
+    import app.workspace_api as wapi
+    monkeypatch.setattr(wapi, "connect", lambda: sqlite3.connect(str(out)))
+    r = wapi.auto_fill_due_campaigns()
+    assert r["filled"], "campaign should have filled"
+    assert r["filled"][0]["capacity_per_day"] == 8, f"expected warmup-effective 8/day, got {r['filled'][0]['capacity_per_day']}"
+
+def test_autofill_config_endpoint_owner_only(env, monkeypatch):
+    client, out = env
+    conn = sqlite3.connect(str(out))
+    conn.row_factory = sqlite3.Row
+    wsid = conn.execute("SELECT id FROM workspaces WHERE slug='cybersecurity'").fetchone()["id"]
+    conn.execute("INSERT OR IGNORE INTO workspace_memberships(workspace_id, user_email, role, created_at) VALUES (?, 'stan@truckprovider.com', 'owner', '2026-01-01')", (wsid,))
+    conn.execute("INSERT OR IGNORE INTO campaigns(id, name, active) VALUES (2, 'Cfg Campaign', 0)")
+    conn.execute("INSERT OR IGNORE INTO campaign_workspace_link(campaign_id, workspace_id, lifecycle, sending_enabled, auto_enroll_enabled, created_at, updated_at) VALUES (2, ?, 'draft', 0, 0, '2026-01-01', '2026-01-01')", (wsid,))
+    conn.commit()
+    conn.close()
+    import app.google_auth as ga
+    monkeypatch.setattr(ga, "current_email", lambda req: "stan@truckprovider.com")
+    r = client.post("/api/campaigns/2/audience-autofill", json={"enabled": True, "min_trucks": 75})
+    assert r.status_code == 200, r.text[:200]
+    body = r.json()
+    assert body["audience_autofill"] is True and body["min_trucks"] == 75
+    conn = sqlite3.connect(str(out))
+    conn.row_factory = sqlite3.Row
+    row = conn.execute("SELECT audience_autofill, audience_min_trucks FROM campaign_workspace_link WHERE campaign_id=2").fetchone()
+    conn.close()
+    assert int(row["audience_autofill"]) == 1 and int(row["audience_min_trucks"]) == 75
+    # off again
+    r2 = client.post("/api/campaigns/2/audience-autofill", json={"enabled": False})
+    assert r2.json()["audience_autofill"] is False
+
