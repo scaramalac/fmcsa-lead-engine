@@ -4880,7 +4880,7 @@ window._wsSendersList = async function(wsId) {
     let html = '<table style="width:100%;font-size:12px;border-collapse:collapse"><tr style="text-align:left;color:var(--muted)"><th style="padding:3px">mailbox</th><th>limit</th><th>state</th><th></th></tr>';
     rows.forEach(s => {
       html += '<tr style="border-top:1px solid var(--line)"><td style="padding:3px">' + esc(s.sender_email) + (s.sender_name ? '<div class="muted" style="font-size:10px">' + esc(s.sender_name) + '</div>' : '') + '</td>'
-        + '<td>' + (s.daily_limit || 0) + '/day</td>'
+        + '<td>' + (s.enabled && s.effective_cap != null && s.effective_cap < (s.daily_limit || 0) ? '<strong>' + s.effective_cap + '</strong> <span class="muted" style="font-size:10px">of ' + (s.daily_limit || 0) + '/day — warming</span>' : (s.daily_limit || 0) + '/day') + '</td>'
         + '<td>' + (s.enabled ? '<span style="color:#15803d">enabled</span>' : '<span style="color:#b45309">disabled</span>') + '</td>'
         + '<td><a href="#" onclick="window._wsSenderToggle(' + wsId + ',' + s.id + ');return false" style="font-size:11px">' + (s.enabled ? 'disable' : 'enable') + '</a></td></tr>';
     });
