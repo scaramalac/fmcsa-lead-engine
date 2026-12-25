@@ -310,11 +310,16 @@ def test_cybersecurity_requires_affirmative_evidence_recruiting_does_not(conn):
 
 
 def test_cross_workspace_suppression_applies_to_both(conn):
-    conn.execute("CREATE TABLE suppression(email TEXT, kind TEXT DEFAULT 'email', value TEXT, reason TEXT)")
-    conn.execute("INSERT INTO suppression VALUES('c@example.test','email','c@example.test','complaint')")
+    # real evidence tables (the historical `suppression` table never existed in production —
+    # the original version of this test tested a placebo). complaints in the blocklist are global.
+    conn.execute("INSERT INTO blocklist(value,kind,reason,created_at) VALUES('c@example.test','email','complaint seed','2026-01-01')")
+    conn.execute("INSERT INTO unsubscribe_events(recipient,created_at) VALUES('u@example.test','2026-01-01')")
     conn.commit()
     r = ws.cross_workspace_suppression_check(conn, "c@example.test")
     assert r["blocked"] and r["scope"] == "global" and "complaint" in r["reason"]
+    # confirmed opt-outs are stop-all across both businesses
+    r = ws.cross_workspace_suppression_check(conn, "u@example.test")
+    assert r["blocked"] and r["scope"] == "global" and "opt-out" in r["reason"]
     r = ws.cross_workspace_suppression_check(conn, "clean@example.test")
     assert not r["blocked"]
 

@@ -130,6 +130,27 @@ def ensure_workspace_schema(conn: sqlite3.Connection) -> None:
             if "duplicate column" in str(exc) or "already exists" in str(exc):
                 continue
             raise
+    # suppression evidence tables the cross-workspace check depends on — owned here so every
+    # database that runs workspace-aware campaigns carries them (production already does;
+    # this is a no-op there). without them the check would fail closed and block everything.
+    conn.execute("""CREATE TABLE IF NOT EXISTS blocklist(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        value TEXT NOT NULL UNIQUE,
+        kind TEXT NOT NULL DEFAULT 'email',
+        reason TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT '')""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS unsubscribe_events(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        sent_message_id INTEGER,
+        recipient TEXT NOT NULL DEFAULT '',
+        dot_number TEXT NOT NULL DEFAULT '',
+        sender_account_id INTEGER,
+        sender_email TEXT NOT NULL DEFAULT '',
+        sender_domain TEXT NOT NULL DEFAULT '',
+        campaign_id INTEGER,
+        kind TEXT NOT NULL DEFAULT 'confirmed',
+        source TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL)""")
     conn.commit()
 
 
@@ -752,20 +773,49 @@ def cross_workspace_suppression_check(conn: sqlite3.Connection, recipient: str) 
     out = {"blocked": False, "scope": None, "reason": ""}
     if not em:
         return {"blocked": True, "scope": "invalid", "reason": "empty recipient"}
+    # the real evidence tables (the historical `suppression` table this function originally
+    # queried never existed — the check silently no-opped). fail closed on unreadable state:
+    # when suppression evidence cannot be verified, no send decision may rely on it.
+    unreadable = []
     try:
         row = conn.execute(
-            "SELECT kind, reason FROM suppression WHERE lower(email)=? OR lower(value)=? LIMIT 1",
-            (em, em),
+            "SELECT kind, reason FROM blocklist WHERE lower(value)=? AND kind='email' LIMIT 1",
+            (em,),
         ).fetchone()
         if row:
             reason = (row["reason"] or "").lower()
             if "complaint" in reason:
                 return {"blocked": True, "scope": "global", "reason": "complaint — global suppression across all workspaces"}
-            if "hard bounce" in reason or "hard_bounce" in reason:
+            if "hard bounce" in reason or "hard_bounce" in reason or "bounce" in reason:
                 return {"blocked": True, "scope": "endpoint", "reason": "hard bounce — endpoint blocked everywhere"}
-            return {"blocked": True, "scope": "global", "reason": "opt-out/suppression: " + reason[:120]}
+            return {"blocked": True, "scope": "global", "reason": "opt-out/suppression: " + (reason or "blocklisted")[:120]}
     except Exception:
-        pass
+        unreadable.append("blocklist")
+    try:
+        # confirmed opt-outs are stop-all across BOTH businesses — a recipient who opted out of
+        # one business never gave the sibling business permission, and cold-mailing them there
+        # anyway is exactly the cross-purpose inference the policy forbids.
+        row = conn.execute(
+            "SELECT 1 FROM unsubscribe_events WHERE lower(recipient)=? LIMIT 1",
+            (em,),
+        ).fetchone()
+        if row:
+            return {"blocked": True, "scope": "global", "reason": "confirmed opt-out — applies across all workspaces"}
+    except Exception:
+        unreadable.append("unsubscribe_events")
+    try:
+        row = conn.execute(
+            "SELECT complained_at, bounced_at FROM sent_messages WHERE lower(recipient)=? AND (complained_at IS NOT NULL OR bounced_at IS NOT NULL) LIMIT 1",
+            (em,),
+        ).fetchone()
+        if row:
+            if row["complained_at"]:
+                return {"blocked": True, "scope": "global", "reason": "complaint evidence in send history — global suppression"}
+            return {"blocked": True, "scope": "endpoint", "reason": "bounce evidence in send history — endpoint blocked"}
+    except Exception:
+        unreadable.append("sent_messages")
+    if unreadable and len(unreadable) == 3:
+        return {"blocked": True, "scope": "unknown", "reason": "suppression evidence unreadable — failing closed, never guessing"}
     return out
 
 
