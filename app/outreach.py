@@ -1015,7 +1015,7 @@ def ensure_template_versions(conn: sqlite3.Connection) -> None:
         """CREATE TABLE IF NOT EXISTS template_versions(
         id INTEGER PRIMARY KEY AUTOINCREMENT, template_id INTEGER NOT NULL, version INTEGER NOT NULL,
         channel TEXT, name TEXT, subject TEXT, body TEXT, active INTEGER,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')))"""
+        created_at TEXT NOT NULL)"""
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_template_versions ON template_versions(template_id, version)")
     conn.commit()
@@ -1030,8 +1030,8 @@ def snapshot_template_version(conn: sqlite3.Connection, template_id: int) -> Non
             return
         nxt = conn.execute("SELECT coalesce(max(version),0)+1 v FROM template_versions WHERE template_id=?", (template_id,)).fetchone()["v"]
         conn.execute(
-            "INSERT INTO template_versions(template_id,version,channel,name,subject,body,active) VALUES(?,?,?,?,?,?,?)",
-            (template_id, nxt, row["channel"], row["name"], row["subject"], row["body"], row["active"]),
+            "INSERT INTO template_versions(template_id,version,channel,name,subject,body,active,created_at) VALUES(?,?,?,?,?,?,?,?)",
+            (template_id, nxt, row["channel"], row["name"], row["subject"], row["body"], row["active"], now_iso()),
         )
         conn.commit()
     except Exception:
