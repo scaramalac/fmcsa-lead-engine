@@ -28,8 +28,8 @@ Owners: D=Devin · Q=Qwen (shelved — OpenCode not yet operational).
 
 | phase | status | owner | evidence | remaining |
 |---|---|---|---|---|
-| P11 modular architecture | ◐ | D | de facto module split (ses/outreach/workspaces/deliverability/inbox) | formal module boundaries, dependency rules |
-| P12 PostgreSQL migration | ⬜ | D | — | design + rehearsal (sqlite correct for current scale) |
+| P11 modular architecture | ◐ | D | de facto module split + formal boundaries documented (docs/architecture/MODULE_BOUNDARIES.md, PR #43) | enforcement lint (optional) |
+| P12 PostgreSQL migration | ◐ | D | migration design documented with explicit trigger conditions (docs/architecture/POSTGRES_MIGRATION.md, PR #43) | execution when triggers fire — sqlite correct at current scale |
 | P13 enterprise tenant isolation | ◐ | D | workspace isolation verified; RLS n/a on sqlite | row-level security post-P12 |
 | P14 distributed processing | ◐ | D | atomic capacity reservations, durable attempt evidence | transactional outbox, worker leases, fair tenant scheduling |
 | P15 infrastructure + cybersecurity | ◐ | D | CI gates, secret scanning, encrypted backups, audit log wired into mutations + activity viewer UI (PR #21/#24/#27 — table collision with authx found by browser verification, fixed) | environment separation |
@@ -38,18 +38,18 @@ Owners: D=Devin · Q=Qwen (shelved — OpenCode not yet operational).
 
 | phase | status | owner | evidence | remaining |
 |---|---|---|---|---|
-| P16 customer verification/anti-abuse | ◐ | D | permission enforcement, list-source suppression machinery | customer onboarding verification flows |
+| P16 customer verification/anti-abuse | ◐ | D | permission enforcement, suppression machinery, self-service workspace provisioning API + UI (PRs #41/#42) | customer onboarding verification flows |
 | P17 universal contact management | ◐ | D | CSV import + dedupe; contact tags API + inbox UI browser-verified (PR #22/#25) | forms/preference center, tag-driven audience filters |
 | P18 advanced template editor | ◐ | D | spintax tester, per-workspace templates, preview | design blocks, versioning UI, mobile previews |
 | P19 deliverability intelligence | ◐ | D | deliverability center, Postmaster diagnostics, placement probes, bounce analysis; verdict corrected Dec 25: last 13 consecutive probes inbox, opens 20-32% — warmup succeeded, 28% figure was stale early-warmup history | custom-domain mailbox probing |
-| P20 subscriptions + onboarding | ⬜ | D | — | plans/entitlements/metering (post-pilot decision) |
+| P20 subscriptions + onboarding | ◐ | D | workspace provisioning API + creation UI live (PRs #41/#42) | plans/entitlements/metering (post-pilot decision) |
 
 ## Milestones 5–8 — Forward roadmap (open unless noted)
 
 | phase | status | notes |
 |---|---|---|
 | P21 visual workflow automation | ⬜ | sequences exist; visual builder open |
-| P22 unified team inbox | ◐ | threading, classification, speed-to-lead drafts live; thread assignments backend (PR #26) | assignments UI, SLA tracking |
+| P22 unified team inbox | ◐ | threading, classification, drafts, assignments backend+UI, 'assigned to me' filter (PRs #26/#29/#44) | SLA tracking |
 | P23 CRM + scheduling | ◐ | pipeline/tasks/call-list live; opportunities/calendar open |
 | P24 A/B testing | ◐ | Thompson bandit live since early builds; head-to-head comparison endpoint + significance UI (PR #33) | interactive comparison UI (marginal) |
 | P25 revenue/profitability intelligence | ◐ | profitability module + per-status conversion analytics exist |
