@@ -15,7 +15,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(wapi, "FMCSA_DB_PATH", str(fdb))
     seed = sqlite3.connect(str(out))
     seed.row_factory = sqlite3.Row
-    seed.execute("CREATE TABLE IF NOT EXISTS sender_accounts(id INTEGER PRIMARY KEY AUTOINCREMENT, sender_email TEXT, enabled INTEGER DEFAULT 1, daily_limit INTEGER DEFAULT 40, workspace_id INTEGER)")
+    seed.execute("CREATE TABLE IF NOT EXISTS sender_accounts(id INTEGER PRIMARY KEY AUTOINCREMENT, sender_email TEXT, enabled INTEGER DEFAULT 1, daily_limit INTEGER DEFAULT 40, workspace_id INTEGER, warmup_enabled INTEGER NOT NULL DEFAULT 0, ramp_start TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT '')")
     seed.execute("CREATE TABLE IF NOT EXISTS campaigns(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, active INTEGER DEFAULT 0)")
     seed.execute("CREATE TABLE IF NOT EXISTS templates(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, workspace_id INTEGER DEFAULT 1)")
     ws.ensure_workspace_schema(seed)
@@ -87,3 +87,24 @@ def test_workspace_isolation_of_counts(env):
     r = client.get(f"/api/workspaces/{ws_cyber}/readiness")
     by_key = {c["key"]: c for c in r.json()["checks"]}
     assert by_key["senders"]["ok"] is False  # truck provider's sender must not count for cybersecurity
+
+def test_warming_sender_shows_effective_capacity(env):
+    """An enabled ramping sender is real but small capacity — the checklist must say so."""
+    client, out = env
+    conn = sqlite3.connect(out)
+    conn.row_factory = sqlite3.Row
+    wsid = conn.execute("SELECT id FROM workspaces WHERE slug='cybersecurity'").fetchone()["id"]
+    conn.execute("INSERT OR IGNORE INTO workspace_memberships(workspace_id, user_email, role, created_at) VALUES (?, 'stan@truckprovider.com', 'owner', '2026-01-01')", (wsid,))
+    from datetime import date
+    today = date.today().isoformat()
+    conn.execute("INSERT INTO sender_accounts(sender_email, enabled, daily_limit, workspace_id, warmup_enabled, ramp_start, created_at) VALUES ('ops@cyber.example.com', 1, 100, ?, 1, ?, ?)", (wsid, today, today))
+    conn.commit()
+    conn.close()
+    r = client.get(f"/api/workspaces/{wsid}/readiness")
+    assert r.status_code == 200, r.text[:200]
+    by_key = {c["key"]: c for c in r.json()["checks"]}
+    assert by_key["senders"]["ok"] is True
+    assert "warming up" in by_key["senders"]["label"]
+    assert "8/day effective" in by_key["senders"]["label"]  # day-0 floor, ramping toward 100
+    assert "100/day" in by_key["senders"]["label"]
+

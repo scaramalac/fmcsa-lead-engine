@@ -733,9 +733,26 @@ def workspace_readiness_api(workspace_id: int, request: Request):
             (workspace_id,),
         ).fetchone()
         nsenders = int(senders["c"] or 0)
+        sender_label = f"{nsenders} sender account{'s' if nsenders != 1 else ''} assigned"
+        # warmup truth: an enabled-but-ramping sender is real capacity, just small —
+        # say so honestly instead of implying full volume is available day one.
+        try:
+            conn.row_factory = sqlite3.Row
+            warm_rows = conn.execute(
+                "SELECT daily_limit, warmup_enabled, ramp_start, created_at FROM sender_accounts WHERE workspace_id=? AND enabled=1",
+                (workspace_id,),
+            ).fetchall()
+            if warm_rows:
+                from app.ses import effective_daily_cap
+                eff = sum(effective_daily_cap(dict(r)) for r in warm_rows)
+                nominal = sum(int(r["daily_limit"] or 0) for r in warm_rows)
+                if 0 < eff < nominal:
+                    sender_label += f" — warming up: {eff}/day effective today, ramps toward {nominal}/day"
+        except Exception:
+            pass
         checks.append({
             "key": "senders", "ok": nsenders > 0,
-            "label": f"{nsenders} sender account{'s' if nsenders != 1 else ''} assigned",
+            "label": sender_label,
             "action": "assign sending mailboxes/domains to this workspace" if not nsenders else "",
         })
 
