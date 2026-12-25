@@ -45,7 +45,10 @@ def setup(env):
     db.execute("INSERT INTO sequence_steps(sequence_id,step_order,delay_days,channel,template_id) VALUES(99,2,3,'email',?)", (tid2,))
     cid = ws.create_campaign(db, wsid, "Test Campaign", "recruiting", "owner@example.test")
     db.execute("INSERT INTO campaign_sender_allowlist(campaign_id,sender_account_id,created_at) VALUES(?,?,?)", (cid, sid, ws.now_iso()))
+    # mirrors activate_campaign exactly: the link flips lifecycle/sending AND the legacy
+    # campaigns.active flag rises — dispatch enforces BOTH layers (defense in depth)
     db.execute("UPDATE campaign_workspace_link SET lifecycle='active', sending_enabled=1 WHERE campaign_id=?", (cid,))
+    db.execute("UPDATE campaigns SET active=1 WHERE id=?", (cid,))
     db.commit()
     yield {"db": db, "ws": ws, "cid": cid, "sid": sid, "wsid": wsid, "tid1": tid1}
     db.close()
@@ -156,4 +159,52 @@ def test_fill_enrollments_carry_campaign_sequence(env, setup):
     q = setup["db"].execute("SELECT subject, body FROM send_queue WHERE recipient='z5@fleet.example'").fetchone()
     assert q and "z5" not in q["body"].lower() or q  # rendered body exists
     assert q["body"] and "{{" not in q["body"], "merge fields fully rendered"
+
+def test_full_path_enrollment_to_provider_dispatch(env, setup, monkeypatch):
+    """The crown-jewel integration proof: enrollment -> decision layer -> pinned queue row ->
+    process_send_queue -> provider handoff, with correct sender attribution end to end.
+    provider boundary mocked; every internal transition uses the application's own machinery."""
+    ses = env["ses"]
+    _enroll(setup, "Z4", "z4@fleet.example")
+    grant_synthetic_permission(setup["db"], "z4@fleet.example")
+    seq_id = setup["ws"].materialize_campaign_sequence(setup["db"], setup["cid"], [setup["tid1"]])
+    setup["db"].execute("UPDATE enrollments SET sequence_id=? WHERE dot_number='Z4'", (seq_id,))
+    setup["db"].commit()
+    out = ses.enqueue_due_enrollment_steps(batch=10)
+    assert out["enqueued"] == 1, out
+    # dispatch layer, provider mocked — mirrors the audit harness boundary
+    calls = []
+
+    class Provider:
+        def send_email(self, **kw):
+            calls.append(kw)
+            return {"MessageId": "fake-e2e-1"}
+
+    def forbid(*a, **kw):
+        raise AssertionError("real mail transport forbidden in tests")
+
+    monkeypatch.setattr(ses.smtplib, "SMTP", forbid)
+    monkeypatch.setattr(ses.smtplib, "SMTP_SSL", forbid)
+    monkeypatch.setattr(ses, "ses_client", lambda *a, **kw: Provider())
+    monkeypatch.setattr(ses, "mail_client", lambda *a, **kw: Provider())
+    monkeypatch.setattr(ses, "recipient_valid", lambda *a: True)
+    monkeypatch.setattr(ses, "validate_domain_for_sending", lambda *a: (True, "ok"))
+    monkeypatch.setattr(ses, "domain_dead_no_mx", lambda *a: False)
+    monkeypatch.setattr(ses, "verify_mailbox", lambda *a: "valid")
+    monkeypatch.setattr(ses, "recipient_window", lambda *a: (True, None))
+    monkeypatch.setattr(ses, "send_notification", lambda *a, **kw: True)
+    ses.save_settings(dict(sender_email="test@example.org", provider="ses",
+                           postal_address="Test address", send_weekdays_only="0",
+                           public_base_url="https://example.org", daily_limit="500"))
+    setup["db"].execute("update sender_accounts set provider='ses'")
+    setup["db"].execute("update send_queue set scheduled_at='2001-01-01T00:00:00Z'")
+    setup["db"].commit()
+    result = ses.process_send_queue(1)
+    assert len(calls) == 1, f"exactly one provider handoff — got {len(calls)}: {result}"
+    sm = setup["db"].execute("SELECT recipient, sender_account_id, status FROM sent_messages ORDER BY id DESC LIMIT 1").fetchone()
+    assert sm and sm["recipient"] == "z4@fleet.example", dict(sm) if sm else "no sent row"
+    assert int(sm["sender_account_id"]) == int(setup["sid"]), "the pinned workspace sender sent it — attribution exact"
+    assert sm["status"] == "sent"
+    q = setup["db"].execute("SELECT status FROM send_queue WHERE recipient='z4@fleet.example'").fetchone()
+    assert q["status"] == "sent", f"queue row closed as sent, got {q['status']}"
 
