@@ -4441,6 +4441,16 @@ function _bootWorkspaceUI() {
   // not only after visiting Settings — then re-render campaigns if it's the current view.
   fetchMe().catch(function(){}).then(function() {
     loadWorkspaceSwitcher();
+    // direct landing on the campaigns view: the view-entry path only fires on nav
+    // clicks, not initial hash routing — invoke the renderer once it's exposed.
+    if (location.hash.indexOf('#campaigns') === 0) {
+      var tries = 0;
+      var tick = function() {
+        if (typeof window.renderCampaigns === 'function') { window.renderCampaigns(); return; }
+        if (++tries < 20) setTimeout(tick, 250);
+      };
+      tick();
+    }
   });
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _bootWorkspaceUI);

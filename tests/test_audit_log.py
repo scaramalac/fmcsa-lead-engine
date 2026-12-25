@@ -34,7 +34,7 @@ def test_workspace_scoping(conn):
 
 def test_schema_auto_created(conn):
     log_audit(conn, "a@x.com", "test")
-    assert conn.execute("SELECT count(*) FROM audit_log").fetchone()[0] == 1
+    assert conn.execute("SELECT count(*) FROM workspace_audit_log").fetchone()[0] == 1
 
 
 def test_logging_never_raises(conn):
