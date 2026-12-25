@@ -118,9 +118,12 @@ def create_workspace_api(payload: dict, request: Request):
             (slug, name, name, "disabled", "#6b7280", 0, ts, ts),
         )
         wsid = int(cur.lastrowid)
+        if not (email or "").strip():
+            conn.rollback()
+            raise HTTPException(status_code=403, detail="authenticated identity required — empty actors cannot own workspaces")
         conn.execute(
             "INSERT INTO workspace_memberships(workspace_id,user_email,role,created_at) VALUES(?,?,?,?)",
-            (wsid, email, "owner", ts),
+            (wsid, email.strip().lower(), "owner", ts),
         )
         conn.commit()
         log_audit(conn, email, "workspace.create", "workspace", wsid, workspace_id=wsid,
