@@ -442,10 +442,11 @@ def rewrite_links_for_click_tracking(html_body: str, click_base: str, skip_url: 
     return re.sub(r'(<a\s[^>]*?)href="([^"]+)"', rewrite, html_body)
 
 
-def apply_compliance_footer(body: str, settings: dict[str, str], unsubscribe_url: str = "") -> str:
+def apply_compliance_footer(body: str, settings: dict[str, str], unsubscribe_url: str = "", postal_override: str = "") -> str:
     """Idempotently append postal address + unsubscribe link. Applied before sending so the
-    stored copy matches the wire version."""
-    addr = (settings.get("postal_address") or "").strip()
+    stored copy matches the wire version. postal_override carries the workspace-specific
+    CAN-SPAM identity when the sending account belongs to a configured workspace."""
+    addr = (postal_override or settings.get("postal_address") or "").strip()
     if addr and "[Add your postal address]" not in addr and addr not in body:
         body = body.rstrip() + "\n\n" + addr
     if unsubscribe_url:
@@ -454,6 +455,21 @@ def apply_compliance_footer(body: str, settings: dict[str, str], unsubscribe_url
         elif unsubscribe_url not in body:
             body = body.rstrip() + "\n\nUnsubscribe: " + unsubscribe_url
     return body
+
+
+def workspace_postal_for_account(conn: sqlite3.Connection, account_dict: dict | None) -> str:
+    """CAN-SPAM postal identity must be the BUSINESS the mail is from, not a global default:
+    resolve the sender account's workspace postal override; empty means use global fallback."""
+    if not account_dict:
+        return ""
+    wid = account_dict.get("workspace_id")
+    if not wid:
+        return ""
+    try:
+        from app.workspaces import workspace_postal
+        return workspace_postal(conn, int(wid))
+    except Exception:
+        return ""
 
 
 class SuppressedRecipient(Exception):
@@ -917,7 +933,17 @@ def send_email(client, settings: dict[str, str], recipient: str, subject: str, b
         username = (account["smtp_username"] or account["sender_email"]).strip()
         password = dec_password(account["app_password"] or "").replace(" ", "")
         reply_to = account["reply_to"] or reply_to
-    body = apply_compliance_footer(body, settings, unsubscribe_url)
+    _postal_ovr = ""
+    if account and account.get("workspace_id"):
+        try:
+            _c = connect()
+            try:
+                _postal_ovr = workspace_postal_for_account(_c, account)
+            finally:
+                _c.close()
+        except Exception:
+            _postal_ovr = ""
+    body = apply_compliance_footer(body, settings, unsubscribe_url, _postal_ovr)
     # HTML part shows a clean linked "Unsubscribe" instead of the raw URL line;
     # the plain-text part keeps the bare URL (plaintext can't hyperlink).
     body_for_html = body
@@ -1491,7 +1517,7 @@ def send_now(payload: dict[str, Any], request: Request):
                 account_dict = dict(account) if account else None
                 tracking_token = secrets.token_urlsafe(18)
                 base = request_base_url(request)
-                body = apply_compliance_footer(body, settings, unsubscribe_url(base, tracking_token))
+                body = apply_compliance_footer(body, settings, unsubscribe_url(base, tracking_token), workspace_postal_for_account(conn, account_dict))
                 # audit P0: manual immediate sends go through THE shared authorization +
                 # attempt-ledger primitive — first-touch holds, permission, suppression and
                 # duplicate evidence are evaluated immediately before handoff, identically
@@ -1674,7 +1700,7 @@ def run_due_sending(payload: dict[str, Any], request: Request):
                 base = request_base_url(request)
                 acct_email2 = (account_dict or {}).get("sender_email") or settings.get("sender_email") or ""
                 hdrs2, rfc_id2 = thread_headers_for(conn, dot, lead["sequence_id"], int(step["step_order"] or 1), acct_email2)
-                body = apply_compliance_footer(body, settings, unsubscribe_url(base, tracking_token))
+                body = apply_compliance_footer(body, settings, unsubscribe_url(base, tracking_token), workspace_postal_for_account(conn, account_dict))
                 # audit P0: manual due path through the same shared primitive — holds,
                 # permission, suppression, ledger. DispatchRefused skips this lead only.
                 _lid_due = logical_step_id(dot, lead["sequence_id"], int(step["step_order"] or 1))
@@ -4305,7 +4331,7 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                 if unsub_url and "{{unsubscribe_url}}" in final_body:
                     final_body = final_body.replace("{{unsubscribe_url}}", unsub_url)
                 final_subject = (final_subject or "").replace("\r", " ").replace("\n", " ").strip()
-                final_body = apply_compliance_footer(final_body, settings, unsub_url)
+                final_body = apply_compliance_footer(final_body, settings, unsub_url, workspace_postal_for_account(conn, account_dict))
                 # M2.7: deterministic preflight on the final rendered message — blocking
                 # findings cancel with a reviewable error instead of shipping broken/compliance-
                 # violating content. never invents data; findings are string-evidence only.
