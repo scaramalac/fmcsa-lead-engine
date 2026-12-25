@@ -4629,6 +4629,45 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
         conn.close()
 
 
+def ab_comparison(conn: sqlite3.Connection, id_a: int, id_b: int) -> dict:
+    """P24 visibility: head-to-head variant comparison using the bandit's own reward
+    definition — first-touch credited for ANY downstream reply. probability estimated
+    by Monte Carlo on the posterior; honest about small samples."""
+    def params(tid: int) -> tuple[int, int]:
+        try:
+            r = conn.execute(
+                """SELECT count(*) s,
+                     sum(case when EXISTS (SELECT 1 FROM sent_messages r2 WHERE r2.dot_number=sm.dot_number AND r2.replied_at IS NOT NULL) then 1 else 0 end) rp
+                   FROM sent_messages sm WHERE sm.template_id=? AND sm.status='sent' AND sm.step_order<=1""",
+                (tid,),
+            ).fetchone()
+            return int(r["s"] or 0), int(r["rp"] or 0)
+        except Exception:
+            return 0, 0
+    sa, ra = params(id_a)
+    sb, rb = params(id_b)
+    out = {
+        "a": {"template_id": id_a, "sent": sa, "replies": ra, "rate": round(100.0 * ra / sa, 2) if sa else 0.0},
+        "b": {"template_id": id_b, "sent": sb, "replies": rb, "rate": round(100.0 * rb / sb, 2) if sb else 0.0},
+        "prob_b_beats_a": None, "verdict": "insufficient_data",
+    }
+    if sa >= 10 and sb >= 10:
+        wins = 0
+        trials = 4000
+        for _ in range(trials):
+            if random.betavariate(rb + 1.0, max(1.0, sb - rb + 1.0)) > random.betavariate(ra + 1.0, max(1.0, sa - ra + 1.0)):
+                wins += 1
+        p = wins / trials
+        out["prob_b_beats_a"] = round(p, 3)
+        if p >= 0.95:
+            out["verdict"] = "b_wins"
+        elif p <= 0.05:
+            out["verdict"] = "a_wins"
+        else:
+            out["verdict"] = "inconclusive"
+    return out
+
+
 def bandit_pick_variant(conn: sqlite3.Connection, id_a: int, id_b: int) -> int:
     """Thompson sampling over reply outcomes: sample each variant's posterior reply-rate
     distribution and pick the winner — automatically favors proven templates while still
@@ -10894,6 +10933,31 @@ def period_stats(period: str = "today", workspace: str = ""):
         "positive_unworked": int(positive_unworked or 0),
             "unworked_positive_rows": unworked_rows,
         }
+    finally:
+        conn.close()
+
+
+@router.get("/api/ses/ab-test")
+def ab_test_endpoint(a: int, b: int, workspace: str = ""):
+    """P24: head-to-head variant comparison. both templates must belong to the
+    requested workspace — cross-workspace comparison is a tenant-isolation violation."""
+    conn = connect()
+    try:
+        wid = 0
+        try:
+            wid = int(workspace or 0)
+        except (TypeError, ValueError):
+            wid = 0
+        rows_t = conn.execute("SELECT id, workspace_id FROM templates WHERE id IN (?,?)", (a, b)).fetchall()
+        found = {r["id"]: r for r in rows_t}
+        if a not in found or b not in found:
+            raise HTTPException(status_code=404, detail="template not found")
+        for tid, row in found.items():
+            tws = int(row["workspace_id"] or 1)
+            eff = wid or 1
+            if tws != eff and not (eff == 1 and tws in (0, 1)):
+                raise HTTPException(status_code=403, detail="template belongs to a different workspace")
+        return ab_comparison(conn, a, b)
     finally:
         conn.close()
 
