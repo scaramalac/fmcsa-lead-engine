@@ -2758,7 +2758,7 @@ window.loadPostmaster = loadPostmaster;
       const data = await fetchJson('/api/ses/campaigns');
       const rows = (data.rows || []);
       let html = '<div class="card-heading"><h3>Campaigns</h3>'
-        + (window._isAdmin ? '<button class="button secondary" onclick="window._newCampaign()">New campaign</button>' : '')
+        + (window._isAdmin ? '<button class="button secondary" onclick="window._wsNewCampaignMenu()">New campaign</button>' : '')
         + '</div>';
       if (!rows.length) {
         html += '<div class="muted" style="font-size:12px">No campaigns yet — the default all-status intake runs as the implicit universal campaign.</div>';
@@ -4575,7 +4575,7 @@ window._studioLoadTemplates = async function() {
   const host = document.getElementById('wizTemplates');
   if (!host) return;
   try {
-    const meta = await fetchJson('/api/outreach/meta');
+    const meta = await fetchJson('/api/outreach/meta?workspace=' + encodeURIComponent(st.wsId));
     const list = (meta && meta.templates) || [];
     if (!list.length) { host.innerHTML = '<div class="muted">No templates in this workspace yet — create one in Settings → templates first.</div>'; return; }
     host.innerHTML = list.map(t =>
@@ -4589,7 +4589,7 @@ window._studioLoadSenders = async function() {
   const host = document.getElementById('wizSenders');
   if (!host) return;
   try {
-    const data = await fetchJson('/api/sender-health');
+    const data = await fetchJson('/api/sender-health?workspace=' + encodeURIComponent(st.wsId));
     let list = (data && data.senders) || [];
     const wid = String(st.wsId);
     list = list.filter(s => String(s.workspace_id || '') === wid || (wid === '1' && !s.workspace_id));
