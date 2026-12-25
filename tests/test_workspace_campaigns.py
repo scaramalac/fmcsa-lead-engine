@@ -204,7 +204,7 @@ def test_activation_blocked_until_revision_confirmed_and_workspace_ready(conn):
     reasons = {b["reason"] for b in gate["blockers"]}
     assert "workspace_unconfigured" in reasons and "never_approved" in reasons and "no_senders" in reasons
     # configure workspace + approve revision 1
-    conn.execute("UPDATE workspaces SET configured=1, status='active' WHERE id=?", (ids["cybersecurity"],))
+    conn.execute("UPDATE workspaces SET configured=1, status='active', postal_address='100 Test Way, Austin TX 78701' WHERE id=?", (ids["cybersecurity"],))
     ws.approve_revision(conn, cid, 1, "owner@example.test")
     # still blocked: no senders + no explicit confirmation
     gate = ws.activation_gate(conn, cid, "owner@example.test", confirm_revision=None)
@@ -222,7 +222,7 @@ def test_activation_blocked_until_revision_confirmed_and_workspace_ready(conn):
 
 def test_editing_after_approval_invalidates_activation(conn):
     ids = _setup_two(conn)
-    conn.execute("UPDATE workspaces SET configured=1, status='active' WHERE id=?", (ids["cybersecurity"],))
+    conn.execute("UPDATE workspaces SET configured=1, status='active', postal_address='100 Test Way, Austin TX 78701' WHERE id=?", (ids["cybersecurity"],))
     cid = ws.create_campaign(conn, ids["cybersecurity"], "Sec", "security", "owner@example.test")
     conn.execute("INSERT INTO sender_accounts(sender_email,label,workspace_id) VALUES('s@sec.example.test','sec',?)", (ids["cybersecurity"],))
     sid = conn.execute("SELECT id FROM sender_accounts ORDER BY id DESC LIMIT 1").fetchone()["id"]
@@ -383,7 +383,7 @@ def test_positive_reply_effects_scoped_to_owning_campaign(conn):
 
 def test_wizard_full_flow_and_revision_confirmation(conn):
     ids = _setup_two(conn)
-    conn.execute("UPDATE workspaces SET configured=1, status='active' WHERE id=?", (ids["cybersecurity"],))
+    conn.execute("UPDATE workspaces SET configured=1, status='active', postal_address='100 Test Way, Austin TX 78701' WHERE id=?", (ids["cybersecurity"],))
     conn.execute("INSERT INTO sender_accounts(sender_email,label,workspace_id) VALUES('s@sec.example.test','sec',?)", (ids["cybersecurity"],))
     sid = conn.execute("SELECT id FROM sender_accounts ORDER BY id DESC LIMIT 1").fetchone()["id"]
     conn.commit()
@@ -422,7 +422,7 @@ def test_wizard_full_flow_and_revision_confirmation(conn):
 
 def test_wizard_edit_after_completion_invalidates(conn):
     ids = _setup_two(conn)
-    conn.execute("UPDATE workspaces SET configured=1, status='active' WHERE id=?", (ids["cybersecurity"],))
+    conn.execute("UPDATE workspaces SET configured=1, status='active', postal_address='100 Test Way, Austin TX 78701' WHERE id=?", (ids["cybersecurity"],))
     conn.execute("INSERT INTO sender_accounts(sender_email,label,workspace_id) VALUES('s@sec.example.test','sec',?)", (ids["cybersecurity"],))
     conn.commit()
     w = ws.wizard_start(conn, ids["cybersecurity"], "owner@example.test", "Sec", "security services")
@@ -436,7 +436,7 @@ def test_wizard_edit_after_completion_invalidates(conn):
 def test_prepare_campaign_submission_full_gate(conn):
     """acceptance machinery: one intended submission per campaign, all gates enforced."""
     ids = _setup_two(conn)
-    conn.execute("UPDATE workspaces SET configured=1, status='active' WHERE id IN (?,?)", (ids["truck-provider"], ids["cybersecurity"]))
+    conn.execute("UPDATE workspaces SET configured=1, status='active', postal_address='100 Test Way, Austin TX 78701' WHERE id IN (?,?)", (ids["truck-provider"], ids["cybersecurity"]))
     conn.execute("INSERT INTO sender_accounts(sender_email,label,workspace_id) VALUES('s@sec.example.test','sec',?)", (ids["cybersecurity"],))
     conn.execute("INSERT INTO sender_accounts(sender_email,label,workspace_id) VALUES('a@tp.example.test','tp',?)", (ids["truck-provider"],))
     sec_sid = conn.execute("SELECT id FROM sender_accounts WHERE sender_email='s@sec.example.test'").fetchone()["id"]
@@ -505,3 +505,26 @@ def test_no_table_collision_with_legacy_campaign_versions():
     assert "campaign_revisions" in src
     assert "INSERT INTO campaign_versions" not in src
     assert "FROM campaign_versions" not in src
+
+def test_activation_blocked_without_postal_identity(conn):
+    """CAN-SPAM substance over flags: a fully-configured, approved, sender-owned campaign
+    still cannot activate with no postal identity anywhere — compliance is not a courtesy."""
+    ids = _setup_two(conn)
+    cid = ws.create_campaign(conn, ids["cybersecurity"], "Sec", "security", "owner@example.test")
+    conn.execute("UPDATE workspaces SET configured=1, status='active' WHERE id=?", (ids["cybersecurity"],))
+    conn.execute("INSERT INTO sender_accounts(sender_email,label,workspace_id) VALUES('s@sec.example.test','sec',?)", (ids["cybersecurity"],))
+    sid = conn.execute("SELECT id FROM sender_accounts ORDER BY id DESC LIMIT 1").fetchone()["id"]
+    conn.execute("INSERT INTO campaign_sender_allowlist(campaign_id,sender_account_id,created_at) VALUES(?,?,?)", (cid, sid, ws.now_iso()))
+    conn.commit()
+    ws.approve_revision(conn, cid, 1, "owner@example.test")
+    gate = ws.activation_gate(conn, cid, "owner@example.test", confirm_revision=1)
+    assert not gate["activatable"]
+    assert any(b["reason"] == "no_postal_identity" for b in gate["blockers"])
+    res = ws.activate_campaign(conn, cid, "owner@example.test", confirm_revision=1)
+    assert not res["activated"]
+    # workspace-specific postal clears the blocker
+    conn.execute("UPDATE workspaces SET postal_address='100 Test Way, Austin TX 78701' WHERE id=?", (ids["cybersecurity"],))
+    conn.commit()
+    res = ws.activate_campaign(conn, cid, "owner@example.test", confirm_revision=1)
+    assert res["activated"]
+

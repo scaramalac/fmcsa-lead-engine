@@ -607,6 +607,21 @@ def activation_gate(conn: sqlite3.Connection, campaign_id: int, actor: str,
         out["blockers"].append({"reason": "workspace_not_active", "detail": f"workspace status: {w['status'] if w else 'missing'}"})
     if w and not int(w["configured"] or 0):
         out["blockers"].append({"reason": "workspace_unconfigured", "detail": "domains, mailboxes and brand identity not configured"})
+    # CAN-SPAM substance over flags: a 'configured' workspace still cannot activate without
+    # a real postal identity — workspace-specific, or a global fallback that isn't a placeholder.
+    postal = ""
+    try:
+        postal = (w["postal_address"] or "").strip() if w and "postal_address" in w.keys() else ""
+    except Exception:
+        postal = ""
+    global_postal = ""
+    try:
+        prow = conn.execute("SELECT value FROM settings WHERE key='postal_address'").fetchone()
+        global_postal = (prow["value"] or "").strip() if prow else ""
+    except Exception:
+        global_postal = ""
+    if not postal and (not global_postal or "[add" in global_postal.lower()):
+        out["blockers"].append({"reason": "no_postal_identity", "detail": "CAN-SPAM requires a postal identity on every send — set the workspace brand postal address or a global fallback"})
     row = conn.execute("SELECT max(revision) mr FROM campaign_revisions WHERE campaign_id=?", (campaign_id,)).fetchone()
     current = int((row["mr"] if row else 0) or 0)
     if link["approved_revision"] is None:
