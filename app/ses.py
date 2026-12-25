@@ -4160,7 +4160,28 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     continue
                 require_sender(settings)
                 client = mail_client(settings)
-                account = pick_sender_account(conn, settings)
+                pinned = int(claim["sender_account_id"] or 0) if "sender_account_id" in claim.keys() else 0
+                if pinned:
+                    # pinned-identity rows (multi-campaign enrollments pin a workspace-owned
+                    # allowlisted sender at enqueue time): use exactly that sender or DEFER.
+                    # never substitute another account — borrowing a foreign workspace identity
+                    # is the cardinal separation violation, and even same-workspace substitution
+                    # bypasses the campaign allowlist. capacity exhaustion defers to later.
+                    pin_id = pinned
+                    account = conn.execute("SELECT * FROM sender_accounts WHERE id=? AND enabled=1", (pin_id,)).fetchone()
+                    pin_ok = bool(account) and not account_throttled(conn, pin_id) and account_sent_today(conn, pin_id) < effective_daily_cap(account)
+                    if not pin_ok:
+                        retry_dt = datetime.utcnow() + timedelta(minutes=random.randint(30, 90))
+                        conn.execute(
+                            "UPDATE send_queue SET status='pending',scheduled_at=?,error='pinned sender unavailable — deferred, never substituted',updated_at=? WHERE id=?",
+                            (iso_z(retry_dt), now_iso(), claim["id"]),
+                        )
+                        conn.commit()
+                        item.update({"status": "deferred", "reason": "pinned sender unavailable — never substituted"})
+                        processed.append(item)
+                        continue
+                else:
+                    account = pick_sender_account(conn, settings)
                 if not account:
                     raise RuntimeError("No enabled sender account with remaining daily capacity")
                 account_dict = dict(account)
