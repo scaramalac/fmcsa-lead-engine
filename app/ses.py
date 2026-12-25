@@ -4022,6 +4022,45 @@ def message_preflight(subject: str, body: str, settings: dict | None = None, is_
     return findings
 
 
+def next_claimable_id(conn, ts_now: str) -> int | None:
+    """Fair tenant scheduling: when several workspaces (or the legacy funnel — null-campaign
+    rows form a tenant of their own) have due rows, the LEAST-SERVED tenant goes first, so no
+    single workspace's backlog may starve the others. per-tenant sent-today counts come from
+    send_queue itself; ties fall through to the original step_order/scheduled_at ordering, so
+    single-tenant behavior is byte-identical to before."""
+    day_start, day_end = business_day_bounds_utc()
+    # fairness requires the workspace schema; legacy single-business databases (and any
+    # pre-migration environment) fall back to the original ordering — correctness first:
+    # fairness is only meaningful when tenants exist.
+    has_link = conn.execute(
+        "SELECT count(*) c FROM sqlite_master WHERE type='table' AND name='campaign_workspace_link'"
+    ).fetchone()["c"]
+    if not has_link:
+        row = conn.execute(
+            """SELECT id FROM send_queue
+               WHERE status='pending' AND scheduled_at<=?
+               ORDER BY step_order DESC, scheduled_at ASC LIMIT 1""",
+            (ts_now,),
+        ).fetchone()
+        return int(row["id"]) if row else None
+    row = conn.execute(
+        """
+        SELECT sq.id FROM send_queue sq
+        LEFT JOIN campaign_workspace_link l ON l.campaign_id = sq.campaign_id
+        WHERE sq.status='pending' AND sq.scheduled_at<=?
+        ORDER BY
+          COALESCE((SELECT count(*) FROM send_queue s2
+                    LEFT JOIN campaign_workspace_link l2 ON l2.campaign_id = s2.campaign_id
+                    WHERE s2.status='sent' AND s2.updated_at>=? AND s2.updated_at<?
+                      AND COALESCE(l2.workspace_id,-1) = COALESCE(l.workspace_id,-1)), 0) ASC,
+          sq.step_order DESC, sq.scheduled_at ASC
+        LIMIT 1
+        """,
+        (ts_now, day_start, day_end),
+    ).fetchone()
+    return int(row["id"]) if row else None
+
+
 def process_send_queue(max_items: int = 1) -> dict[str, Any]:
     if not os.path.exists(_fmcsa_path_str()):
         raise HTTPException(status_code=503, detail="FMCSA database not built")
@@ -4073,18 +4112,19 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                 break
             if sends_this_hour(conn) + in_flight >= hour_pace_allowance(hour_budget):
                 break
-            claim = conn.execute(
-                """
-                UPDATE send_queue SET status='processing',attempts=attempts+1,updated_at=?
-                WHERE id=(
-                    SELECT id FROM send_queue
-                    WHERE status='pending' AND scheduled_at<=?
-                    ORDER BY step_order DESC, scheduled_at ASC LIMIT 1
-                ) AND status='pending'
-                RETURNING *
-                """,
-                (ts_now, ts_now),
-            ).fetchone()
+            # fair tenant scheduling lives in next_claimable_id — extracted so the ordering
+            # policy is unit-testable in isolation; the worker only performs the atomic claim.
+            _cid = next_claimable_id(conn, ts_now)
+            claim = None
+            if _cid is not None:
+                claim = conn.execute(
+                    """
+                    UPDATE send_queue SET status='processing',attempts=attempts+1,updated_at=?
+                    WHERE id=? AND status='pending'
+                    RETURNING *
+                    """,
+                    (ts_now, _cid),
+                ).fetchone()
             conn.commit()
             if not claim:
                 break
