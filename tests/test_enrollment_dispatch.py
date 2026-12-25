@@ -209,3 +209,38 @@ def test_full_path_enrollment_to_provider_dispatch(env, setup, monkeypatch):
     q = setup["db"].execute("SELECT status FROM send_queue WHERE recipient='z4@fleet.example'").fetchone()
     assert q["status"] == "sent", f"queue row closed as sent, got {q['status']}"
 
+def test_workspace_signature_reaches_wire_and_never_duplicates(env, setup):
+    """P07 completion: the workspace signature block must actually appear in sent mail —
+    stored but never consumed was the gap. appended before the compliance block, idempotent."""
+    ses = env["ses"]
+    body = "Message text here"
+    settings = {"postal_address": "Fallback Global Addr"}
+    out = ses.apply_compliance_footer(body, settings, "https://x.test/u", "Workspace Postal 123", "-- Stan, Security Team")
+    assert "-- Stan, Security Team" in out
+    assert out.index("-- Stan, Security Team") < out.index("Workspace Postal 123"), "signature precedes the compliance block"
+    assert out.index("Workspace Postal 123") < out.index("Unsubscribe:"), "postal precedes unsubscribe"
+    # idempotent: applying twice never duplicates
+    out2 = ses.apply_compliance_footer(out, settings, "https://x.test/u", "Workspace Postal 123", "-- Stan, Security Team")
+    assert out2.count("-- Stan, Security Team") == 1 and out2.count("Workspace Postal 123") == 1
+    # empty signature never appends anything
+    out3 = ses.apply_compliance_footer(body, settings, "", "Workspace Postal 123", "")
+    assert "--" not in out3
+
+
+def test_driver_sender_name_from_pinned_account_not_global(env, setup):
+    """Foreign-brand artifact guard: the sign-off name in rendered cyber mail comes from the
+    pinned workspace account, never the global truck-provider default."""
+    ws = setup["ws"]
+    setup["db"].execute("UPDATE sender_accounts SET sender_name='Security Team' WHERE id=?", (setup["sid"],))
+    seq_id = ws.materialize_campaign_sequence(setup["db"], setup["cid"], [setup["tid1"]])
+    setup["db"].execute("UPDATE templates SET body='Sign-off: {{sender_name}}' WHERE id=?", (setup["tid1"],))
+    _enroll(setup, "Z3", "z3@fleet.example")
+    setup["db"].execute("UPDATE enrollments SET sequence_id=? WHERE dot_number='Z3'", (seq_id,))
+    grant_synthetic_permission(setup["db"], "z3@fleet.example")
+    setup["db"].commit()
+    out = env["ses"].enqueue_due_enrollment_steps(batch=10)
+    assert out["enqueued"] == 1, out
+    q = setup["db"].execute("SELECT body FROM send_queue WHERE recipient='z3@fleet.example'").fetchone()
+    assert "Sign-off: Security Team" in q["body"], q["body"][:120]
+    assert "Sign-off: Stan" not in q["body"]
+
