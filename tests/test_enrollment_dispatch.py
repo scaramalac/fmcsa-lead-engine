@@ -69,6 +69,7 @@ def test_enrollment_enqueues_pinned_sender_and_advances(env, setup):
     q = setup["db"].execute("SELECT * FROM send_queue WHERE recipient='z9@fleet.example'").fetchone()
     assert q, "queue row must exist"
     assert int(q["sender_account_id"]) == int(setup["sid"]), "row pins the decision layer's sender"
+    assert int(q["campaign_id"]) == int(setup["cid"]), "row carries its own campaign identity — no inference from contact history"
     assert q["step_order"] == 1 and q["sequence_id"] == 99
     assert "{{company}}" not in q["body"], "body is rendered, not raw template"
     enr = setup["db"].execute("SELECT step, next_follow_up FROM enrollments WHERE dot_number='Z9'").fetchone()

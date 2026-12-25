@@ -214,6 +214,8 @@ def init_outreach_db() -> None:
         queue_columns = {row["name"] for row in conn.execute("PRAGMA table_info(send_queue)")}
         if "sender_account_id" not in queue_columns:
             conn.execute("ALTER TABLE send_queue ADD COLUMN sender_account_id INTEGER")
+        if "campaign_id" not in queue_columns:
+            conn.execute("ALTER TABLE send_queue ADD COLUMN campaign_id INTEGER")
         lead_cols = {row["name"] for row in conn.execute("PRAGMA table_info(outreach_leads)")}
         lead_migrations = {
             "tags": "ALTER TABLE outreach_leads ADD COLUMN tags TEXT",
