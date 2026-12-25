@@ -612,3 +612,45 @@ def test_activation_blocked_without_sequence_steps(conn):
     res = ws.activate_campaign(conn, cid, "owner@example.test", confirm_revision=1)
     assert res["activated"]
 
+def test_sending_enable_is_the_final_deliberate_step(conn):
+    """activation only makes a campaign ELIGIBLE — sending enablement is the second,
+    separate human-intent switch. enable: owner-only, lifecycle must be active, gate
+    re-validated FRESH. disable: safe direction, always allowed for managers."""
+    ids = _setup_two(conn)
+    cid = ws.create_campaign(conn, ids["cybersecurity"], "Sec", "security", "owner@example.test")
+    _materialize_seq(conn, cid)
+    conn.execute("UPDATE workspaces SET configured=1, status='active', postal_address='100 Test Way, Austin TX 78701' WHERE id=?", (ids["cybersecurity"],))
+    conn.execute("INSERT INTO sender_accounts(sender_email,label,workspace_id) VALUES('s@sec.example.test','sec',?)", (ids["cybersecurity"],))
+    sid = conn.execute("SELECT id FROM sender_accounts ORDER BY id DESC LIMIT 1").fetchone()["id"]
+    conn.execute("INSERT INTO campaign_sender_allowlist(campaign_id,sender_account_id,created_at) VALUES(?,?,?)", (cid, sid, ws.now_iso()))
+    conn.commit()
+    ws.approve_revision(conn, cid, 1, "owner@example.test")
+
+    # cannot enable before activation — enablement is never the first step
+    res = ws.set_sending_enabled(conn, cid, "owner@example.test", True, confirm_revision=1)
+    assert res["refused"] and res["reason"] == "campaign_not_active"
+
+    res = ws.activate_campaign(conn, cid, "owner@example.test", confirm_revision=1)
+    assert res["activated"]
+
+    # non-owner cannot enable (owner-only switch)
+    import pytest
+    with pytest.raises(PermissionError):
+        ws.set_sending_enabled(conn, cid, "viewer@example.test", True, confirm_revision=1)
+
+    # owner enables — gate re-validated fresh inside
+    res = ws.set_sending_enabled(conn, cid, "owner@example.test", True, confirm_revision=1)
+    assert res["sending_enabled"] is True
+    link = conn.execute("SELECT sending_enabled FROM campaign_workspace_link WHERE campaign_id=?", (cid,)).fetchone()
+    assert link["sending_enabled"] == 1
+
+    # disable is the safe direction — always allowed
+    res = ws.set_sending_enabled(conn, cid, "owner@example.test", False)
+    assert res["sending_enabled"] is False
+
+    # gate freshness: edit AFTER approval invalidates re-enablement (approval_stale)
+    ws.snapshot_revision(conn, cid, "owner@example.test")
+    conn.commit()
+    res = ws.set_sending_enabled(conn, cid, "owner@example.test", True, confirm_revision=1)
+    assert res["refused"] and res["reason"] == "gate_not_passing"
+

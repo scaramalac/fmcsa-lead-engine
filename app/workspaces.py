@@ -696,6 +696,40 @@ def activate_campaign(conn: sqlite3.Connection, campaign_id: int, actor: str, co
     return {"activated": True, "sending_enabled": False, "note": "sending and auto-enrollment remain OFF until separately enabled by the operator"}
 
 
+def set_sending_enabled(conn: sqlite3.Connection, campaign_id: int, actor: str, enabled: bool, confirm_revision: int | None = None) -> dict:
+    """The deliberate final human-intent step: activation makes a campaign ELIGIBLE; this is
+    what actually starts mail flowing. enabling is owner-only, requires lifecycle active, and
+    re-validates the activation gate FRESH — approval does not go stale silently between
+    activation day and enablement day. disabling is the safe direction: always allowed for
+    managers, no gate."""
+    link = conn.execute("SELECT * FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
+    if not link:
+        raise ValueError("campaign not found")
+    wid = int(link["workspace_id"])
+    ts = now_iso()
+    if not enabled:
+        require_workspace_role(conn, wid, actor, "campaign_manager")
+        conn.execute(
+            "UPDATE campaign_workspace_link SET sending_enabled=0, updated_at=? WHERE campaign_id=?",
+            (ts, campaign_id),
+        )
+        conn.commit()
+        return {"sending_enabled": False}
+    require_workspace_role(conn, wid, actor, "owner")
+    if link["lifecycle"] != "active":
+        return {"sending_enabled": False, "refused": True,
+                "reason": "campaign_not_active", "detail": "activate the campaign first — sending enablement is the second deliberate step, never the first"}
+    gate = activation_gate(conn, campaign_id, actor, confirm_revision=confirm_revision)
+    if not gate["activatable"]:
+        return {"sending_enabled": False, "refused": True, "reason": "gate_not_passing", "gate": gate}
+    conn.execute(
+        "UPDATE campaign_workspace_link SET sending_enabled=1, updated_at=? WHERE campaign_id=?",
+        (ts, campaign_id),
+    )
+    conn.commit()
+    return {"sending_enabled": True, "gate": gate}
+
+
 def pause_campaign(conn: sqlite3.Connection, campaign_id: int, actor: str) -> dict:
     link = conn.execute("SELECT * FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
     if not link:
