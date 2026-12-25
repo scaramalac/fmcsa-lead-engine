@@ -818,9 +818,10 @@ def add_sender_api(workspace_id: int, payload: dict, request: Request):
         existing = conn.execute("SELECT id, workspace_id FROM sender_accounts WHERE sender_email=?", (sender,)).fetchone()
         if existing:
             raise HTTPException(status_code=409, detail="sender already exists — reassignment is a separate deliberate action")
+        from app.outreach import now_iso as _now_iso
         conn.execute(
-            """INSERT INTO sender_accounts(label, sender_email, sender_name, smtp_username, app_password, reply_to, daily_limit, enabled, workspace_id, created_at)
-               VALUES(?,?,?,?,?,?,?,0,?,datetime('now'))""",
+            """INSERT INTO sender_accounts(label, sender_email, sender_name, smtp_username, app_password, reply_to, daily_limit, enabled, workspace_id, warmup_enabled, ramp_start, created_at)
+               VALUES(?,?,?,?,?,?,?,0,?,1,'',?)""",
             (
                 (payload.get("label") or "").strip()[:120],
                 sender,
@@ -830,6 +831,7 @@ def add_sender_api(workspace_id: int, payload: dict, request: Request):
                 (payload.get("reply_to") or sender).strip(),
                 daily,
                 workspace_id,
+                _now_iso(),
             ),
         )
         conn.commit()
@@ -858,7 +860,17 @@ def toggle_sender_api(workspace_id: int, sender_id: int, request: Request):
         if not row or int(row["workspace_id"] or 0) != workspace_id:
             raise HTTPException(status_code=404, detail="sender not found in this workspace")
         new_state = 0 if int(row["enabled"] or 0) else 1
-        conn.execute("UPDATE sender_accounts SET enabled=? WHERE id=?", (new_state, sender_id))
+        if new_state:
+            # first activation starts the warmup clock — never before, so a sender
+            # created weeks ago but enabled today still ramps from 8/day. ramp_start
+            # is set exactly once; disabling/re-enabling does not reset it.
+            from app.outreach import now_iso as _now_iso
+            conn.execute(
+                "UPDATE sender_accounts SET enabled=1, ramp_start=CASE WHEN coalesce(ramp_start,'')='' AND warmup_enabled=1 THEN ? ELSE ramp_start END WHERE id=?",
+                (_now_iso()[:10], sender_id),
+            )
+        else:
+            conn.execute("UPDATE sender_accounts SET enabled=0 WHERE id=?", (sender_id,))
         conn.commit()
         log_audit(conn, email, "sender.enable" if new_state else "sender.disable", "sender", sender_id, workspace_id=workspace_id)
         return {"ok": True, "sender_id": sender_id, "enabled": bool(new_state)}

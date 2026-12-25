@@ -19,7 +19,8 @@ def env(tmp_path, monkeypatch):
         id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT DEFAULT '', sender_email TEXT NOT NULL,
         sender_name TEXT DEFAULT '', smtp_username TEXT DEFAULT '', app_password TEXT DEFAULT '',
         reply_to TEXT DEFAULT '', daily_limit INTEGER DEFAULT 40, enabled INTEGER DEFAULT 1,
-        workspace_id INTEGER, created_at TEXT)""")
+        workspace_id INTEGER, warmup_enabled INTEGER NOT NULL DEFAULT 0, ramp_start TEXT NOT NULL DEFAULT '',
+        created_at TEXT)""")
     seed.execute("CREATE TABLE IF NOT EXISTS campaigns(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, active INTEGER DEFAULT 0)")
     ws.ensure_workspace_schema(seed)
     ws.bootstrap_base_workspaces(seed, operator_email="stan@truckprovider.com")
@@ -117,3 +118,61 @@ def test_audit_logged(env):
     assert len(rows) == 1
     assert "pw" not in rows[0]["detail"]  # secret never in audit detail
     conn.close()
+
+def _add_and_enable(client, out, wsid):
+    r = client.post(f"/api/workspaces/{wsid}/senders", json={
+        "sender_email": "warm@cybersec.example.com", "sender_name": "Warm",
+        "app_password": "pw", "daily_limit": 100})
+    assert r.status_code == 200, r.text[:200]
+    sid = r.json()["sender_id"]
+    return sid
+
+
+def test_new_sender_born_with_warmup_no_clock(env):
+    """Safety regression: workspace-provisioned senders must ramp like the legacy path.
+    born warmup_enabled=1 with EMPTY ramp_start — the clock starts at first enable,
+    not at creation, so a sender created weeks before activation still ramps."""
+    client, out = env
+    conn = sqlite3.connect(out)
+    wsid = _cyber_ws(conn)
+    conn.close()
+    r = client.post(f"/api/workspaces/{wsid}/senders", json={
+        "sender_email": "cold@cybersec.example.com", "sender_name": "Cold",
+        "app_password": "pw", "daily_limit": 100})
+    assert r.status_code == 200, r.text[:200]
+    conn = sqlite3.connect(out)
+    conn.row_factory = sqlite3.Row
+    row = conn.execute("SELECT warmup_enabled, ramp_start FROM sender_accounts WHERE sender_email='cold@cybersec.example.com'").fetchone()
+    conn.close()
+    assert int(row["warmup_enabled"]) == 1
+    assert row["ramp_start"] == ""
+
+
+def test_first_enable_starts_warmup_clock_once(env):
+    client, out = env
+    conn = sqlite3.connect(out)
+    wsid = _cyber_ws(conn)
+    conn.close()
+    sid = _add_and_enable(client, out, wsid)
+    # enable
+    r = client.post(f"/api/workspaces/{wsid}/senders/{sid}/toggle")
+    assert r.status_code == 200 and r.json()["enabled"] is True
+    conn = sqlite3.connect(out)
+    conn.row_factory = sqlite3.Row
+    row = conn.execute("SELECT ramp_start FROM sender_accounts WHERE id=?", (sid,)).fetchone()
+    first = row["ramp_start"]
+    assert len(first) == 10  # a date was stamped
+    # effective cap on day 0 must be the warmup floor (8), not the full 100
+    import app.ses as ses
+    cap = ses.effective_daily_cap({"daily_limit": 100, "warmup_enabled": 1, "ramp_start": first, "created_at": first})
+    assert cap == 8, f"day-0 cap should be 8, got {cap}"
+    conn.close()
+    # disable + re-enable must NOT reset the clock
+    client.post(f"/api/workspaces/{wsid}/senders/{sid}/toggle")
+    client.post(f"/api/workspaces/{wsid}/senders/{sid}/toggle")
+    conn = sqlite3.connect(out)
+    conn.row_factory = sqlite3.Row
+    row = conn.execute("SELECT ramp_start FROM sender_accounts WHERE id=?", (sid,)).fetchone()
+    conn.close()
+    assert row["ramp_start"] == first
+
