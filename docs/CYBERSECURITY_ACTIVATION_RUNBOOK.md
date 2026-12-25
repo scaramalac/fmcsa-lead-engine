@@ -48,6 +48,22 @@ Once mailboxes exist, everything else is self-service in the portal:
 - DNS verification automation (readiness check that SPF/DKIM actually validate)
 - Placement probe coverage for the new domain once sending begins
 
+## Send-path machinery (added Dec 25, evening)
+
+The full dispatch path for enrollments is live as of PR #53/#54/#55 — enrollment is no
+longer a dead end. Once the campaign is active and sending is enabled, due enrollments
+flow automatically: decision layer (authorization, suppression, frequency, sender
+ownership) → pinned workspace-sender queue rows → shared worker dispatch. Template
+choices in the wizard materialize into a real sequence (first touch immediate,
+follow-ups 3 days apart). Two things still gate actual sends:
+
+1. **Workspace senders must exist and be enabled** — decision layer refuses otherwise
+   (enrollments defer harmlessly and retry).
+2. **The authorization regime** for "security services" currently requires affirmative
+   consent per the original multi-campaign spec. Cold B2B outreach (the actual business
+   model, same as recruiting) needs the operator-approved opt-out regime — confirm with
+   Stan before activation; this is a deliberate policy gate, not a bug.
+
 ## Pipeline autofill (added Dec 25)
 
 Once the cybersecurity campaign exists and is active, turn on **autofill** from the
