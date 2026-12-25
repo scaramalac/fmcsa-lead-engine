@@ -1110,3 +1110,15 @@ html.dark .settings-ro-notice{background:linear-gradient(90deg,rgba(217,119,6,.1
 .studio-blockers { background: rgba(239,68,68,.08); border: 1px solid rgba(239,68,68,.3); border-radius: 8px; padding: 8px 12px; font-size: 12px; margin: 8px 0; }
 .studio-blockers ul { margin: 4px 0 0 16px; padding: 0; }
 @media (max-width: 640px) { .studio-grid { grid-template-columns: repeat(2, 1fr); } .studio-card { width: 96vw; } }
+
+/* mobile compat — 375px verification defects (Dec 25) */
+@media (max-width: 640px) {
+  /* campaign rows: actions were clipped unreachable — allow wrapping */
+  .ws-campaign-row { flex-wrap: wrap !important; gap: 6px !important; }
+  /* tap targets on workspace panel buttons were 16-19px — minimum usable size */
+  #wsCampaignsPanel .button, #campaignsPanel .button { min-height: 30px; padding: 5px 10px !important; font-size: 12px !important; }
+  /* sender manager table: toggle column clipped — compress and allow wrap */
+  .studio-card table { font-size: 11px !important; }
+  .studio-card td, .studio-card th { padding: 2px !important; word-break: break-word; }
+  .studio-card { max-width: calc(100vw - 24px) !important; }
+}
