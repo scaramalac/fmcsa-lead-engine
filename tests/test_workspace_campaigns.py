@@ -3,6 +3,12 @@ All synthetic — disposable in-memory-style fixture dbs, no network, no real re
 import sqlite3
 import pytest
 
+
+def _ago(days):
+    from datetime import datetime, timedelta
+    return (datetime.utcnow() - timedelta(days=days)).isoformat() + "Z"
+
+
 from app import workspaces as ws
 
 
@@ -18,7 +24,7 @@ def conn():
     c.execute("""CREATE TABLE outreach_leads(dot_number TEXT PRIMARY KEY, status TEXT, sequence_id INTEGER,
         next_follow_up TEXT, current_step INTEGER DEFAULT 0, owner TEXT DEFAULT '')""")
     c.execute("""CREATE TABLE sent_messages(id INTEGER PRIMARY KEY AUTOINCREMENT, recipient TEXT, sender_account_id INTEGER,
-        status TEXT DEFAULT 'sent', created_at TEXT)""")
+        status TEXT DEFAULT 'sent', created_at TEXT, complained_at TEXT, bounced_at TEXT)""")
     c.execute("""CREATE TABLE sequences(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, active INTEGER DEFAULT 1, created_at TEXT, updated_at TEXT)""")
     c.execute("""CREATE TABLE sequence_steps(id INTEGER PRIMARY KEY AUTOINCREMENT, sequence_id INTEGER, step_order INTEGER,
         delay_days INTEGER DEFAULT 0, channel TEXT DEFAULT 'email', template_id INTEGER)""")
@@ -513,3 +519,42 @@ def test_no_table_collision_with_legacy_campaign_versions():
     assert "campaign_revisions" in src
     assert "INSERT INTO campaign_versions" not in src
     assert "FROM campaign_versions" not in src
+
+def test_dispatch_rechecks_cross_workspace_frequency(conn):
+    """The shared frequency guard is enforced at DISPATCH time, not just enqueue: a contact
+    mailed by one business within the window must not receive the sibling business's mail
+    even when the row was enqueued before the first send happened. same-workspace operation
+    is unaffected — legacy single-workspace sending unchanged."""
+    from app import ses as s
+    ids = _setup_two(conn)
+    conn.execute("UPDATE workspaces SET configured=1, status='active' WHERE id IN (?,?)", (ids["truck-provider"], ids["cybersecurity"]))
+    # foreign (truck-provider) sender mailed this contact 2 days ago
+    conn.execute("INSERT INTO sender_accounts(sender_email,label,workspace_id) VALUES('a@tp.example.test','tp',?)", (ids["truck-provider"],))
+    tp_sid = conn.execute("SELECT id FROM sender_accounts WHERE sender_email='a@tp.example.test'").fetchone()["id"]
+    conn.execute("INSERT INTO sent_messages(recipient,sender_account_id,status,created_at) VALUES('c@x.test',?,'sent',?)", (tp_sid, _ago(2)))
+    # cyber campaign is the one trying to send now
+    cyber = ws.create_campaign(conn, ids["cybersecurity"], "Sec", "security services", "owner@example.test")
+    conn.execute("UPDATE campaign_workspace_link SET lifecycle='active', sending_enabled=1 WHERE campaign_id=?", (cyber,))
+    conn.execute("UPDATE campaigns SET active=1 WHERE id=?", (cyber,))
+    conn.commit()
+    dec = s.dispatch_decision(conn, recipient="c@x.test", dot_number="", is_first_touch=True, campaign_id=cyber)
+    assert not dec["allow"] and dec["rule"] == "shared_frequency_guard", dec
+    # a clean contact passes
+    dec2 = s.dispatch_decision(conn, recipient="clean@x.test", dot_number="", is_first_touch=True, campaign_id=cyber)
+    assert dec2["allow"], dec2
+
+
+def test_dispatch_frequency_same_workspace_unaffected(conn):
+    from app import ses as s
+    ids = _setup_two(conn)
+    conn.execute("UPDATE workspaces SET configured=1, status='active' WHERE id=?", (ids["truck-provider"],))
+    conn.execute("INSERT INTO sender_accounts(sender_email,label,workspace_id) VALUES('a@tp.example.test','tp',?)", (ids["truck-provider"],))
+    tp_sid = conn.execute("SELECT id FROM sender_accounts WHERE sender_email='a@tp.example.test'").fetchone()["id"]
+    # same-workspace sender mailed the contact yesterday — recruiting follow-ups must NOT defer
+    conn.execute("INSERT INTO sent_messages(recipient,sender_account_id,status,created_at) VALUES('c@x.test',?,'sent',?)", (tp_sid, _ago(1)))
+    recr = ws.create_campaign(conn, ids["truck-provider"], "R", "recruiting", "owner@example.test")
+    conn.execute("UPDATE campaign_workspace_link SET lifecycle='active', sending_enabled=1 WHERE campaign_id=?", (recr,))
+    conn.execute("UPDATE campaigns SET active=1 WHERE id=?", (recr,))
+    conn.commit()
+    dec = s.dispatch_decision(conn, recipient="c@x.test", dot_number="", is_first_touch=False, campaign_id=recr)
+    assert dec["allow"], dec

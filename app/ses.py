@@ -3930,6 +3930,23 @@ def dispatch_decision(conn, recipient: str = "", dot_number: str = "", is_first_
                     return {"allow": False, "rule": "weekly_limit", "reason": f"weekly contact limit {cap} reached ({n} in 7d)", "next_eligible": "rolling 7d window"}
             except Exception:
                 pass
+    # 7. cross-workspace shared frequency guard — rechecked at dispatch, not just at enqueue:
+    # a contact mailed by one business within the guard window must not receive the sibling
+    # business's marketing days later even if the row was enqueued before the first send.
+    # same-workspace sends are unaffected, so legacy single-workspace operation is unchanged.
+    # DispatchRefused defers (never cancels) — the row retries when the window opens.
+    if recipient and campaign_id:
+        try:
+            from app.workspaces import shared_frequency_check  # deferred: import graph hygiene
+            link_row = conn.execute("SELECT workspace_id FROM campaign_workspace_link WHERE campaign_id=?", (int(campaign_id),)).fetchone()
+            if link_row and link_row["workspace_id"]:
+                freq = shared_frequency_check(conn, recipient, int(link_row["workspace_id"]))
+                if not freq["eligible"]:
+                    return {"allow": False, "rule": "shared_frequency_guard",
+                            "reason": freq.get("detail") or "another workspace mailed this contact recently",
+                            "next_eligible": f"{freq.get('next_eligible_days', '?')}d"}
+        except Exception:
+            pass
     return {"allow": True, "rule": "ok", "reason": "", "next_eligible": None}
 
 
