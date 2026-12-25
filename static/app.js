@@ -2807,7 +2807,7 @@ window.loadPostmaster = loadPostmaster;
         html += '<div style="font-size:12px;font-weight:700;margin:8px 0 3px;color:' + esc(w.visual_color || '#4f46e5') + '">'
           + esc(w.name) + (w.configured ? '' : ' <span class="ws-badge unconfigured">unconfigured</span>')
           + (w.status !== 'active' ? ' <span class="ws-badge paused">' + esc(w.status) + '</span>' : '')
-          + (window._isAdmin && w.role === 'owner' ? ' <button class="button secondary" style="padding:1px 7px;font-size:10px" onclick="window._wsBrandEdit(' + w.id + ')">brand</button> <button class="button secondary" style="padding:1px 7px;font-size:10px" onclick="window._wsActivity(' + w.id + ')">activity</button>' : '') + '</div>';
+          + (window._isAdmin && w.role === 'owner' ? ' <button class="button secondary" style="padding:1px 7px;font-size:10px" onclick="window._wsBrandEdit(' + w.id + ')">brand</button> <button class="button secondary" style="padding:1px 7px;font-size:10px" onclick="window._wsActivity(' + w.id + ')">activity</button> <button class="button secondary" style="padding:1px 7px;font-size:10px" onclick="window._wsSenders(' + w.id + ')">senders</button>' : '') + '</div>';
         html += '<div id="wsReady' + w.id + '" class="muted" style="font-size:11px;margin:0 0 3px"></div>';
         window._wsBrandData = window._wsBrandData || {};
         window._wsBrandData[w.id] = w;
@@ -4784,6 +4784,79 @@ window._tagRemove = async function(emailAddr, tag) {
   } catch (e) { showToast(e.message); }
 };
 
+
+
+// ---- workspace sender manager — onboard/monitor sending mailboxes (owner only) ----
+window._wsSenders = async function(wsId) {
+  let host = document.getElementById('studioModal');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'studioModal';
+    host.className = 'studio-overlay';
+    document.body.appendChild(host);
+  }
+  host.innerHTML = '<div class="studio-card"><div class="studio-head"><strong>Workspace senders</strong><button class="studio-close" onclick="document.getElementById(\'studioModal\').remove()">✕</button></div>'
+    + '<div class="studio-body" id="sendersBody">loading…</div>'
+    + '<div class="studio-body" style="border-top:1px solid var(--line);margin-top:8px;padding-top:8px">'
+    + '<div style="font-size:12px;font-weight:600;margin-bottom:4px">Add a sending mailbox</div>'
+    + '<div class="muted" style="font-size:11px;margin-bottom:6px">Google Workspace mailbox with 2FA + an app password. New senders are created DISABLED — verify DNS and warm up before enabling.</div>'
+    + '<input id="sndEmail" class="studio-input" style="width:100%;margin-bottom:4px" placeholder="sender email (ops@yourdomain.com)">'
+    + '<input id="sndName" class="studio-input" style="width:100%;margin-bottom:4px" placeholder="sender name (e.g. Alex at CyberSec)">'
+    + '<input id="sndPassword" type="password" class="studio-input" style="width:100%;margin-bottom:4px" placeholder="Google app password (write-only — never shown again)">'
+    + '<input id="sndLimit" type="number" class="studio-input" style="width:110px" placeholder="daily limit" value="40">'
+    + '</div>'
+    + '<div id="studioErrors" class="studio-errors"></div>'
+    + '<div class="studio-foot"><span></span><button class="button primary" onclick="window._wsSenderAdd(' + wsId + ')">add sender</button></div>'
+    + '</div>';
+  window._wsSendersList(wsId);
+};
+
+window._wsSendersList = async function(wsId) {
+  const body = document.getElementById('sendersBody');
+  if (!body) return;
+  try {
+    const r = await fetchJson('/api/workspaces/' + wsId + '/senders');
+    const rows = r.senders || [];
+    if (!rows.length) {
+      body.innerHTML = '<div class="muted" style="font-size:12px">no senders yet — this workspace cannot send until at least one is added, DNS-verified and enabled</div>';
+      return;
+    }
+    let html = '<table style="width:100%;font-size:12px;border-collapse:collapse"><tr style="text-align:left;color:var(--muted)"><th style="padding:3px">mailbox</th><th>limit</th><th>state</th><th></th></tr>';
+    rows.forEach(s => {
+      html += '<tr style="border-top:1px solid var(--line)"><td style="padding:3px">' + esc(s.sender_email) + (s.sender_name ? '<div class="muted" style="font-size:10px">' + esc(s.sender_name) + '</div>' : '') + '</td>'
+        + '<td>' + (s.daily_limit || 0) + '/day</td>'
+        + '<td>' + (s.enabled ? '<span style="color:#15803d">enabled</span>' : '<span style="color:#b45309">disabled</span>') + '</td>'
+        + '<td><a href="#" onclick="window._wsSenderToggle(' + wsId + ',' + s.id + ');return false" style="font-size:11px">' + (s.enabled ? 'disable' : 'enable') + '</a></td></tr>';
+    });
+    html += '</table>';
+    body.innerHTML = html;
+  } catch (e) {
+    body.innerHTML = '<div class="studio-errors">' + esc(e.message) + '</div>';
+  }
+};
+
+window._wsSenderAdd = async function(wsId) {
+  const err = (m) => { const el = document.getElementById('studioErrors'); if (el) el.textContent = m || ''; };
+  err('');
+  try {
+    const r = await fetchJson('/api/workspaces/' + wsId + '/senders', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({
+      sender_email: document.getElementById('sndEmail').value,
+      sender_name: document.getElementById('sndName').value,
+      app_password: document.getElementById('sndPassword').value,
+      daily_limit: Number(document.getElementById('sndLimit').value || 40),
+    }) });
+    showToast('Sender added — DISABLED until you deliberately enable it');
+    window._wsSenders(wsId);
+  } catch (e) { err(e.message); }
+};
+
+window._wsSenderToggle = async function(wsId, senderId) {
+  try {
+    const r = await fetchJson('/api/workspaces/' + wsId + '/senders/' + senderId + '/toggle', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' });
+    showToast(r.enabled ? 'Sender enabled — it now contributes sending capacity' : 'Sender disabled — zero capacity');
+    window._wsSendersList(wsId);
+  } catch (e) { showToast(e.message); }
+};
 
 // ---- workspace readiness checklist — what this business still needs before it can send ----
 window._wsReadiness = async function(wsId) {
