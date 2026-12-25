@@ -13,6 +13,7 @@ from app.workspaces import FMCSA_DB_PATH
 from app.ses import now_iso
 from app.audit import log_audit, read_audit
 from app.tags import add_tag, remove_tag, tags_for_email, emails_with_tag, tag_counts
+from app.assignments import assign_thread, unassign_thread, set_thread_status, assignments_map, my_assignments
 from app.workspaces import (
     archive_campaign, wizard_start, wizard_update, wizard_review, wizard_complete, bootstrap_base_workspaces, campaign_senders, create_campaign, duplicate_campaign_structure,
     enroll_contact, ensure_workspace_schema, migrate_legacy_to_workspaces, pause_campaign,
@@ -594,5 +595,75 @@ def list_tags_api(workspace_id: int, request: Request, email_addr: str = "", tag
         if tag:
             return {"tag": tag, "emails": emails_with_tag(conn, workspace_id, tag)}
         return {"tags": tag_counts(conn, workspace_id)}
+    finally:
+        conn.close()
+
+
+@router.post("/api/workspaces/{workspace_id}/assignments")
+def assign_thread_api(workspace_id: int, payload: dict, request: Request):
+    """P22: assign a conversation thread (contact email) to a team member."""
+    email = actor_email(request)
+    conn = connect()
+    try:
+        try:
+            require_workspace_role(conn, workspace_id, email, "recruiter")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        try:
+            assign_thread(conn, workspace_id, payload.get("thread_key") or "", payload.get("assignee") or "", email)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        log_audit(conn, email, "thread.assign", "thread", payload.get("thread_key") or "", workspace_id=workspace_id,
+                  detail={"assignee": (payload.get("assignee") or "").lower()})
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+@router.delete("/api/workspaces/{workspace_id}/assignments")
+def unassign_thread_api(workspace_id: int, thread_key: str, request: Request):
+    email = actor_email(request)
+    conn = connect()
+    try:
+        try:
+            require_workspace_role(conn, workspace_id, email, "recruiter")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        unassign_thread(conn, workspace_id, thread_key)
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+@router.post("/api/workspaces/{workspace_id}/assignments/status")
+def thread_status_api(workspace_id: int, payload: dict, request: Request):
+    email = actor_email(request)
+    conn = connect()
+    try:
+        try:
+            require_workspace_role(conn, workspace_id, email, "recruiter")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        try:
+            set_thread_status(conn, workspace_id, payload.get("thread_key") or "", payload.get("status") or "")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+@router.get("/api/workspaces/{workspace_id}/assignments")
+def list_assignments_api(workspace_id: int, request: Request, mine: bool = False):
+    email = actor_email(request)
+    conn = connect()
+    try:
+        try:
+            require_workspace_role(conn, workspace_id, email, "viewer")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        if mine:
+            return {"assignments": my_assignments(conn, workspace_id, email)}
+        return {"assignments": assignments_map(conn, workspace_id)}
     finally:
         conn.close()
