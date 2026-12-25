@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 avail = conn.execute(
-    "SELECT count(*) FROM fmcsa.leads WHERE power_units>=? AND email_address IS NOT NULL AND email_address!=''",
+    "SELECT count(*) FROM fmcsa.leads WHERE power_units>=? AND power_units<=50000 AND total_drivers>=power_units*0.5 AND email_address IS NOT NULL AND email_address!=''",
     (MIN_TRUCKS,),
 ).fetchone()[0]
 print(f"registry carriers at {MIN_TRUCKS}+ trucks with email: {avail:,}")
@@ -34,7 +34,7 @@ print(f"capacity/day: {cap}, tranche: {tranche}, already enrolled: {already}, fi
 rows = conn.execute(
     """
     SELECT l.dot_number, l.email_address, l.power_units, l.legal_name FROM fmcsa.leads l
-    WHERE l.power_units >= ? AND l.email_address IS NOT NULL AND l.email_address != ''
+    WHERE l.power_units >= ? AND l.power_units <= 50000 AND l.total_drivers >= l.power_units*0.5 AND l.email_address IS NOT NULL AND l.email_address != ''
       AND NOT EXISTS(SELECT 1 FROM enrollments e WHERE e.campaign_id=? AND e.dot_number=l.dot_number)
     ORDER BY l.power_units DESC, l.dot_number ASC
     LIMIT ?
