@@ -667,3 +667,80 @@ def list_assignments_api(workspace_id: int, request: Request, mine: bool = False
         return {"assignments": assignments_map(conn, workspace_id)}
     finally:
         conn.close()
+
+
+@router.get("/api/workspaces/{workspace_id}/readiness")
+def workspace_readiness_api(workspace_id: int, request: Request):
+    """What does this workspace still need before it can send? Structured checklist —
+    honest about every gap, so 'unconfigured' is actionable rather than a dead label."""
+    email = actor_email(request)
+    conn = connect()
+    try:
+        try:
+            require_workspace_role(conn, workspace_id, email, "viewer")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        conn.row_factory = sqlite3.Row
+        ws_row = conn.execute("SELECT * FROM workspaces WHERE id=?", (workspace_id,)).fetchone()
+        if not ws_row:
+            raise HTTPException(status_code=404, detail="workspace not found")
+        checks = []
+
+        senders = conn.execute(
+            "SELECT count(*) c, sum(CASE WHEN COALESCE(enabled,1)=1 THEN 1 ELSE 0 END) en FROM sender_accounts WHERE workspace_id=?",
+            (workspace_id,),
+        ).fetchone()
+        nsenders = int(senders["c"] or 0)
+        checks.append({
+            "key": "senders", "ok": nsenders > 0,
+            "label": f"{nsenders} sender account{'s' if nsenders != 1 else ''} assigned",
+            "action": "assign sending mailboxes/domains to this workspace" if not nsenders else "",
+        })
+
+        postal = (ws_row["postal_address"] or "").strip() if "postal_address" in ws_row.keys() else ""
+        try:
+            from app.ses import ses_settings, connect as sconn
+            c2 = sconn()
+            try:
+                global_postal = (ses_settings(c2).get("postal_address") or "").strip()
+            finally:
+                c2.close()
+        except Exception:
+            global_postal = ""
+        postal_ok = bool(postal) or bool(global_postal and "[add" not in global_postal.lower())
+        checks.append({
+            "key": "postal", "ok": postal_ok,
+            "label": "CAN-SPAM postal identity " + ("workspace-specific" if postal else ("global fallback" if postal_ok else "missing")),
+            "action": "" if postal_ok else "set the brand postal address (brand button)",
+        })
+
+        templates = conn.execute(
+            "SELECT count(*) c FROM templates WHERE workspace_id=?", (workspace_id,)
+        ).fetchone()
+        ntemplates = int(templates["c"] or 0) if templates else 0
+        checks.append({
+            "key": "templates", "ok": ntemplates > 0,
+            "label": f"{ntemplates} template{'s' if ntemplates != 1 else ''}",
+            "action": "create templates in this workspace's context" if not ntemplates else "",
+        })
+
+        camps = conn.execute(
+            """SELECT l.lifecycle, count(*) c FROM campaigns c JOIN campaign_workspace_link l ON l.campaign_id=c.id
+               WHERE l.workspace_id=? GROUP BY l.lifecycle""",
+            (workspace_id,),
+        ).fetchall()
+        by_lifecycle = {r["lifecycle"]: int(r["c"]) for r in camps}
+        checks.append({
+            "key": "campaigns", "ok": bool(by_lifecycle),
+            "label": ", ".join(f"{v} {k}" for k, v in sorted(by_lifecycle.items())) or "no campaigns yet",
+            "action": "" if by_lifecycle else "create a campaign with the New campaign wizard",
+        })
+
+        ready = all(c["ok"] for c in checks) and ws_row["status"] == "active"
+        return {
+            "workspace_id": workspace_id, "status": ws_row["status"],
+            "configured": bool(ws_row["configured"]), "ready": ready,
+            "checks": checks,
+        }
+    finally:
+        conn.close()

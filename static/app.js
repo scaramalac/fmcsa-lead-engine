@@ -2782,6 +2782,9 @@ window.loadPostmaster = loadPostmaster;
         });
       }
       panel.innerHTML = html;
+      panel.querySelectorAll('[id^="wsReady"]').forEach(function(el) {
+        if (window._wsReadiness) window._wsReadiness(Number(el.id.replace('wsReady', '')));
+      });
       renderWorkspaceCampaigns(panel);
     } catch (e) { /* additive */ }
   }
@@ -2805,6 +2808,7 @@ window.loadPostmaster = loadPostmaster;
           + esc(w.name) + (w.configured ? '' : ' <span class="ws-badge unconfigured">unconfigured</span>')
           + (w.status !== 'active' ? ' <span class="ws-badge paused">' + esc(w.status) + '</span>' : '')
           + (window._isAdmin && w.role === 'owner' ? ' <button class="button secondary" style="padding:1px 7px;font-size:10px" onclick="window._wsBrandEdit(' + w.id + ')">brand</button> <button class="button secondary" style="padding:1px 7px;font-size:10px" onclick="window._wsActivity(' + w.id + ')">activity</button>' : '') + '</div>';
+        html += '<div id="wsReady' + w.id + '" class="muted" style="font-size:11px;margin:0 0 3px"></div>';
         window._wsBrandData = window._wsBrandData || {};
         window._wsBrandData[w.id] = w;
         (w.campaigns || []).forEach(c => {
@@ -4778,6 +4782,26 @@ window._tagRemove = async function(emailAddr, tag) {
     await fetchJson('/api/workspaces/' + wid + '/tags?email_addr=' + encodeURIComponent(emailAddr) + '&tag=' + encodeURIComponent(tag), { method: 'DELETE' });
     window._renderTagChips(emailAddr);
   } catch (e) { showToast(e.message); }
+};
+
+
+// ---- workspace readiness checklist — what this business still needs before it can send ----
+window._wsReadiness = async function(wsId) {
+  const host = document.getElementById('wsReady' + wsId);
+  if (!host) return;
+  try {
+    const r = await fetchJson('/api/workspaces/' + wsId + '/readiness');
+    const gaps = (r.checks || []).filter(c => !c.ok);
+    if (r.ready) {
+      host.innerHTML = '<span style="color:#15803d">✓ ready to send</span>';
+    } else if (!gaps.length) {
+      host.innerHTML = '<span style="color:#b45309">configured — workspace ' + esc(r.status) + ' (activation required)</span>';
+    } else {
+      host.innerHTML = '<span style="color:#b45309">needs:</span> ' + gaps.map(g =>
+        '<span title="' + esc(g.action || g.label) + '">' + esc(g.key) + '</span>'
+      ).join(' · ');
+    }
+  } catch (e) { /* readiness is advisory — never block the panel */ }
 };
 
 // ---- P15: workspace activity — owner-visible audit trail ----
