@@ -44,7 +44,7 @@ from app.outreach import FMCSA_DB_PATH, connect, now_iso, render_text, rows, spi
 
 def _fmcsa_path_str() -> str:
     """env override read at call time — test isolation; production never sets it."""
-    return os.environ.get("FMCSA_DB_PATH") or _fmcsa_path_str()
+    return os.environ.get("FMCSA_DB_PATH") or str(FMCSA_DB_PATH)
 
 router = APIRouter()
 
