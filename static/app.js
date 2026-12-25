@@ -3297,9 +3297,6 @@ if (document.readyState === 'loading') {
 }
 
 async function loadInbox() {
-  const list = $('inboxList');
-  if (!list) return;
-  document.querySelectorAll('.has-new').forEach(el => el.classList.remove('has-new'));
   const data = await fetchJson('/api/ses/replies?limit=200');
   inboxRows = (data.rows || []).filter(r => {
     const cls = (r.classification || '').toLowerCase();
@@ -3315,6 +3312,16 @@ async function loadInbox() {
   } else {
     window._inboxAssignMap = window._inboxAssignMap || {};
   }
+  await renderInboxList();
+}
+
+// extracted from loadInbox so sort/filter controls re-render client-side without a refetch.
+// (the sort dropdown referenced this function since it shipped but it was never defined —
+// a latent defect caught by browser verification: every sort change threw instead of re-sorting)
+async function renderInboxList() {
+  const list = $('inboxList');
+  if (!list) return;
+  document.querySelectorAll('.has-new').forEach(el => el.classList.remove('has-new'));
   // counts
   const counts = {needs: 0, positive: 0, out_of_office: 0, wrong_person: 0, negative: 0, all: inboxRows.length};
   inboxRows.forEach(r => {
