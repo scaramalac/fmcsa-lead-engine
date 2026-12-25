@@ -2782,9 +2782,6 @@ window.loadPostmaster = loadPostmaster;
         });
       }
       panel.innerHTML = html;
-      panel.querySelectorAll('[id^="wsReady"]').forEach(function(el) {
-        if (window._wsReadiness) window._wsReadiness(Number(el.id.replace('wsReady', '')));
-      });
       renderWorkspaceCampaigns(panel);
     } catch (e) { /* additive */ }
   }
@@ -2828,6 +2825,9 @@ window.loadPostmaster = loadPostmaster;
         });
       });
       host.innerHTML = html + '</div>';
+      host.querySelectorAll('[id^="wsReady"]').forEach(function(el) {
+        if (window._wsReadiness) window._wsReadiness(Number(el.id.replace('wsReady', '')));
+      });
     } catch (e) { /* workspace api absent on older backends — additive panel stays empty */ }
   }
   window._wsNewCampaignMenu = async function() {
