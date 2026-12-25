@@ -2766,7 +2766,7 @@ window.loadPostmaster = loadPostmaster;
       } else {
         rows.forEach(c => {
           const conv = c.sent ? Math.round(1000 * (c.replies || 0) / c.sent) / 10 : 0;
-          html += '<div style="display:flex;gap:12px;align-items:center;padding:7px 0;border-bottom:1px solid var(--border,#333);font-size:13px">'
+          html += '<div class="ws-campaign-row" style="display:flex;gap:12px;align-items:center;padding:7px 0;border-bottom:1px solid var(--border,#333);font-size:13px">'
             + '<span style="font-weight:600;min-width:140px">' + esc(c.name) + '</span>'
             + '<span class="muted" style="flex:1">' + esc((c.objective || '').slice(0, 60)) + '</span>'
             + '<span class="muted">' + esc(c.statuses_include || 'all') + '</span>'
