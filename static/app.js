@@ -2758,7 +2758,7 @@ window.loadPostmaster = loadPostmaster;
       const data = await fetchJson('/api/ses/campaigns');
       const rows = (data.rows || []);
       let html = '<div class="card-heading"><h3>Campaigns</h3>'
-        + (window._isAdmin ? '<button class="button secondary" onclick="window._newCampaign()">New campaign</button>' : '')
+        + (window._isAdmin ? '<button class="button secondary" onclick="window._wsNewCampaignMenu()">New campaign</button>' : '')
         + '</div>';
       if (!rows.length) {
         html += '<div class="muted" style="font-size:12px">No campaigns yet — the default all-status intake runs as the implicit universal campaign.</div>';
@@ -4433,67 +4433,211 @@ async function updateContextBadge() {
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', loadWorkspaceSwitcher);
 else loadWorkspaceSwitcher();
 
-// ---- round-5 B1: campaign creation wizard (six steps, server-validated) ----
+// ---- round-5 B1/P09: campaign creation studio — modal wizard, server-validated ----
 window._wsStartWizard = async function(wsId) {
   const name = prompt('Campaign name:');
   if (!name) return;
   const purpose = (prompt('Purpose — "recruiting" or "security services":', 'recruiting') || '').trim().toLowerCase();
   try {
     const r = await fetchJson('/api/workspaces/' + wsId + '/wizard', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name, purpose}) });
-    window._wizardState = { campaignId: r.campaign_id, step: 'purpose' };
-    window._wizardRenderStep();
+    window._wizardState = { campaignId: r.campaign_id, wsId: wsId, step: 1,
+      data: { purpose: purpose, statuses: ['active','pending','withdrawn'], state: '', min_power_units: '', max_power_units: '', template_ids: [], sender_account_ids: [], daily_limit: 50 } };
+    window._studioRender();
   } catch (e) { showToast(e.message); }
 };
-window._wizardRenderStep = async function() {
+
+window._studioSteps = ['audience','templates','route','schedule','review'];
+window._studioStepLabels = { purpose: 'Purpose', audience: 'Audience', templates: 'Templates', route: 'Senders', schedule: 'Schedule', review: 'Review' };
+window._authStatuses = ['active','pending','inactive','withdrawn','revoked','suspended','discontinued','cancelled','unknown','none','other'];
+
+window._studioRender = async function() {
   const st = window._wizardState;
   if (!st) return;
-  const cid = st.campaignId;
-  // compact sequential prompts — each step server-validated; invalid input shows the server's reason
-  const steps = [
-    { key: 'audience', build: () => {
-        const statuses = prompt('Audience statuses (comma separated from: active,pending,inactive,withdrawn,revoked,suspended,discontinued,cancelled,unknown,none,other — or "all"):', 'active,pending,withdrawn');
-        if (statuses === null) return null;
-        const list = statuses.trim().toLowerCase() === 'all'
-          ? ['active','pending','inactive','withdrawn','revoked','suspended','discontinued','cancelled','unknown','none','other']
-          : statuses.split(',').map(s => s.trim()).filter(Boolean);
-        return { statuses: list };
-      } },
-    { key: 'templates', build: () => {
-        const t = prompt('Template IDs for the sequence (comma separated numbers):', '1');
-        if (t === null) return null;
-        return { template_ids: t.split(',').map(x => parseInt(x.trim(), 10)).filter(x => x > 0) };
-      } },
-    { key: 'route', build: () => {
-        const s = prompt('Sender account IDs (workspace-owned, comma separated):', '');
-        if (s === null) return null;
-        return { sender_account_ids: s.split(',').map(x => parseInt(x.trim(), 10)).filter(x => x > 0) };
-      } },
-    { key: 'schedule', build: () => {
-        const d = prompt('Daily send limit (0-2000):', '50');
-        if (d === null) return null;
-        return { daily_limit: parseInt(d, 10) || 0 };
-      } },
-  ];
-  for (const step of steps) {
-    const payload = step.build();
-    if (payload === null) { showToast('Wizard paused — draft saved, resume anytime'); return; }
-    try {
-      const r = await fetchJson('/api/campaigns/' + cid + '/wizard/' + step.key, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload) });
-      if (!r.ok) { alert('Step rejected: ' + (r.errors || []).join('; ')); return; }
-    } catch (e) { showToast(e.message); return; }
+  let host = document.getElementById('studioModal');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'studioModal';
+    host.className = 'studio-overlay';
+    document.body.appendChild(host);
   }
-  // review + explicit current-revision confirmation
-  try {
-    const review = await fetchJson('/api/campaigns/' + cid + '/wizard');
-    const rev = review.current_revision;
-    const blockers = (review.gate_blockers || []).map(b => b.reason + (b.detail ? ': ' + b.detail : '')).join('\n');
-    const msg = 'Review — revision ' + rev + '\n' + (blockers ? 'Activation blockers:\n' + blockers + '\n\n' : 'Gate clear.\n\n')
-      + 'Type the revision number ' + rev + ' to confirm and request activation (sending stays OFF regardless):';
-    const confirmRev = prompt(msg, '');
-    if (confirmRev === null || parseInt(confirmRev, 10) !== rev) { showToast('Not activated — revision confirmation did not match'); renderCampaigns(); return; }
-    const res = await fetchJson('/api/campaigns/' + cid + '/wizard/complete', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ confirm_revision: rev }) });
-    if (res.activated) showToast('Campaign activated — sending remains OFF until separately enabled');
-    else showToast('Activation blocked: ' + JSON.stringify(res.gate ? res.gate.blockers : res.errors));
-    renderCampaigns();
-  } catch (e) { showToast(e.message); }
+  const stepKey = window._studioSteps[st.step - 1];
+  const tabs = window._studioSteps.map((k, i) =>
+    '<span class="studio-tab' + (i + 1 === st.step ? ' active' : '') + (i + 1 < st.step ? ' done' : '') + '">' + (i + 1) + ' ' + window._studioStepLabels[k] + '</span>').join('');
+  let body = '';
+  if (stepKey === 'audience') {
+    const checks = window._authStatuses.map(s =>
+      '<label class="studio-check"><input type="checkbox" class="wiz-status" value="' + s + '"' + (st.data.statuses.includes(s) ? ' checked' : '') + '> ' + s + '</label>').join('');
+    body = '<div class="studio-field"><label>Authority statuses</label>'
+      + '<label class="studio-check"><input type="checkbox" id="wizStatusAll"> select all</label>'
+      + '<div class="studio-grid">' + checks + '</div></div>'
+      + '<div class="studio-field" style="display:flex;gap:10px">'
+      + '<span><label>State (optional)</label><input id="wizState" class="studio-input" style="width:70px" maxlength="2" placeholder="TX" value="' + esc(st.data.state) + '"></span>'
+      + '<span><label>Min trucks</label><input id="wizMinPU" class="studio-input" style="width:80px" type="number" min="0" value="' + esc(String(st.data.min_power_units)) + '"></span>'
+      + '<span><label>Max trucks</label><input id="wizMaxPU" class="studio-input" style="width:80px" type="number" min="0" value="' + esc(String(st.data.max_power_units)) + '"></span></div>'
+      + '<div class="muted" style="font-size:11px">Cybersecurity audience: set min trucks to 50.</div>';
+  } else if (stepKey === 'templates') {
+    body = '<div class="studio-field"><label>Sequence templates</label><div id="wizTemplates" class="studio-list">loading…</div></div>';
+  } else if (stepKey === 'route') {
+    body = '<div class="studio-field"><label>Sender identities (workspace-owned only)</label><div id="wizSenders" class="studio-list">loading…</div></div>';
+  } else if (stepKey === 'schedule') {
+    body = '<div class="studio-field"><label>Daily send limit</label>'
+      + '<input id="wizDaily" class="studio-input" type="number" min="0" max="2000" value="' + st.data.daily_limit + '" style="width:110px">'
+      + '<div class="muted" style="font-size:11px;margin-top:4px">0 means zero sends — explicit. Actual volume is also capped by sender warmup and global limits.</div></div>';
+  } else if (stepKey === 'review') {
+    body = '<div id="wizReview" class="studio-field">loading review…</div>';
+  }
+  host.innerHTML = '<div class="studio-card">'
+    + '<div class="studio-head"><strong>Campaign studio</strong><button class="studio-close" onclick="window._studioClose()">✕</button></div>'
+    + '<div class="studio-tabs">' + tabs + '</div>'
+    + '<div class="studio-body">' + body + '</div>'
+    + '<div id="studioErrors" class="studio-errors"></div>'
+    + '<div class="studio-foot">'
+    + (st.step > 1 && stepKey !== 'review' ? '<button class="button secondary" onclick="window._studioNav(-1)">← back</button>' : '<span></span>')
+    + (stepKey !== 'review'
+       ? '<button class="button primary" onclick="window._studioNext()">save &amp; continue →</button>'
+       : '')
+    + '</div></div>';
+  if (stepKey === 'templates') window._studioLoadTemplates();
+  if (stepKey === 'route') window._studioLoadSenders();
+  if (stepKey === 'review') window._studioLoadReview();
+  const allBox = document.getElementById('wizStatusAll');
+  if (allBox) allBox.onchange = function() {
+    document.querySelectorAll('.wiz-status').forEach(cb => { cb.checked = allBox.checked; });
+  };
 };
+
+window._studioClose = function() {
+  const host = document.getElementById('studioModal');
+  if (host) host.remove();
+  window._wizardState = null;
+  showToast('Draft saved — resume anytime');
+  renderCampaigns();
+};
+
+window._studioNav = function(d) {
+  const st = window._wizardState;
+  if (!st) return;
+  st.step = Math.max(1, st.step + d);
+  window._studioRender();
+};
+
+window._studioErr = function(msg) {
+  const el = document.getElementById('studioErrors');
+  if (el) el.innerHTML = msg ? esc(msg) : '';
+};
+
+window._studioCollect = function() {
+  const st = window._wizardState;
+  const stepKey = window._studioSteps[st.step - 1];
+  if (stepKey === 'audience') {
+    const statuses = [...document.querySelectorAll('.wiz-status:checked')].map(cb => cb.value);
+    const minpu = document.getElementById('wizMinPU').value.trim();
+    const maxpu = document.getElementById('wizMaxPU').value.trim();
+    return { step: 'audience', payload: { statuses: statuses,
+      state: document.getElementById('wizState').value.trim().toUpperCase(),
+      min_power_units: minpu ? parseInt(minpu, 10) : null,
+      max_power_units: maxpu ? parseInt(maxpu, 10) : null } };
+  }
+  if (stepKey === 'templates') {
+    const ids = [...document.querySelectorAll('.wiz-template:checked')].map(cb => parseInt(cb.value, 10));
+    return { step: 'templates', payload: { template_ids: ids } };
+  }
+  if (stepKey === 'route') {
+    const ids = [...document.querySelectorAll('.wiz-sender:checked')].map(cb => parseInt(cb.value, 10));
+    return { step: 'route', payload: { sender_account_ids: ids } };
+  }
+  if (stepKey === 'schedule') {
+    return { step: 'schedule', payload: { daily_limit: parseInt(document.getElementById('wizDaily').value, 10) || 0 } };
+  }
+  return null;
+};
+
+window._studioNext = async function() {
+  const st = window._wizardState;
+  if (!st) return;
+  const got = window._studioCollect();
+  if (!got) return;
+  window._studioErr('');
+  try {
+    const r = await fetchJson('/api/campaigns/' + st.campaignId + '/wizard/' + got.step, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(got.payload) });
+    if (!r.ok) { window._studioErr('Step rejected: ' + (r.errors || []).join('; ')); return; }
+    if (got.step === 'audience') Object.assign(st.data, got.payload);
+    if (got.step === 'templates') st.data.template_ids = got.payload.template_ids;
+    if (got.step === 'route') st.data.sender_account_ids = got.payload.sender_account_ids;
+    if (got.step === 'schedule') st.data.daily_limit = got.payload.daily_limit;
+    st.step = Math.min(st.step + 1, window._studioSteps.length);
+    window._studioRender();
+  } catch (e) { window._studioErr(e.message); }
+};
+
+window._studioLoadTemplates = async function() {
+  const st = window._wizardState;
+  const host = document.getElementById('wizTemplates');
+  if (!host) return;
+  try {
+    const meta = await fetchJson('/api/outreach/meta?workspace=' + encodeURIComponent(st.wsId));
+    const list = (meta && meta.templates) || [];
+    if (!list.length) { host.innerHTML = '<div class="muted">No templates in this workspace yet — create one in Settings → templates first.</div>'; return; }
+    host.innerHTML = list.map(t =>
+      '<label class="studio-check"><input type="checkbox" class="wiz-template" value="' + t.id + '"' + (st.data.template_ids.includes(t.id) ? ' checked' : '') + '> '
+      + '<strong>#' + t.id + '</strong> ' + esc(t.name || '(unnamed)') + ' <span class="muted">' + esc(t.channel || 'email') + '</span></label>').join('');
+  } catch (e) { host.innerHTML = '<div class="muted">' + esc(e.message) + '</div>'; }
+};
+
+window._studioLoadSenders = async function() {
+  const st = window._wizardState;
+  const host = document.getElementById('wizSenders');
+  if (!host) return;
+  try {
+    const data = await fetchJson('/api/sender-health?workspace=' + encodeURIComponent(st.wsId));
+    let list = (data && data.senders) || [];
+    const wid = String(st.wsId);
+    list = list.filter(s => String(s.workspace_id || '') === wid || (wid === '1' && !s.workspace_id));
+    if (!list.length) { host.innerHTML = '<div class="muted">No sender identities configured for this workspace — nothing can send until at least one exists. Configure senders in Settings.</div>'; return; }
+    host.innerHTML = list.map(s =>
+      '<label class="studio-check"><input type="checkbox" class="wiz-sender" value="' + s.id + '"' + (st.data.sender_account_ids.includes(s.id) ? ' checked' : '') + (s.enabled ? '' : ' disabled') + '> '
+      + esc(s.sender_email) + ' <span class="muted">' + esc(s.label || '') + (s.enabled ? '' : ' — disabled') + '</span></label>').join('');
+  } catch (e) { host.innerHTML = '<div class="muted">' + esc(e.message) + '</div>'; }
+};
+
+window._studioLoadReview = async function() {
+  const st = window._wizardState;
+  const host = document.getElementById('wizReview');
+  if (!host) return;
+  try {
+    const review = await fetchJson('/api/campaigns/' + st.campaignId + '/wizard');
+    const rev = review.current_revision;
+    const blockers = review.gate_blockers || [];
+    let html = '<label>Review — revision ' + rev + '</label>';
+    if (blockers.length) {
+      html += '<div class="studio-blockers"><strong>Activation blockers:</strong><ul>'
+        + blockers.map(b => '<li>' + esc(b.reason + (b.detail ? ' — ' + b.detail : '')) + '</li>').join('') + '</ul></div>';
+    } else {
+      html += '<div style="color:var(--success,#22c55e);font-size:12px;margin:6px 0">Gate clear — ready for activation request.</div>';
+    }
+    html += '<div class="muted" style="font-size:11px;margin:8px 0">Activation flips the campaign lifecycle to ACTIVE. Sending stays OFF regardless until separately enabled — the wizard can never start sending by itself.</div>'
+      + '<label>Type the revision number <strong>' + rev + '</strong> to confirm:</label>'
+      + '<input id="wizConfirmRev" class="studio-input" style="width:90px" type="number">'
+      + '<button class="button primary" style="margin-left:8px" onclick="window._studioActivate(' + rev + ')">request activation</button>';
+    host.innerHTML = html;
+  } catch (e) { host.innerHTML = '<div class="muted">' + esc(e.message) + '</div>'; }
+};
+
+window._studioActivate = async function(rev) {
+  const st = window._wizardState;
+  if (!st) return;
+  const typed = parseInt((document.getElementById('wizConfirmRev') || {}).value || '', 10);
+  if (typed !== rev) { window._studioErr('Revision confirmation does not match — activation refused'); return; }
+  try {
+    const res = await fetchJson('/api/campaigns/' + st.campaignId + '/wizard/complete', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ confirm_revision: rev }) });
+    if (res.activated) {
+      showToast('Campaign activated — sending remains OFF until separately enabled');
+      window._studioClose();
+    } else {
+      window._studioErr('Activation blocked: ' + JSON.stringify(res.gate ? res.gate.blockers : res.errors));
+    }
+  } catch (e) { window._studioErr(e.message); }
+};
+
+// legacy prompt-chain entry retained as alias; the studio modal is the implementation.
+window._wizardRenderStep = window._studioRender;
