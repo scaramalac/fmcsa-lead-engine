@@ -1,47 +1,70 @@
-# Central Development Register — FMCSA Lead Engine
+# Central Development Register — FMCSA Lead Engine (40-phase roadmap)
 
-Consolidated phase register per the 2026-12-24 directive. Evidence-linked; statuses reflect
-actual verified behavior, not intent. Legend: ✅ verified-complete · ◐ partial · ⬜ open.
+Per the 2026-12-24 master directive. Evidence-linked; statuses reflect verified behavior,
+not intent. Legend: ✅ verified-complete · ◐ partial · ⬜ open.
+Owners: D=Devin · Q=Qwen (shelved — OpenCode not yet operational).
 
-## Release trains (completed rounds)
+## Milestone 1 — Make sending dependable
 
-| round | scope | status | evidence |
-|---|---|---|---|
-| R1 release verification | P0 dispatch safety, unified planner | ✅ merged (PR #1) | 26/26 audit tests, full suite green ×3 tz |
-| R2 opt-out regime | email opt-out per operator directive | ✅ merged (PR #2, contained in #3) | deploy-verified |
-| R3 delivery paths | delivery-path audit remediation | ✅ merged (PR #1 follow-up) | independent tests green |
-| R4 dispatch hardening | 32-test independent audit remediation | ✅ merged (PR #3) | 32/32 at 614f02df; matrix in repo |
-| P02 release blockers | sender fallback removal, zero-limit semantics, IANA tz, unified submissions, atomic capacity | ✅ merged (PR #3 at 46c6f7b) | 20/20 regression tests ×4 tz, 567/1 full suite; P02_HANDOFF.md; deployed 2026-12-24 15:25 UTC, production-verified |
+| phase | status | owner | evidence | remaining |
+|---|---|---|---|---|
+| P01 release baseline | ✅ | D | inventories + audit matrices in repo; CI green master (PR #16, 617/1) | — |
+| P02 unified sending authorization | ✅ deployed | D | 20/20 regression ×4 tz at 46c6f7b; P02_HANDOFF.md; prod-verified zero unattributed sends | — |
+| P03 reliable delivery + retries | ✅ deployed | D | durable logical identities, attempt ledger, uncertain-send quarantine, reconciliation; chaos + concurrency suites green | — |
+| P04 recipient permissions + suppression | ✅ deployed | D | consent history, purpose-scoped authorization, unsubscribe/rfc8058, complaint+bounce handling; behavioral suites green | — |
+| P05 recovery + release management | ✅ | D | backup/restore drills, emergency stop, runbook, rollback procedure documented | incident-response rehearsal cadence |
 
-## Multi-campaign workspaces (round 5, PR #4 — in progress)
+## Milestone 2 — Multiple businesses and campaigns
 
-| item | requirement | status | evidence |
-|---|---|---|---|
-| B1 | workspace switcher + campaign management UI | ✅ | browser-verified, evidence/jr*.png |
-| B1 | six-step creation wizard (backend) | ✅ | 25/25 workspace tests incl. foreign-sender refusal, revision confirmation |
-| B1 | wizard preview rendering depth (frontend) | ◐ | prompt-based steps live; rich preview open |
-| B2 | independent enrollments + durable intent ids | ✅ | tests incl. concurrency |
-| B3 | sender workspace isolation, never-borrow | ✅ | tests |
-| B3 | reply routing verified-signals-only | ✅ live-wired | route_inbound_event in IMAP pipeline at 41ee1a6; ambiguity quarantines |
-| B3 | hardcoded brand fallback removal | ◐ | unsub pages done; other renderers open |
-| B4 | authorization policy engine + frequency guard | ✅ | tests |
-| B5 | migration dry-run/repeatable/rollback | ✅ | test_migration_drill.py 2/2 |
-| acceptance | continuous video journey desktop+mobile | ⬜ | screenshots done; video open |
+| phase | status | owner | evidence | remaining |
+|---|---|---|---|---|
+| P06 workspace management | ✅ deployed | D | roles/memberships server-enforced, switcher browser-verified both directions | — |
+| P07 sender + brand management | ◐ | D | per-workspace sender isolation, deliverability center, DNSBL monitoring | per-workspace branding/signatures depth; DNS verification automation |
+| P08 independent campaign enrollment | ✅ | D | concurrency tests incl. multi-campaign same-contact independence | — |
+| P09 campaign studio | ◐ | D | six-step wizard live, revision confirmation, saved audiences, previews | duplication, richer scheduling UI |
+| P10 end-to-end integration | ◐ | D | separation browser-verified across all tabs both directions, zero console errors | cybersecurity activation awaits domain/sender configuration (business decision) |
 
-## Standing platform capabilities (verified in earlier rounds)
+## Milestone 3 — Multi-tenant SaaS architecture
 
-permission enforcement · suppression scopes · uncertain-send quarantine · duplicate
-prevention (atomic identity) · capacity throttle + warmup · reputation guards ·
-deliverability center · inbox/CRM + speed-to-lead · analytics per-step funnel ·
-allocation simulator · authority targeting (11 statuses) · backup/restore drills ·
-security sweep (auth, IDOR, XSS, injection) · DNSBL monitoring · thread-verified
-reply detection · hot-reply notifications
+| phase | status | owner | evidence | remaining |
+|---|---|---|---|---|
+| P11 modular architecture | ◐ | D | de facto module split (ses/outreach/workspaces/deliverability/inbox) | formal module boundaries, dependency rules |
+| P12 PostgreSQL migration | ⬜ | D | — | design + rehearsal (sqlite correct for current scale) |
+| P13 enterprise tenant isolation | ◐ | D | workspace isolation verified; RLS n/a on sqlite | row-level security post-P12 |
+| P14 distributed processing | ◐ | D | atomic capacity reservations, durable attempt evidence | transactional outbox, worker leases, fair tenant scheduling |
+| P15 infrastructure + cybersecurity | ◐ | D | CI gates, secret scanning clean, encrypted-backup capability, security sweeps | audit-logging depth, environment separation |
 
-## Outstanding defects
-None known open. The 2 uncertain queue rows in production are correct quarantine of
-pre-deploy evidence (safety system working as designed).
+## Milestone 4 — Commercial SaaS pilot
 
-## Release readiness
-- master @ 2017bee: production-live, verified.
-- PR #4 (41ee1a6): merge-blocked on acceptance completion — est. end of day 2026-12-24.
-- Production restrictions per directive: no further merge/deploy without explicit approval.
+| phase | status | owner | evidence | remaining |
+|---|---|---|---|---|
+| P16 customer verification/anti-abuse | ◐ | D | permission enforcement, list-source suppression machinery | customer onboarding verification flows |
+| P17 universal contact management | ◐ | D | CSV import + dedupe for FMCSA audience | segmentation/tags/forms/preference center |
+| P18 advanced template editor | ◐ | D | spintax tester, per-workspace templates, preview | design blocks, versioning UI, mobile previews |
+| P19 deliverability intelligence | ◐ | D | deliverability center, Postmaster diagnostics, placement probes, bounce analysis | placement improvement (28% inbox — see defects), custom-domain mailbox probing |
+| P20 subscriptions + onboarding | ⬜ | D | — | plans/entitlements/metering (post-pilot decision) |
+
+## Milestones 5–8 — Forward roadmap (open unless noted)
+
+| phase | status | notes |
+|---|---|---|
+| P21 visual workflow automation | ⬜ | sequences exist; visual builder open |
+| P22 unified team inbox | ◐ | threading, classification, speed-to-lead drafts live; assignments/SLA open |
+| P23 CRM + scheduling | ◐ | pipeline/tasks/call-list live; opportunities/calendar open |
+| P24 A/B testing | ⬜ | — |
+| P25 revenue/profitability intelligence | ◐ | profitability module + per-status conversion analytics exist |
+| P26–P40 | ⬜ | API, integrations, industry modules, AI assistant (reply-drafting foundation exists), predictive scoring, observability, analytics infra, high-volume sending, governance, partitioning, white-label, i18n, DR, marketplace, performance certification |
+
+## Outstanding defects / risks
+
+1. deliverability placement ~28% inbox — domain reputation warming; mailbox-probe VPS option documented, needs Stan's AWS decision
+2. Postmaster zero-sync — needs Stan's OAuth re-consent (user action)
+3. census power_units self-reported noise — mitigated by driver-ratio plausibility filter in fill; inherent to source
+4. 2 uncertain queue rows in production — correct quarantine behavior, not a defect
+
+## Current production state (2026-12-24/25)
+
+- master @ PR #16 merge; CI green 617/1 in pristine conditions; disposable-test-db root cause fixed
+- production sending healthy: 666 sends 12-24, zero errors, all attributed
+- cybersecurity pipeline: 200 quality-filtered mega-fleets enrolled biggest-first (First Student 34,955 trucks → J.B. Hunt 25,280 → UPS); cannot send until domains/senders configured — by design
+- large-fleet census: 17,733 carriers 50+ / slices complete except 15-49 band still ingesting
