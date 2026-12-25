@@ -2782,6 +2782,9 @@ window.loadPostmaster = loadPostmaster;
         });
       }
       panel.innerHTML = html;
+      panel.querySelectorAll('[id^="wsReady"]').forEach(function(el) {
+        if (window._wsReadiness) window._wsReadiness(Number(el.id.replace('wsReady', '')));
+      });
       renderWorkspaceCampaigns(panel);
     } catch (e) { /* additive */ }
   }
@@ -2806,7 +2809,6 @@ window.loadPostmaster = loadPostmaster;
           + (w.status !== 'active' ? ' <span class="ws-badge paused">' + esc(w.status) + '</span>' : '')
           + (window._isAdmin && w.role === 'owner' ? ' <button class="button secondary" style="padding:1px 7px;font-size:10px" onclick="window._wsBrandEdit(' + w.id + ')">brand</button> <button class="button secondary" style="padding:1px 7px;font-size:10px" onclick="window._wsActivity(' + w.id + ')">activity</button>' : '') + '</div>';
         html += '<div id="wsReady' + w.id + '" class="muted" style="font-size:11px;margin:0 0 3px"></div>';
-        window._wsReadiness && window._wsReadiness(w.id);
         window._wsBrandData = window._wsBrandData || {};
         window._wsBrandData[w.id] = w;
         (w.campaigns || []).forEach(c => {
