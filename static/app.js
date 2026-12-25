@@ -3305,6 +3305,16 @@ async function loadInbox() {
     const cls = (r.classification || '').toLowerCase();
     return true;
   });
+  // P22: refresh the assignment map for the 'assigned to me' filter (workspace-scoped; cheap)
+  const widForAssign = currentWorkspaceId();
+  if (widForAssign) {
+    try {
+      const ar = await fetchJson('/api/workspaces/' + widForAssign + '/assignments');
+      window._inboxAssignMap = ar.assignments || {};
+    } catch (e) { window._inboxAssignMap = window._inboxAssignMap || {}; }
+  } else {
+    window._inboxAssignMap = window._inboxAssignMap || {};
+  }
   // counts
   const counts = {needs: 0, positive: 0, out_of_office: 0, wrong_person: 0, negative: 0, all: inboxRows.length};
   inboxRows.forEach(r => {
@@ -3318,6 +3328,16 @@ async function loadInbox() {
   setTabCount('inboxView', counts.needs || 0);
 
   let rows = inboxRows.filter(r => inboxMatches(r, inboxFilter));
+  // P22 completion: 'assigned to me' — filter threads to those assigned to the current operator
+  const mineBox = document.getElementById('inboxMine');
+  if (mineBox && mineBox.checked) {
+    const me = (cachedMe && cachedMe.email) ? cachedMe.email.toLowerCase() : '';
+    const amap = window._inboxAssignMap || {};
+    rows = rows.filter(r => {
+      const a = amap[(r.sender || '').toLowerCase()];
+      return a && me && a.assignee_email && a.assignee_email.toLowerCase() === me && a.status !== 'done';
+    });
+  }
   if (inboxSearch) {
     const q = inboxSearch.toLowerCase();
     rows = rows.filter(r => ((r.sender || '') + (r.subject || '') + (r.snippet || '') + (r.company_name || '')).toLowerCase().includes(q));
@@ -3901,6 +3921,12 @@ function wireInbox() {
       try { localStorage.setItem('inboxSort', inboxSortEl.value); } catch (e) {}
       renderInboxList();
     });
+  }
+  const inboxMineEl = $('inboxMine');
+  if (inboxMineEl && !inboxMineEl.dataset.wired) {
+    inboxMineEl.dataset.wired = '1';
+    inboxMineEl.addEventListener('change', () => { renderInboxList(); });
+
   }
   $('inboxSearch')?.addEventListener('input', e => {
     inboxSearch = e.target.value.trim();
