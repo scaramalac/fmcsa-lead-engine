@@ -12,6 +12,7 @@ from app.outreach import OUTREACH_DB_PATH
 from app.workspaces import FMCSA_DB_PATH
 from app.ses import now_iso
 from app.audit import log_audit, read_audit
+from app.tags import add_tag, remove_tag, tags_for_email, emails_with_tag, tag_counts
 from app.workspaces import (
     archive_campaign, wizard_start, wizard_update, wizard_review, wizard_complete, bootstrap_base_workspaces, campaign_senders, create_campaign, duplicate_campaign_structure,
     enroll_contact, ensure_workspace_schema, migrate_legacy_to_workspaces, pause_campaign,
@@ -539,5 +540,59 @@ def audit_log_api(workspace_id: int, request: Request, limit: int = 200):
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc))
         return {"entries": read_audit(conn, workspace_id=workspace_id, limit=min(limit, 500))}
+    finally:
+        conn.close()
+
+
+@router.post("/api/workspaces/{workspace_id}/tags")
+def add_tag_api(workspace_id: int, payload: dict, request: Request):
+    """P17: attach a segmentation tag to a contact within this workspace."""
+    email = actor_email(request)
+    conn = connect()
+    try:
+        try:
+            require_workspace_role(conn, workspace_id, email, "campaign_manager")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        try:
+            tag = add_tag(conn, workspace_id, payload.get("email") or "", payload.get("tag") or "")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        log_audit(conn, email, "contact.tag_add", "contact", payload.get("email") or "", workspace_id=workspace_id, detail={"tag": tag})
+        return {"ok": True, "tag": tag}
+    finally:
+        conn.close()
+
+
+@router.delete("/api/workspaces/{workspace_id}/tags")
+def remove_tag_api(workspace_id: int, email_addr: str, tag: str, request: Request):
+    email = actor_email(request)
+    conn = connect()
+    try:
+        try:
+            require_workspace_role(conn, workspace_id, email, "campaign_manager")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        remove_tag(conn, workspace_id, email_addr, tag)
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+@router.get("/api/workspaces/{workspace_id}/tags")
+def list_tags_api(workspace_id: int, request: Request, email_addr: str = "", tag: str = ""):
+    """Segmentation reads: tag cloud counts, tags for one contact, or contacts for one tag."""
+    email = actor_email(request)
+    conn = connect()
+    try:
+        try:
+            require_workspace_role(conn, workspace_id, email, "viewer")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        if email_addr:
+            return {"email": email_addr.lower(), "tags": tags_for_email(conn, workspace_id, email_addr)}
+        if tag:
+            return {"tag": tag, "emails": emails_with_tag(conn, workspace_id, tag)}
+        return {"tags": tag_counts(conn, workspace_id)}
     finally:
         conn.close()
