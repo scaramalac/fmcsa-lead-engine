@@ -358,6 +358,12 @@ def rollback_workspace_migration(conn: sqlite3.Connection) -> dict[str, Any]:
 
 
 def user_role(conn: sqlite3.Connection, workspace_id: int, user_email: str) -> str | None:
+    # empty email can NEVER be a member — an unauthenticated actor must not match a
+    # hypothetical empty-string membership row. defense in depth: writes of empty
+    # memberships are also refused at the creation endpoints, but the read side is the
+    # enforcement that must hold even if one ever slips in.
+    if not (user_email or "").strip():
+        return None
     row = conn.execute(
         "SELECT role FROM workspace_memberships WHERE workspace_id=? AND user_email=?",
         (workspace_id, (user_email or "").lower()),

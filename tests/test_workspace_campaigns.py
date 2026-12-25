@@ -654,3 +654,22 @@ def test_sending_enable_is_the_final_deliberate_step(conn):
     res = ws.set_sending_enabled(conn, cid, "owner@example.test", True, confirm_revision=1)
     assert res["refused"] and res["reason"] == "gate_not_passing"
 
+def test_empty_email_can_never_be_a_member(conn):
+    """defense in depth: even if an empty-string membership row ever exists (legacy bootstrap,
+    manual insert, bug), an unauthenticated/empty actor must not match it — otherwise every
+    anonymous request would act as workspace owner. regression for the tester's finding."""
+    ids = _setup_two(conn)
+    conn.execute("INSERT INTO workspace_memberships(workspace_id,user_email,role,created_at) VALUES(?,?,?,?)",
+                 (ids["cybersecurity"], "", "owner", ws.now_iso()))
+    conn.commit()
+    assert ws.user_role(conn, ids["cybersecurity"], "") is None
+    assert ws.user_role(conn, ids["cybersecurity"], None) is None
+    import pytest
+    with pytest.raises(PermissionError):
+        ws.require_workspace_role(conn, ids["cybersecurity"], "", "viewer")
+    # a real member is unaffected
+    conn.execute("INSERT INTO workspace_memberships(workspace_id,user_email,role,created_at) VALUES(?,?,?,?)",
+                 (ids["cybersecurity"], "real@example.test", "owner", ws.now_iso()))
+    conn.commit()
+    assert ws.user_role(conn, ids["cybersecurity"], "real@example.test") == "owner"
+
