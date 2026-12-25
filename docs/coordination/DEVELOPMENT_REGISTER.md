@@ -19,9 +19,9 @@ Owners: D=Devin · Q=Qwen (shelved — OpenCode not yet operational).
 | phase | status | owner | evidence | remaining |
 |---|---|---|---|---|
 | P06 workspace management | ✅ deployed | D | roles/memberships server-enforced, switcher browser-verified both directions | — |
-| P07 sender + brand management | ◐ | D | per-workspace sender isolation, deliverability center, DNSBL monitoring | per-workspace branding/signatures depth; DNS verification automation |
+| P07 sender + brand management | ✅ | D | per-workspace CAN-SPAM postal + signatures (PR #19, browser-verified), brand editor UI, 5 regression tests | DNS verification automation (deferred) |
 | P08 independent campaign enrollment | ✅ | D | concurrency tests incl. multi-campaign same-contact independence | — |
-| P09 campaign studio | ◐ | D | six-step wizard live, revision confirmation, saved audiences, previews | duplication, richer scheduling UI |
+| P09 campaign studio | ✅ | D | wizard browser-verified end-to-end (all 5 steps, workspace-scoped templates/senders, revision refusal verified), duplication live (endpoint+UI), admin-boot defect fixed (PR #20) | richer scheduling UI (enhancement) |
 | P10 end-to-end integration | ◐ | D | separation browser-verified across all tabs both directions, zero console errors | cybersecurity activation awaits domain/sender configuration (business decision) |
 
 ## Milestone 3 — Multi-tenant SaaS architecture
@@ -32,16 +32,16 @@ Owners: D=Devin · Q=Qwen (shelved — OpenCode not yet operational).
 | P12 PostgreSQL migration | ⬜ | D | — | design + rehearsal (sqlite correct for current scale) |
 | P13 enterprise tenant isolation | ◐ | D | workspace isolation verified; RLS n/a on sqlite | row-level security post-P12 |
 | P14 distributed processing | ◐ | D | atomic capacity reservations, durable attempt evidence | transactional outbox, worker leases, fair tenant scheduling |
-| P15 infrastructure + cybersecurity | ◐ | D | CI gates, secret scanning clean, encrypted-backup capability, security sweeps | audit-logging depth, environment separation |
+| P15 infrastructure + cybersecurity | ◐ | D | CI gates, secret scanning clean, encrypted-backup capability, security sweeps, append-only audit log wired into workspace mutations (PR #21) | audit-read UI, environment separation |
 
 ## Milestone 4 — Commercial SaaS pilot
 
 | phase | status | owner | evidence | remaining |
 |---|---|---|---|---|
 | P16 customer verification/anti-abuse | ◐ | D | permission enforcement, list-source suppression machinery | customer onboarding verification flows |
-| P17 universal contact management | ◐ | D | CSV import + dedupe for FMCSA audience | segmentation/tags/forms/preference center |
+| P17 universal contact management | ◐ | D | CSV import + dedupe; workspace-scoped contact tags + segmentation API (PR #22) | forms/preference center, tag-driven audience filters |
 | P18 advanced template editor | ◐ | D | spintax tester, per-workspace templates, preview | design blocks, versioning UI, mobile previews |
-| P19 deliverability intelligence | ◐ | D | deliverability center, Postmaster diagnostics, placement probes, bounce analysis | placement improvement (28% inbox — see defects), custom-domain mailbox probing |
+| P19 deliverability intelligence | ◐ | D | deliverability center, Postmaster diagnostics, placement probes, bounce analysis; verdict corrected Dec 25: last 13 consecutive probes inbox, opens 20-32% — warmup succeeded, 28% figure was stale early-warmup history | custom-domain mailbox probing |
 | P20 subscriptions + onboarding | ⬜ | D | — | plans/entitlements/metering (post-pilot decision) |
 
 ## Milestones 5–8 — Forward roadmap (open unless noted)
