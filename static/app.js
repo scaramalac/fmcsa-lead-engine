@@ -3549,7 +3549,9 @@ async function selectInboxThread(id, skipListRefresh) {
         ${lead.paused_until ? `<div class="side-row"><span class="paused-badge">Paused until ${esc(String(lead.paused_until).slice(0, 10))} — out of office</span></div>` : ''}
         ${lead.sequence_id ? `<div class="side-row"><span>Funnel</span>step ${Number(lead.current_step || 0)}${lead.next_follow_up ? ' · next ' + esc(String(lead.next_follow_up).slice(0, 10)) : ''}</div>` : ''}
         <div class="side-row"><span>Opens</span>${r.opens || 0} of ${r.sends || 0} sent</div>
+        <div class="side-row" id="tagRow"><span>Tags</span><span id="tagChips" class="muted" style="font-size:11px">…</span></div>
         <div class="side-row" style="margin-top:8px"><a href="#leads/search" onclick="openDetail('${esc(String(r.dot_number))}');return false" style="font-size:12px">Open full CRM record →</a></div>`;
+      window._renderTagChips && window._renderTagChips(r.sender || '');
     } catch (e) {
       side.innerHTML = '<div class="empty">Lead details unavailable.</div>';
     }
@@ -4679,6 +4681,43 @@ window._wsBrandEdit = function(wsId) {
     + '<div id="studioErrors" class="studio-errors"></div>'
     + '<div class="studio-foot"><span></span><button class="button primary" onclick="window._wsBrandSave(' + w.id + ')">save brand identity</button></div>'
     + '</div>';
+};
+
+
+// ---- P17: contact tags in the inbox lead panel ----
+window._renderTagChips = async function(emailAddr) {
+  const host = document.getElementById('tagChips');
+  if (!host || !emailAddr) return;
+  const wid = currentWorkspaceId();
+  if (!wid) { host.textContent = '—'; return; }
+  try {
+    const r = await fetchJson('/api/workspaces/' + wid + '/tags?email_addr=' + encodeURIComponent(emailAddr));
+    const tags = r.tags || [];
+    let html = tags.map(t =>
+      '<span style="display:inline-block;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:1px 7px;margin:1px 2px;font-size:11px">'
+      + esc(t) + ' <a href="#" onclick="window._tagRemove(\'' + esc(emailAddr) + '\',\'' + esc(t) + '\');return false" style="color:var(--muted)">×</a></span>'
+    ).join('');
+    html += ' <a href="#" onclick="window._tagAdd(\'' + esc(emailAddr) + '\');return false" style="font-size:11px">+ add</a>';
+    host.innerHTML = html;
+  } catch (e) { host.textContent = '—'; }
+};
+
+window._tagAdd = async function(emailAddr) {
+  const tag = prompt('Tag (letters, numbers, dashes):');
+  if (!tag) return;
+  const wid = currentWorkspaceId();
+  try {
+    await fetchJson('/api/workspaces/' + wid + '/tags', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ email: emailAddr, tag }) });
+    window._renderTagChips(emailAddr);
+  } catch (e) { showToast(e.message); }
+};
+
+window._tagRemove = async function(emailAddr, tag) {
+  const wid = currentWorkspaceId();
+  try {
+    await fetchJson('/api/workspaces/' + wid + '/tags?email_addr=' + encodeURIComponent(emailAddr) + '&tag=' + encodeURIComponent(tag), { method: 'DELETE' });
+    window._renderTagChips(emailAddr);
+  } catch (e) { showToast(e.message); }
 };
 
 // ---- P15: workspace activity — owner-visible audit trail ----
