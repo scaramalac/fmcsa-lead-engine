@@ -3550,8 +3550,10 @@ async function selectInboxThread(id, skipListRefresh) {
         ${lead.sequence_id ? `<div class="side-row"><span>Funnel</span>step ${Number(lead.current_step || 0)}${lead.next_follow_up ? ' · next ' + esc(String(lead.next_follow_up).slice(0, 10)) : ''}</div>` : ''}
         <div class="side-row"><span>Opens</span>${r.opens || 0} of ${r.sends || 0} sent</div>
         <div class="side-row" id="tagRow"><span>Tags</span><span id="tagChips" class="muted" style="font-size:11px">…</span></div>
+        <div class="side-row" id="assignRow"><span>Owner</span><span id="assignChip" class="muted" style="font-size:11px">…</span></div>
         <div class="side-row" style="margin-top:8px"><a href="#leads/search" onclick="openDetail('${esc(String(r.dot_number))}');return false" style="font-size:12px">Open full CRM record →</a></div>`;
       window._renderTagChips && window._renderTagChips(r.sender || '');
+      window._renderAssignChip && window._renderAssignChip(r.sender || '');
     } catch (e) {
       side.innerHTML = '<div class="empty">Lead details unavailable.</div>';
     }
@@ -4693,6 +4695,54 @@ window._wsBrandEdit = function(wsId) {
     + '</div>';
 };
 
+
+
+// ---- P22: thread assignment in the inbox lead panel ----
+window._renderAssignChip = async function(emailAddr) {
+  const host = document.getElementById('assignChip');
+  if (!host || !emailAddr) return;
+  const wid = currentWorkspaceId();
+  if (!wid) { host.textContent = '—'; return; }
+  try {
+    const r = await fetchJson('/api/workspaces/' + wid + '/assignments');
+    const a = (r.assignments || {})[emailAddr.toLowerCase()];
+    let html = '';
+    if (a) {
+      html = '<span style="font-size:11px">' + esc(a.assignee_email) + (a.status !== 'open' ? ' (' + esc(a.status) + ')' : '') + '</span>'
+        + ' <a href="#" onclick="window._threadUnassign(\'' + esc(emailAddr) + '\');return false" style="font-size:11px;color:var(--muted)">unassign</a>'
+        + (a.status === 'open' ? ' <a href="#" onclick="window._threadStatus(\'' + esc(emailAddr) + '\',\'done\');return false" style="font-size:11px">done</a>' : '');
+    } else {
+      html = '<span class="muted" style="font-size:11px">unassigned</span> <a href="#" onclick="window._threadAssign(\'' + esc(emailAddr) + '\');return false" style="font-size:11px">assign</a>';
+    }
+    host.innerHTML = html;
+  } catch (e) { host.textContent = '—'; }
+};
+
+window._threadAssign = async function(emailAddr) {
+  const assignee = prompt('Assign to (email address):');
+  if (!assignee) return;
+  const wid = currentWorkspaceId();
+  try {
+    await fetchJson('/api/workspaces/' + wid + '/assignments', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ thread_key: emailAddr, assignee }) });
+    window._renderAssignChip(emailAddr);
+  } catch (e) { showToast(e.message); }
+};
+
+window._threadUnassign = async function(emailAddr) {
+  const wid = currentWorkspaceId();
+  try {
+    await fetchJson('/api/workspaces/' + wid + '/assignments?thread_key=' + encodeURIComponent(emailAddr), { method: 'DELETE' });
+    window._renderAssignChip(emailAddr);
+  } catch (e) { showToast(e.message); }
+};
+
+window._threadStatus = async function(emailAddr, status) {
+  const wid = currentWorkspaceId();
+  try {
+    await fetchJson('/api/workspaces/' + wid + '/assignments/status', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ thread_key: emailAddr, status }) });
+    window._renderAssignChip(emailAddr);
+  } catch (e) { showToast(e.message); }
+};
 
 // ---- P17: contact tags in the inbox lead panel ----
 window._renderTagChips = async function(emailAddr) {
