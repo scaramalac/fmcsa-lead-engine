@@ -639,6 +639,34 @@ def audience_autofill_config_api(campaign_id: int, request: Request, payload: di
         conn.close()
 
 
+@router.post("/api/campaigns/{campaign_id}/sending-enabled")
+def sending_enabled_api(campaign_id: int, request: Request, payload: dict):
+    """The final human-intent switch that starts (or stops) actual mail flow. enable is
+    owner-only and re-validates the activation gate fresh; disable is the safe direction."""
+    email = actor_email(request)
+    conn = connect()
+    try:
+        from app.workspaces import set_sending_enabled
+        link = conn.execute("SELECT workspace_id FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
+        if not link:
+            raise HTTPException(status_code=404, detail="campaign not found")
+        wid = int(link["workspace_id"])
+        try:
+            res = set_sending_enabled(conn, campaign_id, email, bool(payload.get("enabled")),
+                                      confirm_revision=payload.get("confirm_revision"))
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        if res.get("refused"):
+            raise HTTPException(status_code=409, detail={"reason": res.get("reason"), "gate": res.get("gate"), "detail": res.get("detail")})
+        enabled = bool(res["sending_enabled"])
+        log_audit(conn, email, "campaign.sending_on" if enabled else "campaign.sending_off", "campaign", campaign_id, workspace_id=wid, detail="deliberate operator intent")
+        return {"ok": True, "campaign_id": campaign_id, "sending_enabled": enabled}
+    finally:
+        conn.close()
+
+
 @router.get("/api/campaigns/{campaign_id}/audience-preview")
 def audience_preview_api(campaign_id: int, request: Request, statuses: str = "", state: str = "",
                          min_power_units: int | None = None, max_power_units: int | None = None):

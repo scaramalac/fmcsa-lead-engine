@@ -159,7 +159,11 @@ async function fetchJson(url, options) {
   const res = await fetch(url, options);
   if (!res.ok) {
     let detail = `${res.status} ${res.statusText}`;
-    try { detail = (await res.json()).detail || detail; } catch {}
+    try {
+      var errBody = (await res.json()).detail;
+      if (errBody) detail = typeof errBody === 'string' ? errBody
+        : (errBody.detail || errBody.reason || '') + (errBody.gate && errBody.gate.blockers ? ': ' + errBody.gate.blockers.map(function(b) { return b.reason; }).join(', ') : '') || JSON.stringify(errBody);
+    } catch {}
     throw new Error(detail);
   }
   return res.json();
@@ -2818,6 +2822,7 @@ window.loadPostmaster = loadPostmaster;
                ? '<button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._wsDuplicateCampaign(' + c.id + ')">duplicate</button>'
                + '<button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._wsFillPipeline(' + c.id + ')">fill pipeline</button>'
                + '<button class="button secondary" style="padding:2px 8px;font-size:11px" title="automatically keep the pipeline topped up from the registry, biggest fleets first, sized to warmup-effective sending capacity" onclick="window._wsAutofillToggle(' + c.id + ',' + (c.audience_autofill ? '0' : '1') + ')">' + (c.audience_autofill ? 'autofill on' : 'autofill off') + '</button>'
+               + (c.lifecycle === 'active' ? '<button class="button secondary" style="padding:2px 8px;font-size:11px;font-weight:' + (c.sending_enabled ? '700' : '400') + '" title="the final deliberate switch that starts or stops actual mail flow. enabling re-validates the activation gate fresh" onclick="window._wsSendingToggle(' + c.id + ',' + (c.sending_enabled ? '0' : '1') + ')">' + (c.sending_enabled ? 'sending on' : 'sending off') + '</button>' : '')
                + (c.lifecycle === 'active' ? '<button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._wsPauseCampaign(' + c.id + ')">pause</button>' : '')
                + (c.lifecycle === 'paused' || c.lifecycle === 'active' ? '<button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._wsArchiveCampaign(' + c.id + ')">archive</button>' : '')
                + (c.lifecycle === 'archived' ? '<button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._wsRestoreCampaign(' + c.id + ')">restore to draft</button>' : '')
@@ -5053,4 +5058,18 @@ window._wsAutofillToggle = async function(campaignId, enable) {
     }
   } catch (e) { showToast(e.message); }
 };
+
+window._wsSendingToggle = async function(campaignId, enable) {
+  var enabling = Number(enable) === 1;
+  if (enabling && !confirm('Start sending real mail for this campaign? This is the final deliberate step — mail will go out from this point forward, subject to warmup caps.')) return;
+  try {
+    const r = await fetchJson('/api/campaigns/' + campaignId + '/sending-enabled', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: !!enable }),
+    });
+    showToast(r.sending_enabled ? 'Sending enabled — mail flows per warmup caps' : 'Sending disabled — queue holds');
+    if (window.renderCampaigns) { try { window.renderCampaigns(); } catch (e) {} } else { window.location.reload(); }
+  } catch (e) { showToast(e.message); }
+};
+
 
