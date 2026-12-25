@@ -2744,6 +2744,7 @@ window.loadPostmaster = loadPostmaster;
 
   async function renderCampaigns() {
     try {
+      await fetchMe();
       const view = $('templatesView');
       if (!view) { setTimeout(renderCampaigns, 1500); return; }
       let panel = $('campaignsPanel');
@@ -4433,8 +4434,15 @@ async function updateContextBadge() {
     badge.textContent = lc.toUpperCase() + ' · ' + aud + ' enrolled' + (ctx.workspace && !ctx.workspace.configured ? ' · unconfigured' : '');
   } catch (e) { badge.style.display = 'none'; }
 }
-if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', loadWorkspaceSwitcher);
-else loadWorkspaceSwitcher();
+function _bootWorkspaceUI() {
+  // fetchMe first so admin controls (New campaign, brand) render on ANY landing view,
+  // not only after visiting Settings — then re-render campaigns if it's the current view.
+  fetchMe().catch(function(){}).then(function() {
+    loadWorkspaceSwitcher();
+  });
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _bootWorkspaceUI);
+else _bootWorkspaceUI();
 
 // ---- round-5 B1/P09: campaign creation studio — modal wizard, server-validated ----
 window._wsStartWizard = async function(wsId) {
