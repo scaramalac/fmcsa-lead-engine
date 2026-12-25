@@ -5,6 +5,7 @@ atomically during refreshes. User-owned pipeline state must survive those rebuil
 """
 from __future__ import annotations
 
+import os
 import csv
 import io
 import json
@@ -20,6 +21,16 @@ from fastapi.responses import StreamingResponse
 ROOT = Path(__file__).resolve().parents[1]
 OUTREACH_DB_PATH = ROOT / "data" / "outreach.db"
 FMCSA_DB_PATH = ROOT / "data" / "fmcsa_leads.db"
+
+
+def outreach_db_path() -> str:
+    """env override read at CALL time so tests get disposable databases via
+    monkeypatch.setenv without module-reload ordering games; production never sets it."""
+    return os.environ.get("OUTREACH_DB_PATH") or str(OUTREACH_DB_PATH)
+
+
+def fmcsa_db_path() -> str:
+    return os.environ.get("FMCSA_DB_PATH") or str(FMCSA_DB_PATH)
 
 STATUSES = [
     "queued",
@@ -46,7 +57,7 @@ def now_iso() -> str:
 
 
 def connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(OUTREACH_DB_PATH, timeout=15)
+    conn = sqlite3.connect(outreach_db_path(), timeout=15)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=15000")
@@ -63,7 +74,7 @@ def rows(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> list[dict[st
 
 
 def init_outreach_db() -> None:
-    OUTREACH_DB_PATH.parent.mkdir(exist_ok=True)
+    Path(outreach_db_path()).parent.mkdir(exist_ok=True)
     conn = connect()
     try:
         conn.executescript(

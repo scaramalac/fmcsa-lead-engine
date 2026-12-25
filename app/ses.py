@@ -41,6 +41,11 @@ except Exception:  # pragma: no cover - dependency may be absent in minimal dev 
 
 from app.outreach import FMCSA_DB_PATH, connect, now_iso, render_text, rows, spintax
 
+
+def _fmcsa_path_str() -> str:
+    """env override read at call time — test isolation; production never sets it."""
+    return os.environ.get("FMCSA_DB_PATH") or _fmcsa_path_str()
+
 router = APIRouter()
 
 SETTING_KEYS = {
@@ -375,7 +380,7 @@ def db_write_retry(fn, attempts: int = 3, base_delay: float = 0.7):
 def ensure_fmcsa_attached(conn: sqlite3.Connection) -> bool:
     """ATTACH fmcsa db unless already attached on this connection — bare ATTACH throws
     'database fmcsa is already in use' and silently killed the status-health check."""
-    if not FMCSA_DB_PATH.exists():
+    if not os.path.exists(_fmcsa_path_str()):
         return False
     try:
         names = {r[1] for r in conn.execute("PRAGMA database_list").fetchall()}
@@ -384,7 +389,7 @@ def ensure_fmcsa_attached(conn: sqlite3.Connection) -> bool:
     if "fmcsa" in names:
         return True
     try:
-        conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        conn.execute("ATTACH DATABASE ? AS fmcsa", (_fmcsa_path_str(),))
         return True
     except sqlite3.OperationalError as e:
         return "already in use" in str(e).lower()
@@ -1192,7 +1197,7 @@ def send_test_email(payload: dict[str, Any]):
         raise HTTPException(status_code=400, detail="Test recipient is required")
     conn_v = connect()
     try:
-        conn_v.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+        conn_v.execute("ATTACH DATABASE ? AS fmcsa", (_fmcsa_path_str(),))
         try:
             from app import authx
             allowed = {e.lower() for e in authx.allowed_emails(conn_v)}
@@ -1348,7 +1353,7 @@ def iso_z(value: datetime) -> str:
 
 @router.post("/api/ses/send-now")
 def send_now(payload: dict[str, Any], request: Request):
-    if not FMCSA_DB_PATH.exists():
+    if not os.path.exists(_fmcsa_path_str()):
         raise HTTPException(status_code=503, detail="FMCSA database not built")
     _seen_dots: set[str] = set()
     dots = []
@@ -1566,7 +1571,7 @@ def send_now(payload: dict[str, Any], request: Request):
 
 @router.post("/api/ses/run")
 def run_due_sending(payload: dict[str, Any], request: Request):
-    if not FMCSA_DB_PATH.exists():
+    if not os.path.exists(_fmcsa_path_str()):
         raise HTTPException(status_code=503, detail="FMCSA database not built")
     dry_run = bool(payload.get("dry_run", True))
     conn = connect()
@@ -3018,7 +3023,7 @@ def add_blocklist(request: Request, payload: dict[str, Any]):
     conn = connect()
     added = 0
     try:
-        if FMCSA_DB_PATH.exists():
+        if os.path.exists(_fmcsa_path_str()):
             ensure_fmcsa_attached(conn)
         ts = now_iso()
         conn.execute("CREATE TABLE IF NOT EXISTS blocklist (id INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT NOT NULL UNIQUE, kind TEXT NOT NULL DEFAULT 'email', reason TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)")
@@ -3951,7 +3956,7 @@ def message_preflight(subject: str, body: str, settings: dict | None = None, is_
 
 
 def process_send_queue(max_items: int = 1) -> dict[str, Any]:
-    if not FMCSA_DB_PATH.exists():
+    if not os.path.exists(_fmcsa_path_str()):
         raise HTTPException(status_code=503, detail="FMCSA database not built")
     conn = connect()
     processed: list[dict[str, Any]] = []
@@ -4628,7 +4633,7 @@ def bandit_pick_variant(conn: sqlite3.Connection, id_a: int, id_b: int) -> int:
 
 
 def enqueue_due_funnel_steps(batch: int = 3) -> int:
-    if not FMCSA_DB_PATH.exists():
+    if not os.path.exists(_fmcsa_path_str()):
         return 0
     conn = connect()
     added = 0
@@ -4879,7 +4884,7 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
 
 
 def poll_s3_inbound_background() -> None:
-    if not FMCSA_DB_PATH.exists():
+    if not os.path.exists(_fmcsa_path_str()):
         return
     conn = connect()
     try:
@@ -5259,7 +5264,7 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
     except Exception:
         pass
     try:
-        if not FMCSA_DB_PATH.exists():
+        if not os.path.exists(_fmcsa_path_str()):
             return 0
         ensure_fmcsa_attached(conn)
         settings = ses_settings(conn)
@@ -7063,7 +7068,7 @@ def status_change_funnel_sweep() -> int:
     conn = connect()
     moved = 0
     try:
-        if not FMCSA_DB_PATH.exists():
+        if not os.path.exists(_fmcsa_path_str()):
             return 0
         ensure_fmcsa_attached(conn)
         tbl = conn.execute("SELECT name FROM fmcsa.sqlite_master WHERE type='table' AND name='status_history'").fetchone()
@@ -7514,7 +7519,7 @@ def maybe_evaluate_alerts() -> None:
         from app import alerts as _alerts
         conn = connect()
         try:
-            out = _alerts.evaluate(conn, ses_settings(conn), str(FMCSA_DB_PATH))
+            out = _alerts.evaluate(conn, ses_settings(conn), _fmcsa_path_str())
             if out["fired"] or out["cleared"]:
                 print(f"ALERTS: fired={out['fired']} cleared={out['cleared']}", flush=True)
         finally:
@@ -8186,7 +8191,7 @@ def suppress_domain(conn: sqlite3.Connection, domain: str, reason: str) -> int:
 
 @router.post("/api/ses/poll-events")
 def poll_ses_events(payload: dict[str, Any] | None = None):
-    if not FMCSA_DB_PATH.exists():
+    if not os.path.exists(_fmcsa_path_str()):
         raise HTTPException(status_code=503, detail="FMCSA database not built")
     conn = connect()
     try:
@@ -8528,7 +8533,7 @@ def classify_reply(payload: dict[str, Any]):
                 try:
                     c2 = connect()
                     try:
-                        c2.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
+                        c2.execute("ATTACH DATABASE ? AS fmcsa", (_fmcsa_path_str(),))
                         rep2 = c2.execute("SELECT * FROM replies WHERE id=?", (rid,)).fetchone()
                         if not rep2:
                             return
@@ -8910,7 +8915,7 @@ def ses_analytics(period: str = "all", workspace: str = ""):
             row["open_rate"] = round(100.0 * int(row["opened"] or 0) / total, 1) if total else 0.0
             row["reply_rate"] = round(100.0 * int(row["replied"] or 0) / total, 1) if total else 0.0
         per_state: list[dict[str, Any]] = []
-        if FMCSA_DB_PATH.exists():
+        if os.path.exists(_fmcsa_path_str()):
             try:
                 ensure_fmcsa_attached(conn)
                 per_state = rows(
@@ -10760,7 +10765,7 @@ def workspace_replies_scope(conn: sqlite3.Connection, workspace_param: str, colu
 def period_stats(period: str = "today", workspace: str = ""):
     conn = connect()
     try:
-        if FMCSA_DB_PATH.exists():
+        if os.path.exists(_fmcsa_path_str()):
             ensure_fmcsa_attached(conn)
         ws_sql, ws_params = workspace_scope(conn, workspace)
         offset_hours = round((datetime.now() - datetime.utcnow()).total_seconds() / 3600)
@@ -11004,7 +11009,7 @@ def warm_leads_csv(workspace: str = ""):
 
 @router.get("/api/ses/warm-leads")
 def warm_leads(limit: int = 100, workspace: str = ""):
-    if not FMCSA_DB_PATH.exists():
+    if not os.path.exists(_fmcsa_path_str()):
         raise HTTPException(status_code=503, detail="FMCSA database not built")
     conn = connect()
     try:
@@ -11080,7 +11085,7 @@ def api_ab_stats():
 def analytics_by_status(days: int = 30, workspace: str = ""):
     conn = connect()
     try:
-        if not FMCSA_DB_PATH.exists():
+        if not os.path.exists(_fmcsa_path_str()):
             return {"rows": []}
         ensure_fmcsa_attached(conn)
         cutoff = f"-{max(1, min(int(days), 365))} days"
@@ -11134,7 +11139,7 @@ def status_counts():
     """Registry counts per status for the lead-search registry cards."""
     conn = connect()
     try:
-        if not FMCSA_DB_PATH.exists():
+        if not os.path.exists(_fmcsa_path_str()):
             return {"authority": [], "usdot": []}
         ensure_fmcsa_attached(conn)
         auth = [{"status": r[0] or "(blank)", "count": r[1], "with_email": r[2]} for r in conn.execute(

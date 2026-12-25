@@ -13,10 +13,16 @@ def two_ws(tmp_path, monkeypatch):
     monkeypatch.setenv("FMCSA_DB_PATH", str(tmp_path / "fmcsa.db"))
     import importlib
     importlib.reload(ses_mod)
+    # disposable database: build the schema through the exact production migration
+    # chain (same as run_startup_migrations) — no reliance on import side effects or
+    # shared repo-path databases.
+    from app.outreach import init_outreach_db
+    init_outreach_db()
     conn = ses_mod.connect()
-    # (schema from real migrations)
-    # (schema from real migrations)
-    # (schema from real migrations)
+    ses_mod._ensure_schema(conn)
+    from app.workspaces import ensure_workspace_schema
+    ensure_workspace_schema(conn)
+    conn.commit()
     for t in ("sent_messages", "replies", "templates", "sender_accounts"):
         try:
             conn.execute(f"DELETE FROM {t}")
