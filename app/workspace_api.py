@@ -642,6 +642,74 @@ def audience_autofill_config_api(campaign_id: int, request: Request, payload: di
         conn.close()
 
 
+@router.get("/api/outbox")
+def outbox_api(request: Request, workspace: int = 0, limit: int = 100):
+    """What is about to go out — the queue made visible. workspace-scoped with membership
+    enforcement: rows carrying a campaign_id belong to that campaign's workspace; legacy
+    null-campaign rows (the recruiting funnel) are visible only in the truck-provider
+    legacy context — they predate multi-workspace and ARE that business."""
+    email = actor_email(request)
+    conn = connect()
+    try:
+        from app.workspaces import require_workspace_role
+        wid = int(workspace or 0)
+        if wid <= 0:
+            # default: the first workspace the actor belongs to
+            row = conn.execute("SELECT workspace_id FROM workspace_memberships WHERE user_email=? ORDER BY workspace_id LIMIT 1", ((email or "").lower(),)).fetchone()
+            wid = int(row["workspace_id"]) if row else 0
+        if wid <= 0:
+            raise HTTPException(status_code=403, detail="no workspace membership")
+        try:
+            require_workspace_role(conn, wid, email, "viewer")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        limit = max(1, min(500, int(limit)))
+        # rows in scope: campaigns linked to this workspace, OR legacy rows when wid is the legacy home
+        legacy_home = conn.execute("SELECT id FROM workspaces WHERE slug='truck-provider'").fetchone()
+        legacy_wid = int(legacy_home["id"]) if legacy_home else 1
+        rows = conn.execute(
+            """SELECT sq.id, sq.dot_number, sq.recipient, sq.subject, sq.status, sq.scheduled_at, sq.attempts,
+                      sq.step_order, sq.campaign_id, sq.error,
+                      c.name AS campaign_name, l.lifecycle
+               FROM send_queue sq
+               LEFT JOIN campaign_workspace_link l ON l.campaign_id = sq.campaign_id
+               LEFT JOIN campaigns c ON c.id = sq.campaign_id
+               WHERE sq.status IN ('pending','processing')
+                 AND (l.workspace_id = ? OR (sq.campaign_id IS NULL AND ? = ?))
+               ORDER BY sq.scheduled_at ASC LIMIT ?""",
+            (wid, wid, legacy_wid, limit),
+        ).fetchall()
+        counts = conn.execute(
+            """SELECT sq.status, count(*) c FROM send_queue sq
+               LEFT JOIN campaign_workspace_link l ON l.campaign_id = sq.campaign_id
+               WHERE l.workspace_id = ? OR (sq.campaign_id IS NULL AND ? = ?)
+               GROUP BY sq.status""",
+            (wid, wid, legacy_wid),
+        ).fetchall()
+        sent_today = 0
+        try:
+            from app.ses import business_day_bounds_utc
+            bs, be = business_day_bounds_utc()
+            r = conn.execute(
+                """SELECT count(*) c FROM send_queue sq
+                   LEFT JOIN campaign_workspace_link l ON l.campaign_id = sq.campaign_id
+                   WHERE sq.status='sent' AND sq.updated_at>=? AND sq.updated_at<?
+                     AND (l.workspace_id = ? OR (sq.campaign_id IS NULL AND ? = ?))""",
+                (bs, be, wid, wid, legacy_wid),
+            ).fetchone()
+            sent_today = int(r["c"] or 0)
+        except Exception:
+            sent_today = 0
+        return {
+            "workspace_id": wid,
+            "sent_today": sent_today,
+            "counts": {r["status"]: int(r["c"]) for r in counts},
+            "upcoming": [dict(r) for r in rows],
+        }
+    finally:
+        conn.close()
+
+
 @router.post("/api/campaigns/{campaign_id}/sending-enabled")
 def sending_enabled_api(campaign_id: int, request: Request, payload: dict):
     """The final human-intent switch that starts (or stops) actual mail flow. enable is

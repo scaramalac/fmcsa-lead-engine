@@ -2746,6 +2746,50 @@ window.loadPostmaster = loadPostmaster;
   // reconciliation waterfall (spec phase 7) — funnel stages with consistent counts
 
 
+  async function renderOutbox(view) {
+    let panel = $('outboxPanel');
+    if (!panel) {
+      panel = document.createElement('div');
+      panel.id = 'outboxPanel';
+      panel.className = 'crm-card';
+      panel.style.marginBottom = '14px';
+      const grid = view.querySelector('.template-grid');
+      view.insertBefore(panel, grid || view.firstChild);
+    }
+    const data = await fetchJson('/api/outbox');
+    const counts = data.counts || {};
+    const upcoming = data.upcoming || [];
+    let html = '<div class="card-heading"><h3>Outbox — what is about to go out</h3></div>'
+      + '<div style="font-size:12px;margin-bottom:8px">'
+      + '<span class="muted">sent today: </span><strong>' + (data.sent_today || 0) + '</strong>'
+      + '<span class="muted"> · pending: </span><strong>' + (counts.pending || 0) + '</strong>'
+      + '<span class="muted"> · processing: </span><strong>' + (counts.processing || 0) + '</strong>'
+      + '<span class="muted"> · sent all-time: </span><strong>' + (counts.sent || 0) + '</strong>'
+      + '<span class="muted"> · failed: </span><strong>' + (counts.failed || 0) + '</strong>'
+      + '<span class="muted"> · cancelled: </span><strong>' + (counts.cancelled || 0) + '</strong>'
+      + '</div>';
+    if (!upcoming.length) {
+      html += '<div class="muted" style="font-size:12px">Nothing scheduled — the queue is clear.</div>';
+    } else {
+      html += '<div style="max-height:260px;overflow-y:auto">'
+        + '<table style="width:100%;font-size:12px;border-collapse:collapse">'
+        + '<tr style="text-align:left;border-bottom:1px solid var(--border,#333)"><th style="padding:3px 6px">when</th><th style="padding:3px 6px">recipient</th><th style="padding:3px 6px">subject</th><th style="padding:3px 6px">campaign</th><th style="padding:3px 6px">step</th><th style="padding:3px 6px">status</th></tr>';
+      upcoming.forEach(r => {
+        const when = (r.scheduled_at || '').replace('T', ' ').replace('Z', '').slice(0, 16);
+        html += '<tr style="border-bottom:1px solid var(--border,#222)">'
+          + '<td style="padding:3px 6px;white-space:nowrap">' + esc(when) + '</td>'
+          + '<td style="padding:3px 6px">' + esc(r.recipient || '') + '</td>'
+          + '<td style="padding:3px 6px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc((r.subject || '').slice(0, 60)) + '</td>'
+          + '<td style="padding:3px 6px">' + esc(r.campaign_name || 'legacy funnel') + '</td>'
+          + '<td style="padding:3px 6px">' + (r.step_order != null ? r.step_order : '') + '</td>'
+          + '<td style="padding:3px 6px">' + esc(r.status) + '</td>'
+          + '</tr>';
+      });
+      html += '</table></div>';
+    }
+    panel.innerHTML = html;
+  }
+
   async function renderCampaigns() {
     try {
       await fetchMe();
@@ -2760,6 +2804,7 @@ window.loadPostmaster = loadPostmaster;
         const grid = view.querySelector('.template-grid');
         view.insertBefore(panel, grid || view.firstChild);
       }
+      renderOutbox(view).catch(() => {});
       const data = await fetchJson('/api/ses/campaigns');
       const rows = (data.rows || []);
       let html = '<div class="card-heading"><h3>Campaigns</h3>'
