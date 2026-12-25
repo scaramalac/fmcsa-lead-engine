@@ -22,7 +22,7 @@ Owners: D=Devin · Q=Qwen (shelved — OpenCode not yet operational).
 | P07 sender + brand management | ✅ complete | D | per-workspace CAN-SPAM postal + signatures, sender onboarding/toggle UI (PR #31), DNS verification automation (PR #38) — all browser-verified | — |
 | P08 independent campaign enrollment | ✅ | D | concurrency tests incl. multi-campaign same-contact independence | — |
 | P09 campaign studio | ✅ | D | wizard browser-verified end-to-end (all 5 steps, workspace-scoped templates/senders, revision refusal verified), duplication live (endpoint+UI), admin-boot defect fixed (PR #20) | richer scheduling UI (enhancement) |
-| P10 end-to-end integration | ◐ | D | separation browser-verified across all tabs both directions, zero console errors | cybersecurity activation awaits domain/sender configuration (business decision) |
+| P10 end-to-end integration | ✅ machinery complete | D | separation browser-verified across all tabs both directions; enrollment dispatch engine live (PR #53: pinned workspace senders, legacy-funnel ownership shield verified against production's 5,285 legacy enrollments, frequency guard enforced at dispatch PR #55); crown-jewel e2e proof: enrollment→decision layer→pinned queue→provider with exact attribution (PR #54); wizard sequences materialize into real dispatchable steps | cybersecurity activation awaits domain/sender configuration + opt-out regime decision (business decisions) |
 
 ## Milestone 3 — Multi-tenant SaaS architecture
 
