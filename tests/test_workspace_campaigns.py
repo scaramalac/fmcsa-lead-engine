@@ -33,6 +33,13 @@ def conn():
     c.close()
 
 
+def _materialize_seq(conn, cid):
+    """Activation-honest fixture: campaigns must carry a materialized sequence — exactly
+    what the wizard templates step does in production."""
+    ws.materialize_campaign_sequence(conn, cid, [1])
+    conn.commit()
+
+
 def test_bootstrap_creates_two_workspaces_cybersecurity_disabled(conn):
     ids = ws.bootstrap_base_workspaces(conn, operator_email="owner@example.test")
     assert set(ids) == {"truck-provider", "cybersecurity"}
@@ -207,13 +214,14 @@ def test_activation_blocked_until_revision_confirmed_and_workspace_ready(conn):
     ids = _setup_two(conn)
     cid = ws.create_campaign(conn, ids["cybersecurity"], "Sec", "security", "owner@example.test")
     conn.commit()
+    _materialize_seq(conn, cid)
     # unconfigured workspace blocks
     gate = ws.activation_gate(conn, cid, "owner@example.test", confirm_revision=1)
     assert not gate["activatable"]
     reasons = {b["reason"] for b in gate["blockers"]}
     assert "workspace_unconfigured" in reasons and "never_approved" in reasons and "no_senders" in reasons
     # configure workspace + approve revision 1
-    conn.execute("UPDATE workspaces SET configured=1, status='active' WHERE id=?", (ids["cybersecurity"],))
+    conn.execute("UPDATE workspaces SET configured=1, status='active', postal_address='100 Test Way, Austin TX 78701' WHERE id=?", (ids["cybersecurity"],))
     ws.approve_revision(conn, cid, 1, "owner@example.test")
     # still blocked: no senders + no explicit confirmation
     gate = ws.activation_gate(conn, cid, "owner@example.test", confirm_revision=None)
@@ -231,8 +239,9 @@ def test_activation_blocked_until_revision_confirmed_and_workspace_ready(conn):
 
 def test_editing_after_approval_invalidates_activation(conn):
     ids = _setup_two(conn)
-    conn.execute("UPDATE workspaces SET configured=1, status='active' WHERE id=?", (ids["cybersecurity"],))
+    conn.execute("UPDATE workspaces SET configured=1, status='active', postal_address='100 Test Way, Austin TX 78701' WHERE id=?", (ids["cybersecurity"],))
     cid = ws.create_campaign(conn, ids["cybersecurity"], "Sec", "security", "owner@example.test")
+    _materialize_seq(conn, cid)
     conn.execute("INSERT INTO sender_accounts(sender_email,label,workspace_id) VALUES('s@sec.example.test','sec',?)", (ids["cybersecurity"],))
     sid = conn.execute("SELECT id FROM sender_accounts ORDER BY id DESC LIMIT 1").fetchone()["id"]
     conn.execute("INSERT INTO campaign_sender_allowlist(campaign_id,sender_account_id,created_at) VALUES(?,?,?)", (cid, sid, ws.now_iso()))
@@ -394,7 +403,7 @@ def test_positive_reply_effects_scoped_to_owning_campaign(conn):
 
 def test_wizard_full_flow_and_revision_confirmation(conn):
     ids = _setup_two(conn)
-    conn.execute("UPDATE workspaces SET configured=1, status='active' WHERE id=?", (ids["cybersecurity"],))
+    conn.execute("UPDATE workspaces SET configured=1, status='active', postal_address='100 Test Way, Austin TX 78701' WHERE id=?", (ids["cybersecurity"],))
     conn.execute("INSERT INTO sender_accounts(sender_email,label,workspace_id) VALUES('s@sec.example.test','sec',?)", (ids["cybersecurity"],))
     sid = conn.execute("SELECT id FROM sender_accounts ORDER BY id DESC LIMIT 1").fetchone()["id"]
     conn.commit()
@@ -433,7 +442,7 @@ def test_wizard_full_flow_and_revision_confirmation(conn):
 
 def test_wizard_edit_after_completion_invalidates(conn):
     ids = _setup_two(conn)
-    conn.execute("UPDATE workspaces SET configured=1, status='active' WHERE id=?", (ids["cybersecurity"],))
+    conn.execute("UPDATE workspaces SET configured=1, status='active', postal_address='100 Test Way, Austin TX 78701' WHERE id=?", (ids["cybersecurity"],))
     conn.execute("INSERT INTO sender_accounts(sender_email,label,workspace_id) VALUES('s@sec.example.test','sec',?)", (ids["cybersecurity"],))
     conn.commit()
     w = ws.wizard_start(conn, ids["cybersecurity"], "owner@example.test", "Sec", "security services")
@@ -447,7 +456,7 @@ def test_wizard_edit_after_completion_invalidates(conn):
 def test_prepare_campaign_submission_full_gate(conn):
     """acceptance machinery: one intended submission per campaign, all gates enforced."""
     ids = _setup_two(conn)
-    conn.execute("UPDATE workspaces SET configured=1, status='active' WHERE id IN (?,?)", (ids["truck-provider"], ids["cybersecurity"]))
+    conn.execute("UPDATE workspaces SET configured=1, status='active', postal_address='100 Test Way, Austin TX 78701' WHERE id IN (?,?)", (ids["truck-provider"], ids["cybersecurity"]))
     conn.execute("INSERT INTO sender_accounts(sender_email,label,workspace_id) VALUES('s@sec.example.test','sec',?)", (ids["cybersecurity"],))
     conn.execute("INSERT INTO sender_accounts(sender_email,label,workspace_id) VALUES('a@tp.example.test','tp',?)", (ids["truck-provider"],))
     sec_sid = conn.execute("SELECT id FROM sender_accounts WHERE sender_email='s@sec.example.test'").fetchone()["id"]
@@ -526,7 +535,7 @@ def test_dispatch_rechecks_cross_workspace_frequency(conn):
     is unaffected — legacy single-workspace sending unchanged."""
     from app import ses as s
     ids = _setup_two(conn)
-    conn.execute("UPDATE workspaces SET configured=1, status='active' WHERE id IN (?,?)", (ids["truck-provider"], ids["cybersecurity"]))
+    conn.execute("UPDATE workspaces SET configured=1, status='active', postal_address='100 Test Way, Austin TX 78701' WHERE id IN (?,?)", (ids["truck-provider"], ids["cybersecurity"]))
     # foreign (truck-provider) sender mailed this contact 2 days ago
     conn.execute("INSERT INTO sender_accounts(sender_email,label,workspace_id) VALUES('a@tp.example.test','tp',?)", (ids["truck-provider"],))
     tp_sid = conn.execute("SELECT id FROM sender_accounts WHERE sender_email='a@tp.example.test'").fetchone()["id"]
@@ -546,7 +555,7 @@ def test_dispatch_rechecks_cross_workspace_frequency(conn):
 def test_dispatch_frequency_same_workspace_unaffected(conn):
     from app import ses as s
     ids = _setup_two(conn)
-    conn.execute("UPDATE workspaces SET configured=1, status='active' WHERE id=?", (ids["truck-provider"],))
+    conn.execute("UPDATE workspaces SET configured=1, status='active', postal_address='100 Test Way, Austin TX 78701' WHERE id=?", (ids["truck-provider"],))
     conn.execute("INSERT INTO sender_accounts(sender_email,label,workspace_id) VALUES('a@tp.example.test','tp',?)", (ids["truck-provider"],))
     tp_sid = conn.execute("SELECT id FROM sender_accounts WHERE sender_email='a@tp.example.test'").fetchone()["id"]
     # same-workspace sender mailed the contact yesterday — recruiting follow-ups must NOT defer
@@ -557,3 +566,49 @@ def test_dispatch_frequency_same_workspace_unaffected(conn):
     conn.commit()
     dec = s.dispatch_decision(conn, recipient="c@x.test", dot_number="", is_first_touch=False, campaign_id=recr)
     assert dec["allow"], dec
+
+def test_activation_blocked_without_postal_identity(conn):
+    """CAN-SPAM substance over flags: a fully-configured, approved, sender-owned campaign
+    still cannot activate with no postal identity anywhere — compliance is not a courtesy."""
+    ids = _setup_two(conn)
+    cid = ws.create_campaign(conn, ids["cybersecurity"], "Sec", "security", "owner@example.test")
+    _materialize_seq(conn, cid)
+    conn.execute("UPDATE workspaces SET configured=1, status='active' WHERE id=?", (ids["cybersecurity"],))
+    conn.execute("INSERT INTO sender_accounts(sender_email,label,workspace_id) VALUES('s@sec.example.test','sec',?)", (ids["cybersecurity"],))
+    sid = conn.execute("SELECT id FROM sender_accounts ORDER BY id DESC LIMIT 1").fetchone()["id"]
+    conn.execute("INSERT INTO campaign_sender_allowlist(campaign_id,sender_account_id,created_at) VALUES(?,?,?)", (cid, sid, ws.now_iso()))
+    conn.commit()
+    ws.approve_revision(conn, cid, 1, "owner@example.test")
+    gate = ws.activation_gate(conn, cid, "owner@example.test", confirm_revision=1)
+    assert not gate["activatable"]
+    assert any(b["reason"] == "no_postal_identity" for b in gate["blockers"])
+    res = ws.activate_campaign(conn, cid, "owner@example.test", confirm_revision=1)
+    assert not res["activated"]
+    # workspace-specific postal clears the blocker
+    conn.execute("UPDATE workspaces SET postal_address='100 Test Way, Austin TX 78701' WHERE id=?", (ids["cybersecurity"],))
+    conn.commit()
+    res = ws.activate_campaign(conn, cid, "owner@example.test", confirm_revision=1)
+    assert res["activated"]
+
+
+def test_activation_blocked_without_sequence_steps(conn):
+    """Dispatchability substance: a campaign with no materialized sequence would activate,
+    enroll — and send exactly nothing, silently (zero-step enrollments close invalid_sequence).
+    the gate must surface it before the operator concludes the pipeline is live."""
+    ids = _setup_two(conn)
+    cid = ws.create_campaign(conn, ids["cybersecurity"], "Sec", "security", "owner@example.test")
+    # note: NO _materialize_seq — the campaign has no sequence at all
+    conn.execute("UPDATE workspaces SET configured=1, status='active', postal_address='100 Test Way, Austin TX 78701' WHERE id=?", (ids["cybersecurity"],))
+    conn.execute("INSERT INTO sender_accounts(sender_email,label,workspace_id) VALUES('s@sec.example.test','sec',?)", (ids["cybersecurity"],))
+    sid = conn.execute("SELECT id FROM sender_accounts ORDER BY id DESC LIMIT 1").fetchone()["id"]
+    conn.execute("INSERT INTO campaign_sender_allowlist(campaign_id,sender_account_id,created_at) VALUES(?,?,?)", (cid, sid, ws.now_iso()))
+    conn.commit()
+    ws.approve_revision(conn, cid, 1, "owner@example.test")
+    gate = ws.activation_gate(conn, cid, "owner@example.test", confirm_revision=1)
+    assert not gate["activatable"]
+    assert any(b["reason"] == "no_sequence_steps" for b in gate["blockers"]), gate["blockers"]
+    # materializing clears it
+    _materialize_seq(conn, cid)
+    res = ws.activate_campaign(conn, cid, "owner@example.test", confirm_revision=1)
+    assert res["activated"]
+
