@@ -19,7 +19,7 @@ Owners: D=Devin · Q=Qwen (shelved — OpenCode not yet operational).
 | phase | status | owner | evidence | remaining |
 |---|---|---|---|---|
 | P06 workspace management | ✅ deployed | D | roles/memberships server-enforced, switcher browser-verified both directions | — |
-| P07 sender + brand management | ✅ | D | per-workspace CAN-SPAM postal + signatures (PR #19, browser-verified), brand editor UI, 5 regression tests | DNS verification automation (deferred) |
+| P07 sender + brand management | ✅ complete | D | per-workspace CAN-SPAM postal + signatures, sender onboarding/toggle UI (PR #31), DNS verification automation (PR #38) — all browser-verified | — |
 | P08 independent campaign enrollment | ✅ | D | concurrency tests incl. multi-campaign same-contact independence | — |
 | P09 campaign studio | ✅ | D | wizard browser-verified end-to-end (all 5 steps, workspace-scoped templates/senders, revision refusal verified), duplication live (endpoint+UI), admin-boot defect fixed (PR #20) | richer scheduling UI (enhancement) |
 | P10 end-to-end integration | ◐ | D | separation browser-verified across all tabs both directions, zero console errors | cybersecurity activation awaits domain/sender configuration (business decision) |
@@ -51,7 +51,7 @@ Owners: D=Devin · Q=Qwen (shelved — OpenCode not yet operational).
 | P21 visual workflow automation | ⬜ | sequences exist; visual builder open |
 | P22 unified team inbox | ◐ | threading, classification, speed-to-lead drafts live; thread assignments backend (PR #26) | assignments UI, SLA tracking |
 | P23 CRM + scheduling | ◐ | pipeline/tasks/call-list live; opportunities/calendar open |
-| P24 A/B testing | ⬜ | — |
+| P24 A/B testing | ◐ | Thompson bandit live since early builds; head-to-head comparison endpoint + significance UI (PR #33) | interactive comparison UI (marginal) |
 | P25 revenue/profitability intelligence | ◐ | profitability module + per-status conversion analytics exist |
 | P26–P40 | ⬜ | API, integrations, industry modules, AI assistant (reply-drafting foundation exists), predictive scoring, observability, analytics infra, high-volume sending, governance, partitioning, white-label, i18n, DR, marketplace, performance certification |
 
