@@ -10417,9 +10417,12 @@ def sender_health_api():
                      "honest_gaps": ["no recipient-server delivery event exists for most sends — delivery is UNKNOWN, not assumed",
                                       "open pixels measure machine+human activity; they are not placement evidence"]}
         # per-sender 7/30-day outcome breakdown
-        for acct in conn.execute("SELECT id, label, sender_email, enabled, daily_limit FROM sender_accounts ORDER BY id").fetchall():
+        _sa_cols = {c[1] for c in conn.execute("PRAGMA table_info(sender_accounts)").fetchall()}
+        _sel = "id, label, sender_email, enabled, daily_limit" + (", workspace_id" if "workspace_id" in _sa_cols else "")
+        for acct in conn.execute(f"SELECT {_sel} FROM sender_accounts ORDER BY id").fetchall():
             row = {"id": acct["id"], "label": acct["label"], "sender_email": acct["sender_email"],
-                   "enabled": bool(acct["enabled"]), "configured_daily_limit": acct["daily_limit"]}
+                   "enabled": bool(acct["enabled"]), "configured_daily_limit": acct["daily_limit"],
+                   "workspace_id": acct["workspace_id"] if "workspace_id" in acct.keys() else None}
             for days, key in ((7, "d7"), (30, "d30")):
                 try:
                     stats = conn.execute(
