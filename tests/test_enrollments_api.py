@@ -79,3 +79,71 @@ def test_enrollments_unknown_campaign_404(env):
     client = _setup(env)
     r = client.get("/api/campaigns/999/enrollments")
     assert r.status_code == 404
+
+def _enrollment_with_queue(env):
+    client, out = env
+    conn = sqlite3.connect(out)
+    conn.row_factory = sqlite3.Row
+    cy = conn.execute("SELECT id FROM workspaces WHERE slug='cybersecurity'").fetchone()["id"]
+    conn.execute("INSERT OR IGNORE INTO workspace_memberships(workspace_id,user_email,role,created_at) VALUES(?,'stan@truckprovider.com','owner','2026-01-01')", (cy,))
+    conn.execute("INSERT INTO campaigns(id,name) VALUES(5,'cyber camp')")
+    conn.execute("INSERT INTO campaign_workspace_link(campaign_id,workspace_id,lifecycle,created_at,updated_at) VALUES(5,?,'active','2026-01-01','2026-01-01')", (cy,))
+    conn.execute("INSERT INTO enrollments(campaign_id,workspace_id,dot_number,contact_email,status,step,enrolled_at,updated_at) VALUES(5,?,'111','ops@mega.example.com','active',0,'2026-01-01','2026-01-01')", (cy,))
+    conn.execute("""CREATE TABLE IF NOT EXISTS send_queue(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, dot_number TEXT, recipient TEXT, subject TEXT, body TEXT,
+        status TEXT, scheduled_at TEXT, attempts INTEGER DEFAULT 0, error TEXT DEFAULT '',
+        created_at TEXT, updated_at TEXT, logical_id TEXT, sender_account_id INTEGER, campaign_id INTEGER, step_order INTEGER)""")
+    conn.execute("INSERT INTO send_queue(dot_number,recipient,subject,body,status,scheduled_at,created_at,updated_at,campaign_id) VALUES('111','ops@mega.example.com','s','b','pending','2001-01-01','2026-01-01','2026-01-01',5)")
+    conn.commit()
+    enr_id = conn.execute("SELECT id FROM enrollments WHERE dot_number='111'").fetchone()["id"]
+    conn.close()
+    return client, out, enr_id
+
+
+def test_close_enrollment_cancels_staged_sends(env):
+    """a closed enrollment must not keep sending what is already staged — the queue rows
+    cancel atomically with the close."""
+    client, out, enr_id = _enrollment_with_queue(env)
+    r = client.post(f"/api/enrollments/{enr_id}/status", json={"status": "closed"})
+    assert r.status_code == 200, r.text[:200]
+    assert r.json()["queue_cancelled"] == 1
+    conn = sqlite3.connect(out)
+    conn.row_factory = sqlite3.Row
+    enr = conn.execute("SELECT status, close_reason FROM enrollments WHERE id=?", (enr_id,)).fetchone()
+    assert enr["status"] == "closed" and enr["close_reason"] == "operator_removed"
+    q = conn.execute("SELECT status FROM send_queue WHERE dot_number='111'").fetchone()
+    assert q["status"] == "cancelled"
+    conn.close()
+
+
+def test_pause_resume_cycle(env):
+    client, out, enr_id = _enrollment_with_queue(env)
+    r = client.post(f"/api/enrollments/{enr_id}/status", json={"status": "paused"})
+    assert r.status_code == 200 and r.json()["status"] == "paused"
+    r = client.post(f"/api/enrollments/{enr_id}/status", json={"status": "active"})
+    assert r.status_code == 200 and r.json()["status"] == "active"
+    conn = sqlite3.connect(out)
+    conn.row_factory = sqlite3.Row
+    assert conn.execute("SELECT status FROM enrollments WHERE id=?", (enr_id,)).fetchone()["status"] == "active"
+    conn.close()
+
+
+def test_enrollment_status_membership_enforced(env):
+    client, out = env
+    conn = sqlite3.connect(out)
+    conn.row_factory = sqlite3.Row
+    cy = conn.execute("SELECT id FROM workspaces WHERE slug='cybersecurity'").fetchone()["id"]
+    conn.execute("INSERT INTO campaigns(id,name) VALUES(5,'cyber camp')")
+    conn.execute("INSERT INTO campaign_workspace_link(campaign_id,workspace_id,lifecycle,created_at,updated_at) VALUES(5,?,'active','2026-01-01','2026-01-01')", (cy,))
+    conn.execute("INSERT INTO enrollments(campaign_id,workspace_id,dot_number,contact_email,status,step,enrolled_at,updated_at) VALUES(5,?,'111','ops@mega.example.com','active',0,'2026-01-01','2026-01-01')", (cy,))
+    conn.commit()
+    enr_id = conn.execute("SELECT id FROM enrollments WHERE dot_number='111'").fetchone()["id"]
+    conn.close()
+    # stan is NOT a member of cyber in this fixture — must refuse
+    r = client.post(f"/api/enrollments/{enr_id}/status", json={"status": "closed"})
+    assert r.status_code == 403, r.text[:150]
+    conn = sqlite3.connect(out)
+    conn.row_factory = sqlite3.Row
+    assert conn.execute("SELECT status FROM enrollments WHERE id=?", (enr_id,)).fetchone()["status"] == "active", "refused mutation must not apply"
+    conn.close()
+
