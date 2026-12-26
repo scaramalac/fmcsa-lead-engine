@@ -9118,11 +9118,11 @@ def ses_analytics(period: str = "all", workspace: str = ""):
     since = _period_since(period)
     conn = connect()
     try:
-        if not legacy_workspace_view(workspace):
-            return {"totals": {}, "queue": {}, "funnel": {}, "per_template": [], "per_subject": [],
-                    "per_domain": [], "by_step": [], "by_state": [], "weekly": [], "by_hour": [],
-                    "workspace_empty": True, "period": period}
+        # every sent_messages surface in this endpoint is sender-attributed and scoped below —
+        # each workspace sees its own analytics. (the legacy honest-empty gate predates
+        # row-level attribution on these surfaces.)
         aws_sql, aws_params = workspace_scope(conn, workspace)
+        sas_sql, sas_params = _sender_account_scope(workspace)
         per_template = rows(
             conn,
             """
@@ -9217,10 +9217,10 @@ def ses_analytics(period: str = "all", workspace: str = ""):
                             ELSE 'corporate domain' END domtype,
                        case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end ho,
                        case when replied_at is not null then 1 else 0 end rep
-                FROM sent_messages WHERE status='sent' AND created_at >= ?
+                FROM sent_messages WHERE status='sent' AND created_at >= ?""" + aws_sql + """
             ) GROUP BY domtype ORDER BY sent DESC
             """,
-            (since,),
+            (since, *aws_params),
         )
         for row in per_domain_type:
             total = int(row["sent"] or 0)
@@ -9237,11 +9237,11 @@ def ses_analytics(period: str = "all", workspace: str = ""):
                        sum(case when replied_at is not null then 1 else 0 end) replied
                 FROM sent_messages
                 WHERE status='sent' AND body_hash IS NOT NULL AND body_hash != ''
-                  AND created_at >= ?
+                  AND created_at >= ?""" + aws_sql + """
                 GROUP BY template_id, body_hash HAVING count(*) >= 5
             ) v ORDER BY v.template_id, v.sent DESC
             """,
-            (since,),
+            (since, *aws_params),
         )
         for row in per_variant:
             total = int(row["sent"] or 0)
@@ -9257,10 +9257,10 @@ def ses_analytics(period: str = "all", workspace: str = ""):
                    max(sa.enabled) enabled, max(sa.daily_limit) daily_limit
             FROM sender_accounts sa
             LEFT JOIN sent_messages sm ON sm.sender_account_id=sa.id AND sm.status='sent' AND sm.created_at >= ?
-            WHERE sa.provider='ses'
+            WHERE sa.provider='ses'""" + sas_sql + """
             GROUP BY sa.id ORDER BY sent DESC
             """,
-            (since,),
+            (since, *sas_params),
         )
         for row in per_identity:
             total = int(row["sent"] or 0)
@@ -9284,9 +9284,9 @@ def ses_analytics(period: str = "all", workspace: str = ""):
                    sum(case when replied_at is not null then 1 else 0 end) replied,
                    sum(case when bounced_at is not null then 1 else 0 end) bounced,
                    sum(case when complained_at is not null then 1 else 0 end) complained
-            FROM sent_messages WHERE status='sent' AND created_at >= ?
+            FROM sent_messages WHERE status='sent' AND created_at >= ?""" + aws_sql + """
             """,
-            (since,),
+            (since, *aws_params),
         ).fetchone()
         per_day = rows(
             conn,
@@ -9295,9 +9295,10 @@ def ses_analytics(period: str = "all", workspace: str = ""):
                    sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened,
                    sum(case when replied_at is not null then 1 else 0 end) replied,
                    sum(case when bounced_at is not null then 1 else 0 end) bounced
-            FROM sent_messages WHERE status='sent' AND created_at >= clockts('-14 days')
+            FROM sent_messages WHERE status='sent' AND created_at >= clockts('-14 days')""" + aws_sql + """
             GROUP BY day ORDER BY day DESC
             """,
+            (*aws_params,),
         )
         queue_stat = dict(conn.execute("SELECT sum(case when status='pending' then 1 else 0 end) pending, sum(case when status='sent' then 1 else 0 end) sent, sum(case when status='failed' then 1 else 0 end) failed, sum(case when status='cancelled' then 1 else 0 end) cancelled FROM send_queue").fetchone())
         per_domain = rows(
@@ -9311,10 +9312,10 @@ def ses_analytics(period: str = "all", workspace: str = ""):
                    sum(case when sm.opened_at is not null and coalesce(sm.bot_open,0)=0 then 1 else 0 end) opened
             FROM sender_accounts sa
             LEFT JOIN sent_messages sm ON sm.sender_account_id=sa.id AND sm.status='sent' AND sm.created_at >= ?
-            WHERE sa.provider='ses'
+            WHERE sa.provider='ses'""" + sas_sql + """
             GROUP BY domain ORDER BY sent DESC
             """,
-            (since,),
+            (since, *sas_params),
         )
         for row in per_domain:
             total = int(row["sent"] or 0)
@@ -9326,8 +9327,9 @@ def ses_analytics(period: str = "all", workspace: str = ""):
                 row["blacklisted_on"] = [r["list_name"] for r in bl_rows]
             except Exception:
                 row["blacklisted_on"] = []
-        step1_sent = conn.execute("SELECT count(*) FROM sent_messages WHERE status='sent' AND coalesce(step_order,1)<=1 AND created_at >= ?", (since,)).fetchone()[0]
-        cls = {(r["classification"] or "unclassified"): r["n"] for r in conn.execute("SELECT classification, count(*) n FROM replies WHERE created_at >= ? GROUP BY classification", (since,))}
+        step1_sent = conn.execute("SELECT count(*) FROM sent_messages WHERE status='sent' AND coalesce(step_order,1)<=1 AND created_at >= ?" + aws_sql, (since, *aws_params)).fetchone()[0]
+        rws_sql, rws_params = workspace_replies_scope(conn, workspace, "account_email")
+        cls = {(r["classification"] or "unclassified"): r["n"] for r in conn.execute("SELECT classification, count(*) n FROM replies WHERE created_at >= ?" + rws_sql + " GROUP BY classification", (since, *rws_params))}
         dnc = conn.execute("SELECT count(*) FROM outreach_leads WHERE status='do_not_contact'").fetchone()[0]
         inbound_new = conn.execute("SELECT count(*) FROM inbound_leads WHERE status='new'").fetchone()[0]
         inbound_total = conn.execute("SELECT count(*) FROM inbound_leads").fetchone()[0]
@@ -9359,9 +9361,10 @@ def ses_analytics(period: str = "all", workspace: str = ""):
                    sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened,
                    sum(case when replied_at is not null then 1 else 0 end) replied,
                    sum(case when bounced_at is not null then 1 else 0 end) bounced
-            FROM sent_messages WHERE status='sent'
+            FROM sent_messages WHERE status='sent'""" + aws_sql + """
             GROUP BY week ORDER BY week DESC LIMIT 8
             """,
+            (*aws_params,),
         )
         for row in per_week:
             total = int(row["sent"] or 0)
@@ -9379,9 +9382,10 @@ def ses_analytics(period: str = "all", workspace: str = ""):
                            sum(case when sm.replied_at is not null then 1 else 0 end) replied,
                            sum(case when sm.bounced_at is not null then 1 else 0 end) bounced
                     FROM sent_messages sm JOIN fmcsa.leads l ON l.dot_number = sm.dot_number
-                    WHERE sm.status='sent'
+                    WHERE sm.status='sent'""" + aws_sql + """
                     GROUP BY state ORDER BY sent DESC LIMIT 12
                     """,
+                    (*aws_params,),
                 )
                 for row in per_state:
                     total = int(row["sent"] or 0)
@@ -9396,9 +9400,10 @@ def ses_analytics(period: str = "all", workspace: str = ""):
                    sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened,
                    sum(case when replied_at is not null then 1 else 0 end) replied,
                    sum(case when bounced_at is not null then 1 else 0 end) bounced
-            FROM sent_messages WHERE status='sent' AND coalesce(step_order,0) < 90
+            FROM sent_messages WHERE status='sent' AND coalesce(step_order,0) < 90""" + aws_sql + """
             GROUP BY step_order ORDER BY step_order
             """,
+            (*aws_params,),
         )
         step_names = {0: "Manual/direct", 1: "Step 1 — cold open", 2: "Step 2 — bump", 3: "Step 3 — close-out"}
         for row in per_step:
@@ -9412,14 +9417,26 @@ def ses_analytics(period: str = "all", workspace: str = ""):
             SELECT substr(created_at,12,2) hour, count(*) sent,
                    sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened,
                    sum(case when replied_at is not null then 1 else 0 end) replied
-            FROM sent_messages WHERE status='sent' GROUP BY hour ORDER BY hour
+            FROM sent_messages WHERE status='sent'""" + aws_sql + """ GROUP BY hour ORDER BY hour
             """,
+            (*aws_params,),
         )
         for row in per_hour:
             t = int(row["sent"] or 0)
             row["open_rate"] = round(100.0 * int(row["opened"] or 0) / t, 1) if t else 0.0
             row["reply_rate"] = round(100.0 * int(row["replied"] or 0) / t, 1) if t else 0.0
-        return {"period": period, "since": since, "per_template": per_template, "per_subject": per_subject, "per_domain_type": per_domain_type, "per_variant": per_variant, "per_identity": per_identity, "totals": dict(totals) if totals else {}, "per_day": per_day, "queue": queue_stat, "per_domain": per_domain, "funnel": funnel, "placement": placement_summary(conn), "per_week": per_week, "per_state": per_state, "per_step": per_step, "per_hour": per_hour}
+        payload = {"period": period, "since": since, "per_template": per_template, "per_subject": per_subject, "per_domain_type": per_domain_type, "per_variant": per_variant, "per_identity": per_identity, "totals": dict(totals) if totals else {}, "per_day": per_day, "queue": queue_stat, "per_domain": per_domain, "funnel": funnel, "placement": placement_summary(conn), "per_week": per_week, "per_state": per_state, "per_step": per_step, "per_hour": per_hour}
+        # tenant-isolation defense in depth (OC-5 adversarial review of the scoping fix):
+        # non-legacy workspaces receive ONLY the surfaces whose queries are verifiably
+        # workspace-scoped. subsidiary surfaces still on global aggregates are stripped
+        # entirely rather than leaked — each returns for a workspace only after its query
+        # is migrated and regression-proven. legacy/aggregate viewers (the operator) keep
+        # the full payload.
+        if not legacy_workspace_view(workspace):
+            scoped_keys = {"period", "since", "per_template", "per_subject", "totals", "per_day", "per_step", "per_domain_type", "per_variant", "per_week", "per_state", "per_hour", "per_identity", "per_domain"}
+            payload = {k: v for k, v in payload.items() if k in scoped_keys}
+            payload["detail"] = "workspace-scoped view: subsidiary aggregate surfaces are hidden until their queries are migrated"
+        return payload
     finally:
         conn.close()
 
@@ -11187,6 +11204,21 @@ def workspace_scope(conn: sqlite3.Connection, workspace_param: str, column: str 
     if wid == 1:
         return f" AND ({column} IN ({placeholders}) OR {column} IS NULL)", ids
     return f" AND {column} IN ({placeholders})", ids
+
+
+def _sender_account_scope(workspace_param: str) -> tuple[str, list]:
+    """scope sender_accounts enumeration by owning workspace — legacy ws1 includes
+    unattributed (NULL workspace_id) accounts, the pre-workspace fleet."""
+    wp = (workspace_param or "").strip()
+    if not wp or wp == "all":
+        return "", []
+    try:
+        wid = int(wp)
+    except Exception:
+        return "", []
+    if wid == 1:
+        return " AND (sa.workspace_id=1 OR sa.workspace_id IS NULL)", []
+    return " AND sa.workspace_id=?", [wid]
 
 def legacy_workspace_view(workspace_param: str) -> bool:
     """True when the requested view is the aggregate or the legacy workspace-1 operation.
