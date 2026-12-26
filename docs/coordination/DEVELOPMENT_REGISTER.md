@@ -31,7 +31,7 @@ Owners: D=Devin · Q=Qwen (shelved — OpenCode not yet operational).
 | P11 modular architecture | ◐ | D | de facto module split + formal boundaries documented (docs/architecture/MODULE_BOUNDARIES.md, PR #43) | enforcement lint (optional) |
 | P12 PostgreSQL migration | ◐ | D | migration design documented with explicit trigger conditions (docs/architecture/POSTGRES_MIGRATION.md, PR #43) | execution when triggers fire — sqlite correct at current scale |
 | P13 enterprise tenant isolation | ◐ | D | workspace isolation verified; RLS n/a on sqlite | row-level security post-P12 |
-| P14 distributed processing | ◐ | D | atomic capacity reservations, durable attempt evidence | transactional outbox, worker leases, fair tenant scheduling |
+| P14 distributed processing | ◐ | D | atomic capacity reservations, durable attempt evidence, fair tenant scheduling (least-served-first, PR #63), outbox visibility browser-verified (PR #64) | transactional outbox, worker leases |
 | P15 infrastructure + cybersecurity | ◐ | D | CI gates, secret scanning, encrypted backups, audit log wired into mutations + activity viewer UI (PR #21/#24/#27 — table collision with authx found by browser verification, fixed) | environment separation |
 
 ## Milestone 4 — Commercial SaaS pilot
@@ -68,3 +68,14 @@ Owners: D=Devin · Q=Qwen (shelved — OpenCode not yet operational).
 - production sending healthy: 666 sends 12-24, zero errors, all attributed
 - cybersecurity pipeline: 200 quality-filtered mega-fleets enrolled biggest-first (First Student 34,955 trucks → J.B. Hunt 25,280 → UPS); cannot send until domains/senders configured — by design
 - large-fleet census: 17,733 carriers 50+ / slices complete except 15-49 band still ingesting
+
+## Dec 25 late — activation-path completion cluster (all merged + deployed)
+
+- PR #59 cyber opt-out regime — the policy decision, confirmed by Stan
+- PR #60 activation gate hardening: postal identity + sequence dispatchability required
+- PR #61 sending enablement — the final deliberate switch (was a dead end: no write path existed)
+- PR #62 empty-email membership hardening (defense in depth; production verified clean)
+- PR #63 fair tenant scheduling — least-served workspace first, no starvation
+- PR #64 outbox visibility — the queue made visible, workspace-scoped, browser-verified
+- weekend timebomb fixed: observability fixture pinned send_weekdays_only=0 (pre-existing master defect)
+

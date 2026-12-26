@@ -707,6 +707,57 @@ def campaign_enrollments_api(campaign_id: int, request: Request, limit: int = 20
         conn.close()
 
 
+@router.post("/api/enrollments/{enrollment_id}/status")
+def enrollment_status_api(enrollment_id: int, request: Request, payload: dict):
+    """Operator control over individual enrollments: pause (dormant, resumable), resume,
+    or close (terminal). closing or pausing also cancels that enrollment's pending queue
+    rows — a paused enrollment must not keep sending what is already staged."""
+    email = actor_email(request)
+    conn = connect()
+    try:
+        from app.workspaces import require_workspace_role
+        enr = conn.execute("SELECT * FROM enrollments WHERE id=?", (enrollment_id,)).fetchone()
+        if not enr:
+            raise HTTPException(status_code=404, detail="enrollment not found")
+        wid = int(enr["workspace_id"])
+        try:
+            require_workspace_role(conn, wid, email, "campaign_manager")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        target = (payload.get("status") or "").strip()
+        if target not in ("paused", "active", "closed"):
+            raise HTTPException(status_code=400, detail="status must be paused, active or closed")
+        ts = now_iso()
+        cancelled = 0
+        if target == "closed":
+            conn.execute(
+                "UPDATE enrollments SET status='closed', close_reason='operator_removed', closed_at=?, updated_at=? WHERE id=? AND status != 'closed'",
+                (ts, ts, enrollment_id),
+            )
+        elif target == "paused":
+            conn.execute(
+                "UPDATE enrollments SET status='paused', updated_at=? WHERE id=? AND status='active'",
+                (ts, enrollment_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE enrollments SET status='active', updated_at=? WHERE id=? AND status='paused'",
+                (ts, enrollment_id),
+            )
+        if target in ("closed", "paused"):
+            cur = conn.execute(
+                "UPDATE send_queue SET status='cancelled', error='enrollment ' || ? || ' by operator', updated_at=? WHERE dot_number=? AND campaign_id=? AND status IN ('pending','processing')",
+                (target, ts, enr["dot_number"], int(enr["campaign_id"])),
+            )
+            cancelled = cur.rowcount if cur.rowcount is not None else 0
+        conn.commit()
+        log_audit(conn, email, f"enrollment.{target}", "enrollment", enrollment_id, workspace_id=wid,
+                  detail={"dot": enr["dot_number"], "queue_cancelled": cancelled})
+        return {"ok": True, "enrollment_id": enrollment_id, "status": target, "queue_cancelled": cancelled}
+    finally:
+        conn.close()
+
+
 @router.get("/api/outbox")
 def outbox_api(request: Request, workspace: int = 0, limit: int = 100):
     """What is about to go out — the queue made visible. workspace-scoped with membership
