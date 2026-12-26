@@ -1,6 +1,7 @@
 {
+  "worker_id": "OC-1",
   "repo": "scaramalac/fmcsa-lead-engine",
-  "model": "deepseek/deepseek-v4.1-flash-free",
+  "model": "opencode/deepseek-v4.1-flash-free",
   "trusted_authors": ["scaramalac"],
   "work_root": "C:/agent-work",
   "timeout_minutes": 45,

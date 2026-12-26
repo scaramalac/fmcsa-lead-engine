@@ -3479,6 +3479,21 @@ def execute_authorized_submission(conn, settings, client, *, recipient: str, sub
         raise DispatchRefused(dec["rule"] + ": " + dec.get("reason", ""))
     if queue_id and submission_already_evidenced(conn, queue_id):
         raise DuplicateSubmissionRefused("prior submission evidence exists for queue row " + str(queue_id))
+    # operator-cancellation race guard: an enrollment paused/closed while its row was
+    # processing flips the row to cancelled mid-flight — the unconditional post-handoff
+    # write would then resurrect it as sent and, worse, the mail would actually go out.
+    # the reservation+handoff below is milliseconds, so rechecking here closes the window
+    # for every human-speed cancellation. cancelled rows must never be submitted by ANY
+    # path; other statuses are legitimate in-flight states on some manual paths.
+    if queue_id:
+        try:
+            qrow = conn.execute("SELECT status FROM send_queue WHERE id=?", (queue_id,)).fetchone()
+            if qrow and qrow["status"] == "cancelled":
+                raise DispatchRefused("operator_cancelled: queue row cancelled while submission was being prepared — no handoff")
+        except DispatchRefused:
+            raise
+        except Exception:
+            pass  # unreadable is not evidence of cancellation; the other guards still hold
     _ensure_logical_id_columns(conn)
     if logical_id:
         # the durable logical identity is authoritative even when no queue row exists (manual
@@ -5218,12 +5233,12 @@ def enqueue_due_enrollment_steps(batch: int = 25) -> dict:
             scheduled = iso_z(datetime.utcnow().replace(microsecond=0) + timedelta(seconds=random.randint(30, 120) + out["enqueued"] * random.randint(15, 40)))
             lid = logical_step_id(dot, seq_id, step_order)
             cur_ins = conn.execute(
-                """INSERT INTO send_queue(dot_number,template_id,sequence_id,step_order,recipient,subject,body,status,scheduled_at,attempts,error,created_at,updated_at,logical_id,sender_account_id,campaign_id)
-                   SELECT ?,?,?,?,?,?,?,'pending',?,0,'',?,?,?,?,?
+                """INSERT INTO send_queue(dot_number,template_id,sequence_id,step_order,recipient,subject,body,status,scheduled_at,attempts,error,created_at,updated_at,logical_id,sender_account_id,campaign_id,enrollment_id)
+                   SELECT ?,?,?,?,?,?,?,'pending',?,0,'',?,?,?,?,?,?
                    WHERE NOT EXISTS (SELECT 1 FROM send_queue sq WHERE sq.logical_id=? AND sq.status IN ('pending','processing','uncertain'))
                      AND NOT EXISTS (SELECT 1 FROM send_attempts sa WHERE sa.logical_id=? AND (sa.outcome='accepted' OR sa.finished_at IS NULL))""",
                 (dot, variant_id, seq_id, step_order, recipient, subject, body, scheduled, ts, ts, lid,
-                 int(decision["sender_account_id"]), int(enr["campaign_id"]), lid, lid),
+                 int(decision["sender_account_id"]), int(enr["campaign_id"]), eid, lid, lid),
             )
             if cur_ins.rowcount < 1:
                 # the logical step already has evidence — repair advancement instead of churning.

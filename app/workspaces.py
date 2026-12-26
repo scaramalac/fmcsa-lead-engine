@@ -104,6 +104,8 @@ WORKSPACE_SCHEMA = [
     "ALTER TABLE campaigns ADD COLUMN workspace_id INTEGER",
     "ALTER TABLE campaign_workspace_link ADD COLUMN audience_min_trucks INTEGER NOT NULL DEFAULT 50",
     "ALTER TABLE campaign_workspace_link ADD COLUMN audience_autofill INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE campaign_workspace_link ADD COLUMN audience_tags_include TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE campaign_workspace_link ADD COLUMN audience_tags_exclude TEXT NOT NULL DEFAULT ''",
     """CREATE TABLE IF NOT EXISTS workspace_migration_log(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         version INTEGER NOT NULL,
@@ -936,6 +938,34 @@ def audience_preview(conn: sqlite3.Connection, campaign_id: int, filters: dict) 
             params.append(max_pu)
     except Exception:
         pass
+    # P17: tag-driven filters — workspace-scoped contact tags narrow the audience.
+    # include: the contact must carry AT LEAST ONE of the include tags; exclude: any
+    # exclude tag removes them. the fill path applies the identical semantics so the
+    # preview never lies about what enrollment would do.
+    ws_id_for_tags = int(link["workspace_id"])
+    # accept either list or comma-string — every caller normalizes identically (fill splits
+    # stored comma-strings; the preview HTTP endpoint passes _clean_tags output verbatim).
+    # iterating a raw string yields characters and silently disables filtering (regression catch).
+    def _as_list(v):
+        if isinstance(v, str):
+            v = v.split(",")
+        return [str(t).strip().lower() for t in (v or []) if str(t).strip()]
+    tags_inc = _as_list(filters.get("tags_include"))
+    tags_exc = _as_list(filters.get("tags_exclude"))
+    try:
+        conn.execute("SELECT 1 FROM contact_tags LIMIT 1")
+        if tags_inc:
+            ph = ",".join("?" for _ in tags_inc)
+            where.append("EXISTS(SELECT 1 FROM contact_tags cti WHERE cti.workspace_id=? AND lower(cti.email)=lower(coalesce(l.email_address,'')) AND lower(cti.tag) IN (" + ph + "))")
+            params.append(ws_id_for_tags)
+            params.extend(tags_inc)
+        if tags_exc:
+            phx = ",".join("?" for _ in tags_exc)
+            where.append("NOT EXISTS(SELECT 1 FROM contact_tags ctx WHERE ctx.workspace_id=? AND lower(ctx.email)=lower(coalesce(l.email_address,'')) AND lower(ctx.tag) IN (" + phx + "))")
+            params.append(ws_id_for_tags)
+            params.extend(tags_exc)
+    except Exception:
+        pass  # tags schema absent in a legacy db — filtering silently inert rather than fatal
     sql = "SELECT l.dot_number, lower(coalesce(l.email_address,'')) em FROM fmcsa.leads l WHERE " + " AND ".join(where) + " LIMIT 50000"
     try:
         rows = conn.execute(sql, params).fetchall()
@@ -1176,8 +1206,17 @@ def wizard_update(conn: sqlite3.Connection, campaign_id: int, actor: str, step: 
         if not statuses:
             errors.append("select at least one of the 11 authority statuses (or Select all)")
         else:
+            def _wiz_tags(v):
+                items = v if isinstance(v, list) else str(v or "").split(",")
+                out = []
+                for t in items:
+                    t = str(t).strip().lower()
+                    if t and len(t) <= 64 and t not in out:
+                        out.append(t)
+                return ",".join(out[:20])
             state["audience"] = {"statuses": statuses, "state": (data.get("state") or "").upper(),
-                                 "min_power_units": data.get("min_power_units"), "max_power_units": data.get("max_power_units")}
+                                 "min_power_units": data.get("min_power_units"), "max_power_units": data.get("max_power_units"),
+                                 "tags_include": _wiz_tags(data.get("tags_include")), "tags_exclude": _wiz_tags(data.get("tags_exclude"))}
     elif step == "templates":
         tids = data.get("template_ids") or []
         if not tids or not all(isinstance(t, int) for t in tids):
@@ -1266,6 +1305,22 @@ def wizard_complete(conn: sqlite3.Connection, campaign_id: int, actor: str, conf
     if confirm_revision != current:
         return {"activated": False, "errors": [f"confirmation mismatch — you confirmed revision {confirm_revision} but current is {current}; review the latest state first"]}
     approve_revision(conn, campaign_id, current, actor)
+    # P17: the wizard's tag audience spec persists onto the link at completion — the fill
+    # path reads it from there, so what the operator configured in the wizard is what the
+    # pipeline actually enrolls. absent tags leave prior spec untouched (re-completion of
+    # an older wizard never silently wipes a spec set through the toggle api).
+    try:
+        wiz_row = conn.execute("SELECT state_json FROM campaign_wizard_state WHERE campaign_id=?", (campaign_id,)).fetchone()
+        state = json.loads((wiz_row["state_json"] if wiz_row else "{}") or "{}")
+        aud = state.get("audience") or {}
+        if "tags_include" in aud or "tags_exclude" in aud:
+            conn.execute(
+                "UPDATE campaign_workspace_link SET audience_tags_include=?, audience_tags_exclude=?, updated_at=? WHERE campaign_id=?",
+                (str(aud.get("tags_include") or ""), str(aud.get("tags_exclude") or ""), now_iso(), campaign_id),
+            )
+            conn.commit()
+    except Exception:
+        pass
     # enrollments created before the sequence existed (pipeline fills run during drafting)
     # inherit the campaign sequence now — without this they would sit undriveable forever.
     camp = conn.execute("SELECT sequence_id FROM campaigns WHERE id=?", (campaign_id,)).fetchone()

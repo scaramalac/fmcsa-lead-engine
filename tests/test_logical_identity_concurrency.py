@@ -283,3 +283,42 @@ def test_manual_submission_path_positive_control(audit, monkeypatch):
     finally:
         conn2.close()
     assert calls == [1], "manual path must succeed unraced"
+
+def test_cancelled_row_never_reaches_provider(prepared):
+    """Operator-cancellation race guard: an enrollment paused/closed mid-flight flips the
+    row to cancelled while the submission is being prepared. the unified primitive must
+    refuse the handoff — a cancelled row is never submitted by any path."""
+    a = prepared
+    row = a.db.execute("SELECT id, dot_number, sequence_id, step_order FROM send_queue LIMIT 1").fetchone()
+    lid = a.s.logical_step_id(row["dot_number"], row["sequence_id"], row["step_order"])
+    # the operator acts while the worker is mid-preparation: row flipped to cancelled
+    a.db.execute("UPDATE send_queue SET status='cancelled' WHERE id=?", (row["id"],))
+    a.db.commit()
+    with pytest.raises(a.s.DispatchRefused) as excinfo:
+        a.s.execute_authorized_submission(
+            a.db, a.s.ses_settings(a.db), None, recipient=EMAIL, subject="s", body="b",
+            dot_number=row["dot_number"], queue_id=row["id"], logical_id=lid)
+    assert "operator_cancelled" in str(excinfo.value), str(excinfo.value)
+    assert a.calls == [], a.calls  # zero provider handoff
+
+
+def test_processing_row_still_submits_after_guard(prepared):
+    """positive control for the guard: a row in legitimate in-flight processing state is
+    NOT refused by the cancellation check — only cancelled rows are."""
+    a = prepared
+    row = a.db.execute("SELECT id, dot_number, sequence_id, step_order FROM send_queue LIMIT 1").fetchone()
+    lid = a.s.logical_step_id(row["dot_number"], row["sequence_id"], row["step_order"])
+    a.db.execute("UPDATE send_queue SET status='processing' WHERE id=?", (row["id"],))
+    a.db.commit()
+    a.s._ensure_logical_id_columns(a.db)
+    # must not raise operator_cancelled — either it submits or it refuses on a DIFFERENT
+    # legitimate ground (permissions etc), never the cancellation guard
+    try:
+        a.s.execute_authorized_submission(
+            a.db, a.s.ses_settings(a.db), None, recipient=EMAIL, subject="s", body="b",
+            dot_number=row["dot_number"], queue_id=row["id"], logical_id=lid)
+    except a.s.DispatchRefused as exc:
+        assert "operator_cancelled" not in str(exc), str(exc)
+    except Exception:
+        pass  # provider/fixture constraints — the assertion that matters is above
+

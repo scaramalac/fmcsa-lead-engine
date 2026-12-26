@@ -4,7 +4,7 @@
 |---|---|
 | Task ID | QWEN-003 |
 | Branch | `qwen/qwen-003-profitability-tests` |
-| Base commit SHA | `82dec36a20af06cd6ecbc27d2d80a49316589a53` |
+| Base commit SHA | `bc1fada604d6511f4d1aacc34af93e0c935eb084` |
 | Files allowed to CREATE | `tests/test_profitability_units.py` |
 | Files allowed to MODIFY | none |
 | Files prohibited | everything else — `app/profitability.py` may NOT be modified even if you find a bug (report it in the PR description instead) |

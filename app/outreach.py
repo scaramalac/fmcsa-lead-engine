@@ -216,6 +216,8 @@ def init_outreach_db() -> None:
             conn.execute("ALTER TABLE send_queue ADD COLUMN sender_account_id INTEGER")
         if "campaign_id" not in queue_columns:
             conn.execute("ALTER TABLE send_queue ADD COLUMN campaign_id INTEGER")
+        if "enrollment_id" not in queue_columns:
+            conn.execute("ALTER TABLE send_queue ADD COLUMN enrollment_id INTEGER")
         lead_cols = {row["name"] for row in conn.execute("PRAGMA table_info(outreach_leads)")}
         lead_migrations = {
             "tags": "ALTER TABLE outreach_leads ADD COLUMN tags TEXT",
@@ -1222,11 +1224,13 @@ def smart_case(name: str) -> str:
     if s.isupper() or s.islower():
         small = {"and", "of", "the", "de", "la", "y", "e"}
         out = []
-        for w in s.split():
+        for idx, w in enumerate(s.split()):
             wl = w.lower().strip(".,")
             if wl in ("llc", "inc", "usa", "us", "ii", "iii", "iv"):
                 out.append(w.upper().strip(".,") + ("." if w.endswith(".") else ""))
-            elif wl in small:
+            elif wl in small and idx > 0:
+                # leading articles stay capitalized — the company name is a proper noun:
+                # "THE BEST OF THE WEST" renders "The Best of the West", never lowercase-leading
                 out.append(w.lower())
             else:
                 out.append(w.capitalize())
