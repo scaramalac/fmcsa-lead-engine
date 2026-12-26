@@ -4174,6 +4174,28 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                 item.update({"status": "suppressed", "note": "recipient suppressed after enqueue — send aborted"})
                 processed.append(item)
                 continue
+            # enrollment-liveness invariant (approval batch item 5): a queue row staged
+            # for a specific enrollment must never dispatch when that enrollment is gone
+            # or no longer active — pause/close/delete must mean the mail never leaves.
+            if claim["enrollment_id"] is not None:
+                try:
+                    enr = conn.execute(
+                        "SELECT status FROM enrollments WHERE id=?", (claim["enrollment_id"],),
+                    ).fetchone()
+                except Exception:
+                    # table missing/unreadable while a row references it: unverifiable —
+                    # the invariant then defaults to never-send rather than crash-looping
+                    enr = "unverifiable"
+                if enr == "unverifiable" or not enr or (enr["status"] or "") != "active":
+                    why = "unverifiable" if enr == "unverifiable" else "missing or inactive"
+                    conn.execute(
+                        "UPDATE send_queue SET status='cancelled',error=? ,updated_at=? WHERE id=?",
+                        (f"enrollment {why} at send time", now_iso(), claim["id"]),
+                    )
+                    conn.commit()
+                    item.update({"status": "cancelled", "note": f"enrollment {why} — send aborted"})
+                    processed.append(item)
+                    continue
             _ensure_schema(conn)
             dup_window = int(get_setting(conn, "duplicate_window_days") or 30)
             dupe_hit = None
