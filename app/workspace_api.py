@@ -1236,8 +1236,10 @@ def workspace_activate_api(workspace_id: int, request: Request):
         if not ws_row:
             raise HTTPException(status_code=404, detail="workspace not found")
         gaps = []
+        # only genuinely usable mailboxes count: a sender row with an empty/whitespace/
+        # malformed address is not sending infrastructure (OC-1 QWEN-049 proof)
         nsenders = int((conn.execute(
-            "SELECT count(*) c FROM sender_accounts WHERE workspace_id=?", (workspace_id,)
+            "SELECT count(*) c FROM sender_accounts WHERE workspace_id=? AND sender_email IS NOT NULL AND trim(sender_email) != '' AND trim(sender_email) LIKE '%@%'", (workspace_id,)
         ).fetchone()["c"]) or 0)
         if nsenders == 0:
             gaps.append({"key": "senders", "detail": "assign at least one sending mailbox first (senders button)"})

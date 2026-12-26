@@ -126,7 +126,6 @@ def test_gate_failures_are_honest_and_not_silent_noops(setup):
     assert (wsrow["postal_address"] or "") == ""
 
 
-@pytest.mark.xfail(strict=True, reason="CONFIRMED defect: workspace_activate_api counts sender rows without validating sender_email is non-empty/usable — empty/whitespace sender rows satisfy the gate; fix required in app/workspace_api.py (tenant-isolation/activation surface)")
 def test_empty_email_sender_defense_blocks_activation(setup):
     """A sender row with empty/whitespace email must NOT satisfy the sender requirement."""
     db = setup["db"]
