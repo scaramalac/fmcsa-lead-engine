@@ -102,7 +102,11 @@ function Invoke-Assignment($issue, $card) {
         git checkout --quiet -b $card.branch $card.base_sha
         if ($LASTEXITCODE -ne 0) { throw "base SHA $($card.base_sha) not found  -  assignment is stale, needs reissue" }
 
-        $promptFile = Join-Path $workDir '.agent-task.md'
+        # the prompt file lives OUTSIDE the repo workdir: anything inside the workdir gets
+        # swept into the agent commit by git add -A and then trips the bridge's own scope
+        # enforcement (live-run catch). the prompt itself travels as a CLI argument; this
+        # file is only a debugging reference.
+        $promptFile = Join-Path $LogDir "$taskId-prompt.md"
         # the issue body IS the prompt  -  but only after trusted-author verification upstream
         Set-Content -Path $promptFile -Value $issue.body
 
