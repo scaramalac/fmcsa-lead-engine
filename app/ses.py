@@ -9118,10 +9118,9 @@ def ses_analytics(period: str = "all", workspace: str = ""):
     since = _period_since(period)
     conn = connect()
     try:
-        if not legacy_workspace_view(workspace):
-            return {"totals": {}, "queue": {}, "funnel": {}, "per_template": [], "per_subject": [],
-                    "per_domain": [], "by_step": [], "by_state": [], "weekly": [], "by_hour": [],
-                    "workspace_empty": True, "period": period}
+        # every sent_messages surface in this endpoint is sender-attributed and scoped below —
+        # each workspace sees its own analytics. (the legacy honest-empty gate predates
+        # row-level attribution on these surfaces.)
         aws_sql, aws_params = workspace_scope(conn, workspace)
         per_template = rows(
             conn,
@@ -9284,9 +9283,9 @@ def ses_analytics(period: str = "all", workspace: str = ""):
                    sum(case when replied_at is not null then 1 else 0 end) replied,
                    sum(case when bounced_at is not null then 1 else 0 end) bounced,
                    sum(case when complained_at is not null then 1 else 0 end) complained
-            FROM sent_messages WHERE status='sent' AND created_at >= ?
+            FROM sent_messages WHERE status='sent' AND created_at >= ?""" + aws_sql + """
             """,
-            (since,),
+            (since, *aws_params),
         ).fetchone()
         per_day = rows(
             conn,
@@ -9295,9 +9294,10 @@ def ses_analytics(period: str = "all", workspace: str = ""):
                    sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened,
                    sum(case when replied_at is not null then 1 else 0 end) replied,
                    sum(case when bounced_at is not null then 1 else 0 end) bounced
-            FROM sent_messages WHERE status='sent' AND created_at >= clockts('-14 days')
+            FROM sent_messages WHERE status='sent' AND created_at >= clockts('-14 days')""" + aws_sql + """
             GROUP BY day ORDER BY day DESC
             """,
+            (*aws_params,),
         )
         queue_stat = dict(conn.execute("SELECT sum(case when status='pending' then 1 else 0 end) pending, sum(case when status='sent' then 1 else 0 end) sent, sum(case when status='failed' then 1 else 0 end) failed, sum(case when status='cancelled' then 1 else 0 end) cancelled FROM send_queue").fetchone())
         per_domain = rows(
@@ -9327,7 +9327,8 @@ def ses_analytics(period: str = "all", workspace: str = ""):
             except Exception:
                 row["blacklisted_on"] = []
         step1_sent = conn.execute("SELECT count(*) FROM sent_messages WHERE status='sent' AND coalesce(step_order,1)<=1 AND created_at >= ?", (since,)).fetchone()[0]
-        cls = {(r["classification"] or "unclassified"): r["n"] for r in conn.execute("SELECT classification, count(*) n FROM replies WHERE created_at >= ? GROUP BY classification", (since,))}
+        rws_sql, rws_params = workspace_replies_scope(conn, workspace, "account_email")
+        cls = {(r["classification"] or "unclassified"): r["n"] for r in conn.execute("SELECT classification, count(*) n FROM replies WHERE created_at >= ?" + rws_sql + " GROUP BY classification", (since, *rws_params))}
         dnc = conn.execute("SELECT count(*) FROM outreach_leads WHERE status='do_not_contact'").fetchone()[0]
         inbound_new = conn.execute("SELECT count(*) FROM inbound_leads WHERE status='new'").fetchone()[0]
         inbound_total = conn.execute("SELECT count(*) FROM inbound_leads").fetchone()[0]
@@ -9396,9 +9397,10 @@ def ses_analytics(period: str = "all", workspace: str = ""):
                    sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened,
                    sum(case when replied_at is not null then 1 else 0 end) replied,
                    sum(case when bounced_at is not null then 1 else 0 end) bounced
-            FROM sent_messages WHERE status='sent' AND coalesce(step_order,0) < 90
+            FROM sent_messages WHERE status='sent' AND coalesce(step_order,0) < 90""" + aws_sql + """
             GROUP BY step_order ORDER BY step_order
             """,
+            (*aws_params,),
         )
         step_names = {0: "Manual/direct", 1: "Step 1 — cold open", 2: "Step 2 — bump", 3: "Step 3 — close-out"}
         for row in per_step:
