@@ -68,3 +68,6 @@ All three gated code items are now draft PRs, rebased onto current master, full-
 - **Item 4 (tenant scoping)**: PR #122 — strengthened twice after OC-5's adversarial review; whitelist + migrated surfaces; merge order #122 → then #119 turns green → merge #119
 - **Item 5 (orphan dispatch)**: PR #129 — xfail discipline forced its own removal as designed
 A single "approve all" or item-by-item approvals execute in minutes.
+
+
+_Merge rehearsal 4:30pm PST: #122 + #119 combined on master = 946 passed, 1 skipped, 1 xfailed — the coordinated sequence is proven end-to-end._
