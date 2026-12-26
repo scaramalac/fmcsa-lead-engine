@@ -1,10 +1,10 @@
-# Local Agent Guide — Qwen/OpenCode on Windows
+# Local Agent Guide — DeepSeek/OpenCode on Windows
 
 How Stan's local AI environment fits into development of this repository.
 
 ## Environment
 
-- Ollama (local inference, no per-token cost) serving Qwen3 27B
+- OpenCode Desktop (local inference, no per-token cost) serving DeepSeek3 27B
 - OpenCode — autonomous coding agent driving the model
 - Windows 11, PowerShell
 - GitHub — the ONLY coordination channel between agents

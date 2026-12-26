@@ -8,7 +8,7 @@ Read this file fully before writing any code.
 | agent | role |
 |---|---|
 | Devin (cloud) | lead architect, integration manager, final technical reviewer |
-| Qwen/OpenCode (Stan's local Windows machine) | delegated implementation tasks — see docs/ai-development/TASK_QUEUE.md |
+| DeepSeek via OpenCode Desktop (Stan's local Windows machine) | delegated implementation tasks — see docs/ai-development/TASK_QUEUE.md; pickup is automated through scripts/agent-bridge |
 
 ## Non-negotiable production protections
 
