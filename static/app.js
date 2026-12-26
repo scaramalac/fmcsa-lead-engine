@@ -4626,7 +4626,8 @@ window._studioRender = async function() {
       + '<div class="studio-field" style="display:flex;gap:10px">'
       + '<span style="flex:1"><label>Require tags (optional)</label><input id="wizTagsInc" class="studio-input" placeholder="warm, opened-no-reply" value="' + esc(String(st.data.tags_include || '')) + '"></span>'
       + '<span style="flex:1"><label>Exclude tags (optional)</label><input id="wizTagsExc" class="studio-input" placeholder="bad-fit, do-not-contact" value="' + esc(String(st.data.tags_exclude || '')) + '"></span></div>'
-      + '<div class="muted" style="font-size:11px">Cybersecurity audience: set min trucks to 50. Require tags = contact must carry at least one; exclude tags = any match drops them. Preview and fill apply identical semantics.</div>';
+      + '<div class="muted" style="font-size:11px">Cybersecurity audience: set min trucks to 50. Require tags = contact must carry at least one; exclude tags = any match drops them. Preview and fill apply identical semantics.</div>'
+      + '<div id="wizTagPanel" style="margin-top:10px"></div>';
   } else if (stepKey === 'templates') {
     body = '<div class="studio-field"><label>Sequence templates</label><div id="wizTemplates" class="studio-list">loading…</div></div>';
   } else if (stepKey === 'route') {
@@ -4649,6 +4650,7 @@ window._studioRender = async function() {
        ? '<button class="button primary" onclick="window._studioNext()">save &amp; continue →</button>'
        : '')
     + '</div></div>';
+  if (stepKey === 'audience') window._studioLoadTagPanel();
   if (stepKey === 'templates') window._studioLoadTemplates();
   if (stepKey === 'route') window._studioLoadSenders();
   if (stepKey === 'review') window._studioLoadReview();
@@ -4656,6 +4658,32 @@ window._studioRender = async function() {
   if (allBox) allBox.onchange = function() {
     document.querySelectorAll('.wiz-status').forEach(cb => { cb.checked = allBox.checked; });
   };
+};
+
+window._studioLoadTagPanel = async function() {
+  const host = document.getElementById('wizTagPanel');
+  if (!host || typeof renderAudienceFilterPanel !== 'function') return;
+  const wid = currentWorkspaceId();
+  if (!wid) return;
+  let tags = [];
+  try {
+    const res = await fetchJson('/api/workspaces/' + wid + '/tags');
+    tags = (res.tags || []).map(t => t.tag).filter(Boolean);
+  } catch (e) { tags = []; }
+  if (!tags.length) return;
+  const st = window._wizardState;
+  const split = v => String(v || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+  renderAudienceFilterPanel(host, {
+    available_tags: tags,
+    selected_include: split(st && st.data.tags_include),
+    selected_exclude: split(st && st.data.tags_exclude),
+    on_change: function(sel) {
+      const inc = document.getElementById('wizTagsInc');
+      const exc = document.getElementById('wizTagsExc');
+      if (inc) inc.value = sel.tags_include;
+      if (exc) exc.value = sel.tags_exclude;
+    }
+  });
 };
 
 window._studioClose = function(opts) {
