@@ -8896,27 +8896,60 @@ def reply_conversation(reply_id: int, workspace: str = ""):
             visible = conn.execute("SELECT 1 FROM replies WHERE id=?" + rws_sql, (reply_id, *rws_params)).fetchone()
             if not visible:
                 raise HTTPException(404, "reply not found")
+        # the CONTENT must be scoped too, not just the anchor: a shared dot_number across
+        # workspaces would otherwise expose the other tenant's thread (OC-5 adversarial
+        # finding). outbound content scopes through the workspace's sender accounts —
+        # workspace 1 also owns legacy unpinned rows (sender_account_id NULL).
+        scoped = bool(rws_sql)
+        wp_clean = (workspace or "").strip()
+        if scoped:
+            try:
+                wid_c = int(wp_clean)
+            except Exception:
+                wid_c = -1
+            try:
+                sa_rows = conn.execute("SELECT id FROM sender_accounts WHERE workspace_id=?", (wid_c,)).fetchall()
+                sa_ids = [int(r[0]) for r in sa_rows]
+            except Exception:
+                sa_ids = []
+            if wid_c == 1:
+                null_sql = " OR sender_account_id IS NULL"
+            else:
+                null_sql = ""
+            if sa_ids:
+                sa_ph = ",".join(["?"] * len(sa_ids))
+                sent_scope_sql = f" AND (sender_account_id IN ({sa_ph}){null_sql})"
+                sent_scope_params = sa_ids
+            else:
+                sent_scope_sql = " AND 1=0" if not null_sql else " AND (sender_account_id IS NULL)"
+                sent_scope_params = []
+        else:
+            sent_scope_sql, sent_scope_params = "", []
         sent = rows(
             conn,
-            "SELECT id, subject, body, created_at, step_order FROM sent_messages WHERE dot_number=? AND status='sent' ORDER BY created_at ASC LIMIT 100",
-            (reply["dot_number"],),
+            "SELECT id, subject, body, created_at, step_order FROM sent_messages WHERE dot_number=? AND status='sent'" + sent_scope_sql + " ORDER BY created_at ASC LIMIT 100",
+            (reply["dot_number"], *sent_scope_params),
         )
         inbound = rows(
             conn,
-            "SELECT id, sender, subject, body, snippet, created_at FROM replies WHERE dot_number=? ORDER BY created_at ASC LIMIT 100",
-            (reply["dot_number"],),
+            "SELECT id, sender, subject, body, snippet, created_at FROM replies WHERE dot_number=? AND id>=0" + rws_sql + " ORDER BY created_at ASC LIMIT 100",
+            (reply["dot_number"], *rws_params),
         )
         messages: list[dict[str, Any]] = []
         for sm in sent:
             messages.append({"direction": "out", "subject": sm["subject"], "body": sm["body"], "created_at": sm["created_at"], "step_order": sm["step_order"], "sender": "you"})
         for rp in inbound:
             messages.append({"direction": "in", "subject": rp["subject"], "body": rp["body"] or rp["snippet"], "created_at": rp["created_at"], "sender": rp["sender"]})
-        try:
-            ensure_sms_schema(conn)
-            for sms in rows(conn, "SELECT direction, body, created_at FROM lead_sms WHERE dot_number=? ORDER BY created_at ASC LIMIT 100", (reply["dot_number"],)):
-                messages.append({"direction": sms["direction"], "subject": "SMS", "body": sms["body"], "created_at": sms["created_at"], "sender": "you (sms)" if sms["direction"] == "out" else reply["sender"], "channel": "sms"})
-        except Exception:
-            pass
+        # SMS rows carry no workspace attribution in the schema (lead_sms links by phone only);
+        # until lead-level attribution lands they are shown ONLY in the aggregate/legacy view —
+        # never in a tenant-scoped view where they could belong to another business.
+        if not scoped:
+            try:
+                ensure_sms_schema(conn)
+                for sms in rows(conn, "SELECT direction, body, created_at FROM lead_sms WHERE dot_number=? ORDER BY created_at ASC LIMIT 100", (reply["dot_number"],)):
+                    messages.append({"direction": sms["direction"], "subject": "SMS", "body": sms["body"], "created_at": sms["created_at"], "sender": "you (sms)" if sms["direction"] == "out" else reply["sender"], "channel": "sms"})
+            except Exception:
+                pass
         messages.sort(key=lambda m: m.get("created_at") or "")
         return {"messages": messages, "reply": {"subject": reply["subject"], "body": reply["body"], "created_at": reply["created_at"], "from_email": reply["sender"]}}
     finally:
@@ -11302,14 +11335,16 @@ def legacy_workspace_view(workspace_param: str) -> bool:
 def workspace_replies_scope(conn: sqlite3.Connection, workspace_param: str, column: str = "account_email") -> tuple[str, list]:
     """Multi-workspace data separation for the inbound mailbox: replies are attributed
     by the mailbox identity they arrived at (account_email). Workspace 1 is the legacy
-    truck-provider operation; any workspace with no sender mailboxes matches nothing."""
+    truck-provider operation — legacy rows predate mailbox attribution, so NULL account_email
+    is included for workspace 1 only. A non-empty unparseable workspace parameter fails
+    CLOSED (OC-5 adversarial finding: garbage input previously fell through to aggregate)."""
     wp = (workspace_param or "").strip()
     if not wp or wp == "all":
         return "", []
     try:
         wid = int(wp)
     except Exception:
-        return "", []
+        return " AND 1=0", []
     try:
         emails = [str(r[0]).lower() for r in conn.execute("SELECT sender_email FROM sender_accounts WHERE workspace_id=?", (wid,)).fetchall() if r[0]]
     except Exception:
@@ -11317,6 +11352,8 @@ def workspace_replies_scope(conn: sqlite3.Connection, workspace_param: str, colu
     if not emails:
         return " AND 1=0", []
     ph = ",".join(["?"] * len(emails))
+    if wid == 1:
+        return f" AND (lower({column}) IN ({ph}) OR {column} IS NULL)", emails
     return f" AND lower({column}) IN ({ph})", emails
 
 @router.get("/api/ses/period-stats")
