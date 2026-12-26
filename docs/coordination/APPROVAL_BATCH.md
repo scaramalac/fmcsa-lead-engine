@@ -60,3 +60,11 @@ OC-5's independent review found: (a) follow-up replies never reopen SLA windows 
 
 ## Item 4 update — scoping fix strengthened twice since first staging
 OC-5's adversarial review proved the first version partial; the branch now (a) strips every unverifiably-scoped surface for non-legacy workspaces (whitelist expansion pattern — safe state is the default), and (b) migrates per_domain_type/per_variant/per_week/per_state/per_hour/step1_sent onto proper scoping. Remaining stripped surfaces (funnel, queue counts, placement, per_identity, per_domain) return for non-legacy only after their deeper migrations. OC-1's strict leak tests pass 4/4 against the branch. When you approve item 4, merge order: #122 first, then #119 goes green and merges.
+
+
+## Current state — everything staged for one-word approvals (2026-12-26 3:45pm PST)
+All three gated code items are now draft PRs, rebased onto current master, full-suite green, independently verified:
+- **Item 2 (timezone)**: PR #133 — characterization tests inverted to assert corrected semantics; naive=business-local semantic confirmed against the test corpus
+- **Item 4 (tenant scoping)**: PR #122 — strengthened twice after OC-5's adversarial review; whitelist + migrated surfaces; merge order #122 → then #119 turns green → merge #119
+- **Item 5 (orphan dispatch)**: PR #129 — xfail discipline forced its own removal as designed
+A single "approve all" or item-by-item approvals execute in minutes.
