@@ -72,7 +72,7 @@ def main() -> int:
     logger.info("compute_allocation_plan: %.2fs over %s registry rows", t1 - t0, f"{n:,}")
     logger.info("  target=%s passes=%s inventory=%s", plan.get("target"), len(plan.get("passes", [])), f"{sum(plan.get('inventory', {}).values()):,}")
     if t1 - t0 > 10:
-        logger.error("BENCHMARK FAIL: planner exceeds 10s at 100k rows - index work needed before production scale")
+        logger.error("BENCHMARK FAIL: planner exceeds 10s at 100k rows — index work needed before production scale")
         return 1
     logger.info("BENCHMARK PASS")
     return 0
