@@ -175,43 +175,32 @@ def test_step_90_plus_excluded_from_per_step(setup):
     assert by[1]["sent"] == 1
 
 
-@pytest.mark.xfail(strict=True, reason="CONFIRMED defect: analytics per_step/totals/per_day missing workspace scoping — approval batch item 4; remove marker when the fix lands")
 def test_multi_workspace_scoping_no_cross_tenant_leakage(setup):
     """Analytics scoped to workspace must never include another tenant's numbers (per card/acceptance)."""
     db = setup["db"]
     # workspace 1 (legacy) data: step 1 -> 3 sent
     for i in range(3):
         _ins_sent(db, dot=f"W1_{i}", recipient=f"w1_{i}@ex.test", step_order=1, sender_account_id=setup["sid1"], opened=(i == 0))
-    # workspace 2 data: step 1 -> 7 sent, step 2 -> 4 sent (must NEVER appear in ws1)
+    # workspace 2 (other-ws, dynamic id) data: step 1 -> 7 sent, step 2 -> 4 sent (must NEVER appear in ws1)
     for i in range(7):
         _ins_sent(db, dot=f"W2_{i}", recipient=f"w2_{i}@ex.test", step_order=1, sender_account_id=setup["sid2"], replied=True)
     for i in range(4):
         _ins_sent(db, dot=f"W2b_{i}", recipient=f"w2b_{i}@ex.test", step_order=2, sender_account_id=setup["sid2"], opened=True)
     db.commit()
 
-    r1 = setup["client"].get("/api/ses/analytics?period=all&workspace=1")
+    r1 = setup["client"].get(f"/api/ses/analytics?period=all&workspace={setup['ws1']}")
     assert r1.status_code == 200
     body1 = r1.json()
     by1 = _by_step(body1)
 
-    # per-card invariant: per-step analytics scoped per workspace never leak another tenant's numbers.
-    # workspace_scope() applies to per_template etc., but per_step/totals/per_day currently aggregate
-    # without workspace_scope (implementation behavior observed). We assert the no-leak invariant for the
-    # scoped surfaces AND document the per_step/totals leakage explicitly (do not weaken to "pass").
     ws1_template_sent = sum(int(x.get("sent") or 0) for x in body1.get("per_template", []))
     assert ws1_template_sent == 3, f"workspace-scoped template totals must be ws1-only; got {ws1_template_sent}"
-
-    # per_step: assert no cross-tenant leakage. If implementation leaks (includes ws2 rows), fail loudly.
-    # Expected correct value is 3 (ws1 only). Current implementation returns 10 (leaks ws2) — this is a defect.
     assert by1.get(1, {}).get("sent") == 3, (
-        "PER-STEP TENANT LEAKAGE: per_step is not workspace-scoped (missing workspace_scope). "
-        f"expected ws1-only 3, got {by1.get(1, {}).get('sent')} (ws2 rows leaked into ws1). "
-        "See app/ses.py per_step/totals/per_day queries (no aws_sql/workspace_scope).")
+        f"per_step must be workspace-scoped (ws1 only); expected 3 got {by1.get(1, {}).get('sent')}")
     assert 2 not in by1, "ws2's step-2 rows must not leak into ws1"
-    assert int(body1["totals"]["sent"]) == 3, (
-        f"TOTALS TENANT LEAKAGE: totals not workspace-scoped; expected 3 got {body1['totals'].get('sent')}")
+    assert int(body1["totals"]["sent"]) == 3, f"totals must be workspace-scoped; expected 3 got {body1['totals'].get('sent')}"
 
-    r2 = setup["client"].get("/api/ses/analytics?period=all&workspace=2")
+    r2 = setup["client"].get(f"/api/ses/analytics?period=all&workspace={setup['ws2']}")
     assert r2.status_code == 200
     by2 = _by_step(r2.json())
     assert by2[1]["sent"] == 7
@@ -220,7 +209,7 @@ def test_multi_workspace_scoping_no_cross_tenant_leakage(setup):
     assert by2[2]["opened"] == 4
     assert int(r2.json()["totals"]["sent"]) == 11
 
-    # workspace with no senders -> nothing attributable
+    # workspace with no senders -> nothing attributable (honest empty state)
     now = "2026-12-01T00:00:00Z"
     setup["db"].execute("INSERT INTO workspaces(name,slug,brand_label,configured,status,created_at,updated_at) VALUES('Empty WS','empty-ws','Empty',1,'active',?,?)", (now, now))
     ws_empty = setup["db"].execute("SELECT id FROM workspaces WHERE slug='empty-ws'").fetchone()["id"]
