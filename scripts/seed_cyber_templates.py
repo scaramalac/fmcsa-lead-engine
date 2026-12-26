@@ -6,9 +6,12 @@ or staff awareness conversation; NEVER imply the carrier was scanned, compromise
 or has a known security issue. These are drafts for operator review — the workspace
 is disabled and nothing can send regardless.
 """
+import logging
 import sqlite3
 import sys
 from datetime import datetime, timezone
+
+logger = logging.getLogger(__name__)
 
 DB = "/home/ubuntu/fmcsa-lead-engine/data/outreach.db"
 
@@ -59,11 +62,14 @@ Either way, all the best for the season.
 
 
 def main():
+    if "--help" in sys.argv or "-h" in sys.argv:
+        print("Usage: python seed_cyber_templates.py  # seed draft cyber templates")
+        return
     conn = sqlite3.connect(DB)
     conn.row_factory = sqlite3.Row
     ws = conn.execute("SELECT id FROM workspaces WHERE slug='cybersecurity'").fetchone()
     if not ws:
-        print("cybersecurity workspace not found — aborting")
+        logger.error("cybersecurity workspace not found - aborting")
         sys.exit(1)
     wsid = ws["id"]
     ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -81,12 +87,13 @@ def main():
         )
         created += 1
     conn.commit()
-    print(f"created {created}, skipped {skipped} (already existed)")
+    logger.info("created %s, skipped %s (already existed)", created, skipped)
     rows = conn.execute("SELECT id, name FROM templates WHERE workspace_id=? ORDER BY id", (wsid,)).fetchall()
     for r in rows:
-        print(f"  #{r['id']}: {r['name']}")
+        logger.info("  #%s: %s", r["id"], r["name"])
     conn.close()
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     main()
