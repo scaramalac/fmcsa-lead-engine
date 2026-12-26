@@ -49,3 +49,10 @@ helper to three queries) but touches the tenant-isolation surface = your explici
 approval required. A ready-to-merge fix branch will be prepared so approval-to-fix is
 minutes. Regression proof: tests/test_funnel_analytics.py::test_multi_workspace_scoping_no_cross_tenant_leakage
 (currently xfail-marked strict pending the fix — assertion itself never weakened).
+
+
+## Item 5 — PROVEN INVARIANT VIOLATION: orphaned queue rows dispatch (sending logic — approval required)
+OC-7 proved with a synthetic repro: a pending `send_queue` row whose enrollment was hard-deleted **still dispatches to the provider** — `process_send_queue` never verifies enrollment existence/liveness before `execute_authorized_submission`. Decided contract: at dispatch time, if `enrollment_id` is present and the enrollment is missing or not `active`, the row is cancelled, never sent. OC-7's xfail(strict) regression test documenting the desired behavior lands in QWEN-024; the fix itself is sending logic and requires your explicit approval. Today no production path hard-deletes enrollments (close is a terminal status update), so exposure is latent not live — but the invariant belongs in the dispatch layer regardless.
+
+## Item 6 — SLA inbox followup findings (post-merge review of merged PR #106, no approval needed — informational)
+OC-5's independent review found: (a) follow-up replies never reopen SLA windows — first-response SLA is computed per sender globally, so repeat contacts stay 'met' forever; (b) N+1 query shape — ~1 query per inbox contact, needs index + aggregation work before large inboxes; (c) legacy replies with NULL account_email are invisible to workspace-1 SLA scoping (inconsistent with workspace_scope's NULL-inclusive legacy handling). All three are queued as followup work; none affect correctness of the merged single-reply cases.
