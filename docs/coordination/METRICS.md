@@ -149,3 +149,9 @@ per the directive "test before claiming automation":
 - Deployed d07b205. Suite: 1004 passed, 1 skipped — crossed 1000 tests.
 - Model failover validated: OC-8 wedged on iceman, productive on nemotron-3.5-lightning-free. oc.py registry hardened (Windows locking retries; delete-idempotency bug found — manual key removal required).
 - Round-9 assigned to all 8 workers.
+
+## 2026-12-26 20:30 PST fourth deploy — version history live
+- #153 version-history editor integration merged after browser verification (6/6 items pass; Active-badge defect found+fixed pre-merge). Deployed a52a20f. Suite 1035 passed.
+- Round-9 worker PRs all merged: #148 personalization, #149 unsaved-guard component, #150 DST transitions (boundary-exact 23-hour-day proofs), #151 bot-click filtering, #152 weekly/state aggregation.
+- Velocity milestone: 5 round-9 PRs delivered+reviewed+merged+deployed in ~75 minutes.
+- OC-8 failover validated: completed QWEN-029 opportunity pipeline on nemotron — but claimed-push missing on remote; verification discipline caught it, re-push instructed.
