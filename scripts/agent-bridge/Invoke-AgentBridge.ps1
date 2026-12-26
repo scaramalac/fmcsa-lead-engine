@@ -294,13 +294,18 @@ do {
                     # bounded retries: release the claim so the next poll retries, up to 3
                     # attempts per worker per issue. exhausted attempts stay claimed +
                     # escalate instead of looping forever (directive: bounded retries).
+                    # PS 5.1 compatible attempt counter: ConvertFrom-Json -AsHashtable is PS6+.
                     $attemptFile = Join-Path $StateDir ((Get-WorkerId $Config) + '-attempts.json')
                     $attempts = @{}
-                    if (Test-Path $attemptFile) { try { ($attempts = (Get-Content $attemptFile -Raw | ConvertFrom-Json -AsHashtable)) } catch { $attempts = @{} } }
-                    if (-not $attempts) { $attempts = @{} }
+                    if (Test-Path $attemptFile) {
+                        try {
+                            $loaded = Get-Content $attemptFile -Raw | ConvertFrom-Json
+                            foreach ($prop in $loaded.PSObject.Properties) { $attempts[$prop.Name] = [int]$prop.Value }
+                        } catch { $attempts = @{} }
+                    }
                     $key = [string]$issue.number
                     $n = 0
-                    if ($attempts -and $attempts.ContainsKey($key)) { $n = [int]$attempts[$key] }
+                    if ($attempts.ContainsKey($key)) { $n = [int]$attempts[$key] }
                     $n++
                     $attempts[$key] = $n
                     New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
