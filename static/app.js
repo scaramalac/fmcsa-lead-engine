@@ -995,10 +995,25 @@ function renderStepRows() {
       <span class="step-wait">day${Number(step.delay_days) === 1 ? '' : 's'}, then send</span>
       <select class="step-template">${emailTemplateOptions(step.template_id)}</select>
       <select class="step-template-b" title="Optional B variant for A/B testing">${emailTemplateOptions(step.template_b_id, '— no B variant —')}</select>
-      <button type="button" class="step-remove" title="Remove step">×</button>
+      <button type="button" class="step-up" title="Move step up" aria-label="Move step ${i + 1} up" ${i === 0 ? 'disabled' : ''}>↑</button>
+      <button type="button" class="step-down" title="Move step down" aria-label="Move step ${i + 1} down" ${i === steps.length - 1 ? 'disabled' : ''}>↓</button>
+      <button type="button" class="step-remove" title="Remove step" aria-label="Remove step ${i + 1}">×</button>
     </div>`).join('') || '<div class="empty">No steps yet — click "+ Add step".</div>';
   els.stepRows.querySelectorAll('.step-row').forEach(row => {
     row.querySelectorAll('input,select').forEach(input => input.addEventListener('change', syncStepsFromRows));
+    const moveStep = (delta) => {
+      syncStepsFromRows();
+      const steps = readStepsJson();
+      const from = Number(row.dataset.stepIndex);
+      const to = from + delta;
+      if (to < 0 || to >= steps.length) return;
+      const [moved] = steps.splice(from, 1);
+      steps.splice(to, 0, moved);
+      els.sequenceSteps.value = JSON.stringify(steps, null, 2);
+      renderStepRows();
+    };
+    row.querySelector('.step-up').addEventListener('click', () => moveStep(-1));
+    row.querySelector('.step-down').addEventListener('click', () => moveStep(1));
     row.querySelector('.step-remove').addEventListener('click', () => {
       const steps = readStepsJson();
       steps.splice(Number(row.dataset.stepIndex), 1);
