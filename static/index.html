@@ -32,7 +32,7 @@
       </div>
       <div class="top-actions">
         <div class="gsearch-wrap"><input id="globalSearch" type="search" placeholder="Search company, DOT, MC, email, phone…" autocomplete="off" aria-label="Search company, DOT, MC, email, phone" /><div id="globalSearchResults" class="gsearch-results hidden"></div></div>
-        <button id="themeToggle" title="Toggle dark mode" type="button">🌙</button>
+        <button id="themeToggle" title="Toggle dark mode" type="button" aria-label="Toggle dark mode">🌙</button>
         <div class="notif-wrap"><button id="notifBell" class="notif-bell" type="button" aria-label="Notifications">🔔<span id="notifBadge" class="notif-badge hidden"></span></button><div id="notifPanel" class="notif-panel hidden"></div></div>
       </div>
     </header>
@@ -486,7 +486,7 @@
       <div class="crm-panel inbox-panel">
         <div class="section-header">
           <div><h2>Inbox</h2><p>Carrier replies across all sender inboxes. Sequences pause automatically when a reply arrives.</p></div>
-          <div class="section-actions"><button id="pollInboxBtn2" class="button secondary" type="button">Check inbox now</button><button id="kbdHelpBtn" class="button ghost" type="button" title="Keyboard shortcuts">?</button></div>
+          <div class="section-actions"><button id="pollInboxBtn2" class="button secondary" type="button">Check inbox now</button><button id="kbdHelpBtn" class="button ghost" type="button" title="Keyboard shortcuts" aria-label="Keyboard shortcuts">?</button></div>
         </div>
         <div class="inbox-filters" id="inboxFilters">
           <button class="inbox-filter active" data-filter="needs">Needs reply <span class="fc" data-fc="needs"></span></button>
@@ -755,10 +755,10 @@
 
   <div class="drawer-backdrop" id="drawerBackdrop"></div>
   <aside class="detail-drawer" id="detailDrawer">
-    <button class="drawer-close" id="drawerClose">×</button>
+    <button class="drawer-close" id="drawerClose" aria-label="Close details">×</button>
     <div id="detailContent" class="detail-content"></div>
     <div id="onboardBlock" class="drawer-section" style="display:none;padding:10px;border-top:1px solid var(--border,#333)">
-      <h4 style="margin:4px 0">Onboarding</h4>
+      <h3 style="margin:4px 0">Onboarding</h3>
       <div class="onboard-checks" style="font-size:13px">
         <label><input type="checkbox" id="obAgreementSent" aria-label="Ob agreement sent"> Agreement sent</label>
         <label><input type="checkbox" id="obAgreementSigned" aria-label="Ob agreement signed"> Agreement signed</label>
@@ -781,7 +781,7 @@
     </div>
     <div class="modal hidden" id="importModal">
       <div class="modal-card" style="max-width:620px">
-        <div class="modal-head"><h3>Import leads</h3><button type="button" class="modal-close" data-close="importModal">×</button></div>
+        <div class="modal-head"><h3>Import leads</h3><button type="button" class="modal-close" data-close="importModal" aria-label="Close import dialog">×</button></div>
         <p class="help-text">Paste CSV or upload a file. Columns: <strong>email, company, officer/first name, phone, state</strong> — only email is required. A header row is auto-detected. Duplicates, invalid addresses, and blocklisted entries are skipped. Imported leads enter the main funnel as queued.</p>
         <input type="file" id="importFile" accept=".csv,.txt" style="margin-bottom:10px" aria-label="Import file" />
         <textarea id="importText" rows="9" placeholder="email,company,officer,phone,state&#10;john@abchauling.com,ABC Hauling,John Smith,5551234567,IL" style="width:100%" aria-label="email,company,officer,phone,state&#10;john@abchauling.com,ABC Hauling,John Smith,5551234567,IL"></textarea>
