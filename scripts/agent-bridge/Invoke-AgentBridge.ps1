@@ -52,8 +52,8 @@ function Test-TrustedAuthor([string]$login) {
 function Get-ReadyIssues {
     # open issues carrying agent-ready but NOT agent-claimed  -  JSON array
     $raw = gh issue list --repo $Config.repo --label agent-ready --state open --json number,title,author,labels,body --limit 20
-    $issues = $raw | ConvertFrom-Json
-    return ,@($issues | Where-Object { -not ($_.labels.name -contains 'agent-claimed') })
+    $issues = @($raw | ConvertFrom-Json)
+    $issues | Where-Object { -not ($_.labels.name -contains 'agent-claimed') }
 }
 
 function Claim-Issue([int]$number) {
@@ -61,7 +61,7 @@ function Claim-Issue([int]$number) {
     if ($DryRun) { return $true }
     gh issue edit $number --repo $Config.repo --add-label agent-claimed | Out-Null
     Start-Sleep -Seconds 2
-    $check = gh issue view $number --repo $Config.repo --json labels | ConvertFrom-Json
+    $check = (gh issue view $number --repo $Config.repo --json labels | Out-String) | ConvertFrom-Json
     return ($check.labels.name -contains 'agent-claimed')
 }
 
