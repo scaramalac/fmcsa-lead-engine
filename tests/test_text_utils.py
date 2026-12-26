@@ -1,5 +1,6 @@
 """Unit tests for the pure text helpers in app.outreach: spintax() and smart_case()."""
 
+import random
 import re
 
 from app.outreach import smart_case, spintax
@@ -20,9 +21,23 @@ def test_spintax_single_group_returns_one_of_the_alternatives():
         assert result in options
 
 
-def test_spintax_two_alternatives_both_appear_over_200_iterations():
-    seen = {spintax("{alpha|beta}") for _ in range(200)}
-    assert seen == {"alpha", "beta"}
+def test_spintax_two_alternatives_membership_invariant_over_uncontrolled_iterations():
+    allowed = {"alpha", "beta"}
+    for _ in range(200):
+        result = spintax("{alpha|beta}")
+        assert result in allowed
+        assert "{" not in result
+        assert "}" not in result
+
+
+def test_spintax_forced_first_alternative(monkeypatch):
+    monkeypatch.setattr(random, "choice", lambda options: options[0])
+    assert spintax("{alpha|beta}") == "alpha"
+
+
+def test_spintax_forced_last_alternative(monkeypatch):
+    monkeypatch.setattr(random, "choice", lambda options: options[-1])
+    assert spintax("{alpha|beta}") == "beta"
 
 
 def test_spintax_multiple_groups_each_expand():
@@ -32,19 +47,33 @@ def test_spintax_multiple_groups_each_expand():
         assert pattern.match(result), result
 
 
-def test_spintax_multiple_groups_combine_independently():
-    seen = {spintax("{a|b} x {c|d}") for _ in range(200)}
-    assert seen == {"a x c", "a x d", "b x c", "b x d"}
+def test_spintax_multiple_groups_combine_independently(monkeypatch):
+    picks = iter((0, 1, 1, 0, 0, 0, 1, 1))
+    monkeypatch.setattr(random, "choice", lambda options: options[next(picks)])
+    assert spintax("{a|b} x {c|d}") == "a x d"
+    assert spintax("{a|b} x {c|d}") == "b x c"
+    assert spintax("{a|b} x {c|d}") == "a x c"
+    assert spintax("{a|b} x {c|d}") == "b x d"
+    assert list(picks) == []
 
 
-def test_spintax_nested_group_expands_fully():
-    seen = set()
-    for _ in range(400):
+def test_spintax_nested_group_expands_fully(monkeypatch):
+    cases = [
+        ((0, 0), "a"),
+        ((0, 1), "b"),
+        ((1, 0), "a"),
+        ((1, 1), "c"),
+    ]
+    for indices, expected in cases:
+        monkeypatch.setattr(
+            random,
+            "choice",
+            lambda options, seq=iter(indices): options[next(seq)],
+        )
         result = spintax("{a|{b|c}}")
+        assert result == expected
         assert "{" not in result
         assert "}" not in result
-        seen.add(result)
-    assert seen == {"a", "b", "c"}
 
 
 def test_spintax_double_brace_placeholders_are_not_treated_as_groups():
