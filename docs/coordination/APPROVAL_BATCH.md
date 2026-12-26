@@ -56,3 +56,7 @@ OC-7 proved with a synthetic repro: a pending `send_queue` row whose enrollment 
 
 ## Item 6 — SLA inbox followup findings (post-merge review of merged PR #106, no approval needed — informational)
 OC-5's independent review found: (a) follow-up replies never reopen SLA windows — first-response SLA is computed per sender globally, so repeat contacts stay 'met' forever; (b) N+1 query shape — ~1 query per inbox contact, needs index + aggregation work before large inboxes; (c) legacy replies with NULL account_email are invisible to workspace-1 SLA scoping (inconsistent with workspace_scope's NULL-inclusive legacy handling). All three are queued as followup work; none affect correctness of the merged single-reply cases.
+
+
+## Item 4 update — scoping fix strengthened twice since first staging
+OC-5's adversarial review proved the first version partial; the branch now (a) strips every unverifiably-scoped surface for non-legacy workspaces (whitelist expansion pattern — safe state is the default), and (b) migrates per_domain_type/per_variant/per_week/per_state/per_hour/step1_sent onto proper scoping. Remaining stripped surfaces (funnel, queue counts, placement, per_identity, per_domain) return for non-legacy only after their deeper migrations. OC-1's strict leak tests pass 4/4 against the branch. When you approve item 4, merge order: #122 first, then #119 goes green and merges.
