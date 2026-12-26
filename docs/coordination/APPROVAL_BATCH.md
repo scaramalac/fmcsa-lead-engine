@@ -71,3 +71,7 @@ A single "approve all" or item-by-item approvals execute in minutes.
 
 
 _Merge rehearsal 4:30pm PST: #122 + #119 combined on master = 946 passed, 1 skipped, 1 xfailed — the coordinated sequence is proven end-to-end._
+
+
+## Item 5 followup note (post-merge work, not a blocker)
+OC-5's independent verification of #129 confirmed: guard correct, dispatch path singular, no bypasses — and found one improvement for after merge: positive-reply routing sets enrollment status='positive' WITHOUT cancelling that enrollment's staged queue rows at state-change time. #129's dispatch-time guard makes this safe (rows cancel at dispatch), but cancellation should also happen at state-change. Logged as followup — does not affect the approval decision.
