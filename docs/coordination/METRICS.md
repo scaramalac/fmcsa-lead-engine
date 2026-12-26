@@ -109,3 +109,11 @@ per the directive "test before claiming automation":
 - Review quality catches: PR #103 (OC-7) charset corruption (em-dash → U+FFFD mojibake in 4 spots) + deleted operator comments; PR #104 (OC-4) test-isolation violation (real AWS SES send attempt during tests — prohibited networked provider call) + wrong-fixture domain validation failure. Both bounced back through the direct channel with precise corrections.
 - Worker environment caveat: Windows cp1252 + Py3.14 asyncio cause 8 pre-existing local test failures unrelated to product code — CI (Linux) is the green arbiter; workers correctly documented these as environmental.
 - Suite: 782+ tests passing on master (CI green).
+
+## 2026-12-26 mid-morning — factory at steady state
+
+- 20 PRs merged in 10 hours (midnight-10am PST): 3 CTO integration PRs (mobile preview, SLA inbox, audience filter) + 17 worker PRs across all 8 lanes. Zero defective merges — 3 corrections bounced (charset corruption, test-isolation violation, wrong fixture), all fixed by workers and re-verified.
+- Review bottleneck measurable: workers now deliver in 7-25 min per card; review+browser-verify is the constraint. Browser verification adds ~5 min per visual PR but has caught 8 pre-merge defects.
+- Dispatch-error incident: re-assigned already-merged QWEN-019 to OC-1 by mistake; caught within 2 min, aborted in-flight generation, corrected. Lesson: check merged state before writing assignment messages — added to dispatch discipline.
+- Suite: 853 passed/1 skipped at 10am (781 at midnight) — +72 regression tests in one morning.
+- Dead-session root cause confirmed: deepseek-pinned workers generate empty zero-part responses; iceman-pinned workers are reliable. Server wedge is a separate rarer failure mode (restart fixes).
