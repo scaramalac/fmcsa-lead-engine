@@ -84,7 +84,7 @@ into the PR description.
 ## Handoff instructions
 
 ```
-git checkout 682618ef9644301dde0354c2786f738c309c0070
+git checkout d0930bf93af88d33fe6d1dc638bcb62e2b607b03
 git checkout -b qwen/qwen-001-text-utils-tests
 # ... implement ...
 git add tests/test_text_utils.py
