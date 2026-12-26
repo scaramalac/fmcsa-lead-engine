@@ -123,10 +123,12 @@ def test_second_scheduler_cycle_no_duplicate_row(prepared):
     assert added == 0 and after == before, (added, before, after)
 
 
-def test_positive_control_next_step_sends(prepared):
+def test_positive_control_next_step_sends(prepared, monkeypatch):
     """Positive control: a genuinely different subsequent step has a distinct identity and
     MUST still submit — the identity system never over-blocks legitimate later messages."""
     a = prepared
+    import app.clock as clock
+    monkeypatch.setattr(clock, "clock_override", __import__("datetime").datetime(2026, 6, 15, 12, 30, 0))
     a.db.execute("UPDATE send_queue SET scheduled_at='2001-01-01T00:00:00Z' WHERE status='pending'")
     a.db.commit()
     a.s.process_send_queue(1)
