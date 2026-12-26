@@ -2959,6 +2959,16 @@ def imap_poll_once() -> dict[str, Any]:
                                                 "UPDATE enrollments SET status='positive',updated_at=? WHERE id=? AND status='active'",
                                                 (now_iso(), int(_routing["enrollment_id"])),
                                             )
+                                            # the contract is "steps stop forever the moment the lead replies" —
+                                            # cancel staged rows at STATE-CHANGE time, not just at dispatch
+                                            # (OC-5's #129 review followup; dispatch-time guard remains as
+                                            # defense in depth). enrollment-scoped: never another enrollment's rows.
+                                            cur = conn.execute(
+                                                "UPDATE send_queue SET status='cancelled',error='positive reply received — sequence stopped',updated_at=? WHERE enrollment_id=? AND status IN ('pending','processing')",
+                                                (now_iso(), int(_routing["enrollment_id"])),
+                                            )
+                                            if cur.rowcount:
+                                                print(f"positive reply: cancelled {cur.rowcount} staged rows for enrollment {_routing['enrollment_id']}", flush=True)
                                         conn.execute(
                                             "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
                                             (reply_dot, "workspace_reply_attributed", "email",
