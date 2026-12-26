@@ -117,3 +117,10 @@ per the directive "test before claiming automation":
 - Dispatch-error incident: re-assigned already-merged QWEN-019 to OC-1 by mistake; caught within 2 min, aborted in-flight generation, corrected. Lesson: check merged state before writing assignment messages — added to dispatch discipline.
 - Suite: 853 passed/1 skipped at 10am (781 at midnight) — +72 regression tests in one morning.
 - Dead-session root cause confirmed: deepseek-pinned workers generate empty zero-part responses; iceman-pinned workers are reliable. Server wedge is a separate rarer failure mode (restart fixes).
+
+## 2026-12-26 mid-day (12:45pm PST)
+- Suite: 904 passed, 1 skipped (master + in-flight). Velocity: ~120 tests added in 24h.
+- Round 3 complete: #117 DNSBL tests, #118 task-scheduling module, #120 dark-mode variants, #121 DST characterization — all reviewed/merged.
+- Round 4 dispatched: QWEN-024 (OC-7 data-integrity + orphan-dispatch xfail proof), 027 (OC-2 holiday policy), 028 (OC-4 bounce suppression), 029 (OC-8 opportunity module), 030 (OC-6 design-blocks palette).
+- Findings verified real: orphaned-queue-row dispatch invariant violation (approval item 5); SLA followup semantics + N+1 + legacy NULL scoping (OC-5 post-merge review — N+1 fixed in #124).
+- Approval-gated items awaiting Stan: deploy (~60 commits), timezone fix, tenant-scoping #122, orphan-dispatch fix.
