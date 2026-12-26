@@ -53,7 +53,13 @@ function Test-TrustedAuthor([string]$login) {
 function Get-ReadyIssues {
     # open issues carrying agent-ready but NOT agent-claimed  -  JSON array
     $raw = gh issue list --repo $Config.repo --label agent-ready --state open --json number,title,author,labels,body --limit 20
-    $issues = @($raw | ConvertFrom-Json)
+    # PowerShell 5.1 array-collapse: ConvertFrom-Json emits the whole JSON array as ONE
+    # object when gh output is a single string, so @() captures a 1-element array whose
+    # element is the array itself (member enumeration then concatenates every field).
+    # foreach unrolls correctly in all three shapes: empty array, single object, array.
+    $parsed = $raw | ConvertFrom-Json
+    $issues = @()
+    foreach ($item in $parsed) { $issues += $item }
     $issues | Where-Object { -not ($_.labels.name -contains 'agent-claimed') }
 }
 
