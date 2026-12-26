@@ -8970,7 +8970,7 @@ def classify_reply(payload: dict[str, Any]):
 
 
 def thread_sla_map(conn: sqlite3.Connection, workspace_param: str, senders, now=None) -> dict:
-    """First-response SLA state per thread contact email, workspace-scoped on BOTH sides:
+    """Response SLA state per thread contact email measured from the LATEST inbound, workspace-scoped on BOTH sides:
     inbound minutes count only replies visible to this workspace, and a response counts
     only when it left through one of this workspace's own sender identities — another
     tenant's mail must never satisfy or age this workspace's threads."""
@@ -8982,8 +8982,11 @@ def thread_sla_map(conn: sqlite3.Connection, workspace_param: str, senders, now=
     rws_sql, rws_params = workspace_replies_scope(conn, workspace_param, "account_email")
     inbounds = {}
     try:
+        # LATEST inbound per sender: the SLA window always tracks the most recent
+        # reply awaiting response — a follow-up reopens the window even if an older
+        # one was answered (repeat-contact correctness, OC-5 review finding 1)
         for r in conn.execute(
-            f"SELECT lower(sender) s, min(created_at) first_in FROM replies WHERE lower(sender) IN ({ph})" + rws_sql + " GROUP BY lower(sender)",
+            f"SELECT lower(sender) s, max(created_at) first_in FROM replies WHERE lower(sender) IN ({ph})" + rws_sql + " GROUP BY lower(sender)",
             (*senders, *rws_params),
         ).fetchall():
             inbounds[r[0]] = r[1]
