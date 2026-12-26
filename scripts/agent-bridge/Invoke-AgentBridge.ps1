@@ -1,4 +1,4 @@
-# Invoke-AgentBridge.ps1 — outbound-only GitHub coordination bridge
+# Invoke-AgentBridge.ps1  -  outbound-only GitHub coordination bridge
 #
 # Polls GitHub for assignment issues labeled `agent-ready`, claims them atomically,
 # runs OpenCode headless against the pinned commit, enforces file scope, validates,
@@ -11,7 +11,7 @@
 #   powershell -File Invoke-AgentBridge.ps1 -Once          # single poll cycle
 #   powershell -File Invoke-AgentBridge.ps1 -Once -DryRun  # prove the wiring without executing
 #
-# Emergency stop: create an empty file named STOP next to this script — the bridge
+# Emergency stop: create an empty file named STOP next to this script  -  the bridge
 # finishes nothing new (it never kills in-flight work mid-write) and exits at the
 # next poll boundary. Delete the file to resume.
 
@@ -36,13 +36,13 @@ function Write-Log([string]$msg) {
     Add-Content -Path (Join-Path $LogDir ("bridge-" + (Get-Date -Format 'yyyyMMdd') + ".log")) -Value $line
 }
 
-if (-not (Test-Path $ConfigPath)) { throw "config missing: $ConfigPath — copy agent-bridge.config.example.json and edit it" }
+if (-not (Test-Path $ConfigPath)) { throw "config missing: $ConfigPath  -  copy agent-bridge.config.example.json and edit it" }
 $Config = Get-Content $ConfigPath -Raw | ConvertFrom-Json
 
 # ---- never silently substitute a paid model: the pinned identifier is verified verbatim
 $ExpectedModel = 'deepseek-v4.1-flash-free'
 if ($Config.model -notlike "*$ExpectedModel*") {
-    throw "config model '$($Config.model)' is not the approved free identifier '*$ExpectedModel*' — refusing to run rather than silently billing a paid model"
+    throw "config model '$($Config.model)' is not the approved free identifier '*$ExpectedModel*'  -  refusing to run rather than silently billing a paid model"
 }
 
 function Test-TrustedAuthor([string]$login) {
@@ -50,10 +50,10 @@ function Test-TrustedAuthor([string]$login) {
 }
 
 function Get-ReadyIssues {
-    # open issues carrying agent-ready but NOT agent-claimed — JSON array
+    # open issues carrying agent-ready but NOT agent-claimed  -  JSON array
     $raw = gh issue list --repo $Config.repo --label agent-ready --state open --json number,title,author,labels,body --limit 20
-    $issues = $raw | ConvertFrom-Json
-    return @($issues | Where-Object { -not ($_.labels.name -contains 'agent-claimed') })
+    $issues = @($raw | ConvertFrom-Json)
+    $issues | Where-Object { -not ($_.labels.name -contains 'agent-claimed') }
 }
 
 function Claim-Issue([int]$number) {
@@ -61,12 +61,12 @@ function Claim-Issue([int]$number) {
     if ($DryRun) { return $true }
     gh issue edit $number --repo $Config.repo --add-label agent-claimed | Out-Null
     Start-Sleep -Seconds 2
-    $check = gh issue view $number --repo $Config.repo --json labels | ConvertFrom-Json
+    $check = (gh issue view $number --repo $Config.repo --json labels | Out-String) | ConvertFrom-Json
     return ($check.labels.name -contains 'agent-claimed')
 }
 
 function Parse-TaskCard([string]$body) {
-    # structured fields live in a fenced ```taskcard block — everything else is prose for humans
+    # structured fields live in a fenced ```taskcard block  -  everything else is prose for humans
     if ($body -notmatch '```taskcard\s*([\s\S]*?)```') { return $null }
     $card = @{}
     foreach ($line in ($Matches[1] -split "`n")) {
@@ -81,7 +81,7 @@ function Parse-TaskCard([string]$body) {
 }
 
 function Test-ValidationCommandSafe([string]$cmd) {
-    # the ONLY shell the bridge will ever run from issue content — hard allowlist, no
+    # the ONLY shell the bridge will ever run from issue content  -  hard allowlist, no
     # exceptions. the env var is injected by the bridge process itself, not the command
     # string (POSIX-style env prefixes are meaningless on Windows).
     return $cmd -match '^python3?(\.exe)? -m pytest( -q)?( --no-header)?( -p no:warnings)? tests/[a-zA-Z0-9_./-]*$|^python3?(\.exe)? -m pytest( -q)? tests/[a-zA-Z0-9_./-]* --no-header -p no:warnings$'
@@ -95,31 +95,35 @@ function Invoke-Assignment($issue, $card) {
     if (Test-Path $workDir) { Remove-Item -Recurse -Force $workDir }
     New-Item -ItemType Directory -Force -Path $workDir | Out-Null
 
-    # fresh clone at the PINNED commit — never a moving HEAD
+    # fresh clone at the PINNED commit  -  never a moving HEAD
     git clone --quiet "https://github.com/$($Config.repo).git" $workDir 2>&1 | Out-Null
     Push-Location $workDir
     try {
         git checkout --quiet -b $card.branch $card.base_sha
-        if ($LASTEXITCODE -ne 0) { throw "base SHA $($card.base_sha) not found — assignment is stale, needs reissue" }
+        if ($LASTEXITCODE -ne 0) { throw "base SHA $($card.base_sha) not found  -  assignment is stale, needs reissue" }
 
         $promptFile = Join-Path $workDir '.agent-task.md'
-        # the issue body IS the prompt — but only after trusted-author verification upstream
+        # the issue body IS the prompt  -  but only after trusted-author verification upstream
         Set-Content -Path $promptFile -Value $issue.body
 
         if ($DryRun) {
-            Write-Log "[$taskId] DRY-RUN — would run: opencode run --model $($Config.model) --auto (timeout $($Config.timeout_minutes)m)"
+            Write-Log "[$taskId] DRY-RUN  -  would run: opencode run --model $($Config.model) --auto (timeout $($Config.timeout_minutes)m)"
             return @{ ok = $true; dryrun = $true }
         }
 
         Write-Log "[$taskId] running opencode (timeout $($Config.timeout_minutes)m, model $($Config.model))"
-        $proc = Start-Process -FilePath 'opencode' -ArgumentList @('run', '--model', $Config.model, '--auto', (Get-Content $promptFile -Raw)) `
+        # npm on Windows installs three shims; the extensionless one is a shell script that
+        # is not a valid Win32 application - must use the .cmd shim explicitly.
+        $opencodeExe = (Get-Command opencode.cmd -ErrorAction SilentlyContinue).Source
+        if (-not $opencodeExe) { $opencodeExe = 'opencode.cmd' }
+        $proc = Start-Process -FilePath $opencodeExe -ArgumentList @('run', '--model', $Config.model, '--auto', (Get-Content $promptFile -Raw)) `
             -WorkingDirectory $workDir -NoNewWindow -PassThru `
             -RedirectStandardOutput (Join-Path $LogDir "$taskId-out.log") `
             -RedirectStandardError (Join-Path $LogDir "$taskId-err.log")
         $finished = $proc.WaitForExit($Config.timeout_minutes * 60 * 1000)
         if (-not $finished) {
             $proc.Kill()
-            throw "execution timeout after $($Config.timeout_minutes) minutes — task too big or agent stuck"
+            throw "execution timeout after $($Config.timeout_minutes) minutes  -  task too big or agent stuck"
         }
 
         # ---- file-scope enforcement: diff against base must touch ONLY allowed files
@@ -128,7 +132,7 @@ function Invoke-Assignment($issue, $card) {
         if (-not $changed) { $changed = git status --porcelain | ForEach-Object { $_.Substring(3) } }
         # commit whatever the agent produced first (agents don't commit reliably)
         git add -A
-        git commit --quiet -m "$taskId — automated agent work" 2>$null | Out-Null
+        git commit --quiet -m "$taskId  -  automated agent work" 2>$null | Out-Null
         $changed = git diff --name-only $card.base_sha HEAD
         foreach ($f in $changed) {
             $ok = $false
@@ -136,26 +140,26 @@ function Invoke-Assignment($issue, $card) {
                 if ($a.EndsWith('/')) { if ($f.StartsWith($a)) { $ok = $true; break } }
                 elseif ($f -eq $a) { $ok = $true; break }
             }
-            if (-not $ok) { throw "file-scope violation: $f is outside the allowed scope ($($card.allowed_files)) — rejecting the work, not merging it" }
+            if (-not $ok) { throw "file-scope violation: $f is outside the allowed scope ($($card.allowed_files))  -  rejecting the work, not merging it" }
         }
 
         # ---- validation: allowlisted pytest command only, via cmd /c so the prefix env var works
         if (-not (Test-ValidationCommandSafe $card.validation_command)) {
-            throw "validation command does not match the pytest allowlist — refusing to execute"
+            throw "validation command does not match the pytest allowlist  -  refusing to execute"
         }
         Write-Log "[$taskId] validating: $($card.validation_command)"
         $env:AWS_EC2_METADATA_DISABLED = 'true'
         cmd /c "$($card.validation_command)" 2>&1 | Out-File (Join-Path $LogDir "$taskId-validation.log")
-        if ($LASTEXITCODE -ne 0) { throw "validation FAILED — see logs/$taskId-validation.log; the PR will be opened as draft with the failure evidence for CTO triage" }
+        if ($LASTEXITCODE -ne 0) { throw "validation FAILED  -  see logs/$taskId-validation.log; the PR will be opened as draft with the failure evidence for CTO triage" }
 
         # ---- push + draft PR
         git push --quiet -u origin $card.branch
         $prUrl = gh pr create --repo $Config.repo --draft --base master --head $card.branch `
-            --title "$taskId — $($issue.title)" `
-            --body "Automated agent work for #$($issue.number). Validation: $($card.validation_command) — PASSED. Base: $($card.base_sha).`n`nAwaiting CTO review."
+            --title "$taskId  -  $($issue.title)" `
+            --body "Automated agent work for #$($issue.number). Validation: $($card.validation_command)  -  PASSED. Base: $($card.base_sha).`n`nAwaiting CTO review."
         Write-Log "[$taskId] draft PR opened: $prUrl"
         gh issue edit $issue.number --repo $Config.repo --add-label agent-in-review | Out-Null
-        gh issue comment $issue.number --repo $Config.repo --body "draft PR: $prUrl — validation passed locally. awaiting CTO review." | Out-Null
+        gh issue comment $issue.number --repo $Config.repo --body "draft PR: $prUrl  -  validation passed locally. awaiting CTO review." | Out-Null
         return @{ ok = $true; pr = $prUrl }
     }
     finally {
@@ -163,35 +167,35 @@ function Invoke-Assignment($issue, $card) {
     }
 }
 
-Write-Log "bridge starting — repo $($Config.repo), dry-run=$DryRun, once=$Once"
+Write-Log "bridge starting  -  repo $($Config.repo), dry-run=$DryRun, once=$Once"
 do {
-    if (Test-Path $StopFile) { Write-Log "STOP file present — exiting without claiming new work"; break }
+    if (Test-Path $StopFile) { Write-Log "STOP file present  -  exiting without claiming new work"; break }
     try {
-        $ready = Get-ReadyIssues
+        $ready = @(Get-ReadyIssues)
         if ($ready.Count -eq 0) {
-            Write-Host "$(Get-Date -Format 'HH:mm:ss') idle — no agent-ready issues"
+            Write-Host "$(Get-Date -Format 'HH:mm:ss') idle  -  no agent-ready issues"
         }
         foreach ($issue in $ready) {
-            if (Test-Path $StopFile) { Write-Log "STOP file present — halting"; break }
+            if (Test-Path $StopFile) { Write-Log "STOP file present  -  halting"; break }
             if (-not (Test-TrustedAuthor $issue.author.login)) {
-                Write-Log "issue #$($issue.number) skipped — author '$($issue.author.login)' is not in the trusted-authors allowlist"
+                Write-Log "issue #$($issue.number) skipped  -  author '$($issue.author.login)' is not in the trusted-authors allowlist"
                 continue
             }
             $card = Parse-TaskCard $issue.body
             if (-not $card) {
-                Write-Log "issue #$($issue.number) skipped — no valid ```taskcard block"
+                Write-Log "issue #$($issue.number) skipped  -  no valid ```taskcard block"
                 continue
             }
             Write-Log "claiming #$($issue.number) [$($card.task_id)]: $($issue.title)"
-            if (-not (Claim-Issue $issue.number)) { Write-Log "claim lost for #$($issue.number) — skipping"; continue }
+            if (-not (Claim-Issue $issue.number)) { Write-Log "claim lost for #$($issue.number)  -  skipping"; continue }
             try {
                 $result = Invoke-Assignment $issue $card
-                if ($result.dryrun) { Write-Log "dry-run complete for #$($issue.number) — NOT marking claimed in dry-run" }
+                if ($result.dryrun) { Write-Log "dry-run complete for #$($issue.number)  -  NOT marking claimed in dry-run" }
             }
             catch {
                 Write-Log "ASSIGNMENT FAILURE #$($issue.number): $($_.Exception.Message)"
                 if (-not $DryRun) {
-                    gh issue comment $issue.number --repo $Config.repo --body "bridge failure: $($_.Exception.Message -replace '"','') — needs CTO triage" 2>$null | Out-Null
+                    gh issue comment $issue.number --repo $Config.repo --body "bridge failure: $($_.Exception.Message -replace '"','')  -  needs CTO triage" 2>$null | Out-Null
                 }
             }
             if ($Once) { break }
