@@ -9122,6 +9122,7 @@ def ses_analytics(period: str = "all", workspace: str = ""):
         # each workspace sees its own analytics. (the legacy honest-empty gate predates
         # row-level attribution on these surfaces.)
         aws_sql, aws_params = workspace_scope(conn, workspace)
+        sas_sql, sas_params = _sender_account_scope(workspace)
         per_template = rows(
             conn,
             """
@@ -9256,10 +9257,10 @@ def ses_analytics(period: str = "all", workspace: str = ""):
                    max(sa.enabled) enabled, max(sa.daily_limit) daily_limit
             FROM sender_accounts sa
             LEFT JOIN sent_messages sm ON sm.sender_account_id=sa.id AND sm.status='sent' AND sm.created_at >= ?
-            WHERE sa.provider='ses'
+            WHERE sa.provider='ses'""" + sas_sql + """
             GROUP BY sa.id ORDER BY sent DESC
             """,
-            (since,),
+            (since, *sas_params),
         )
         for row in per_identity:
             total = int(row["sent"] or 0)
@@ -9311,10 +9312,10 @@ def ses_analytics(period: str = "all", workspace: str = ""):
                    sum(case when sm.opened_at is not null and coalesce(sm.bot_open,0)=0 then 1 else 0 end) opened
             FROM sender_accounts sa
             LEFT JOIN sent_messages sm ON sm.sender_account_id=sa.id AND sm.status='sent' AND sm.created_at >= ?
-            WHERE sa.provider='ses'
+            WHERE sa.provider='ses'""" + sas_sql + """
             GROUP BY domain ORDER BY sent DESC
             """,
-            (since,),
+            (since, *sas_params),
         )
         for row in per_domain:
             total = int(row["sent"] or 0)
@@ -9432,7 +9433,7 @@ def ses_analytics(period: str = "all", workspace: str = ""):
         # is migrated and regression-proven. legacy/aggregate viewers (the operator) keep
         # the full payload.
         if not legacy_workspace_view(workspace):
-            scoped_keys = {"period", "since", "per_template", "per_subject", "totals", "per_day", "per_step", "per_domain_type", "per_variant", "per_week", "per_state", "per_hour"}
+            scoped_keys = {"period", "since", "per_template", "per_subject", "totals", "per_day", "per_step", "per_domain_type", "per_variant", "per_week", "per_state", "per_hour", "per_identity", "per_domain"}
             payload = {k: v for k, v in payload.items() if k in scoped_keys}
             payload["detail"] = "workspace-scoped view: subsidiary aggregate surfaces are hidden until their queries are migrated"
         return payload
@@ -11203,6 +11204,21 @@ def workspace_scope(conn: sqlite3.Connection, workspace_param: str, column: str 
     if wid == 1:
         return f" AND ({column} IN ({placeholders}) OR {column} IS NULL)", ids
     return f" AND {column} IN ({placeholders})", ids
+
+
+def _sender_account_scope(workspace_param: str) -> tuple[str, list]:
+    """scope sender_accounts enumeration by owning workspace — legacy ws1 includes
+    unattributed (NULL workspace_id) accounts, the pre-workspace fleet."""
+    wp = (workspace_param or "").strip()
+    if not wp or wp == "all":
+        return "", []
+    try:
+        wid = int(wp)
+    except Exception:
+        return "", []
+    if wid == 1:
+        return " AND (sa.workspace_id=1 OR sa.workspace_id IS NULL)", []
+    return " AND sa.workspace_id=?", [wid]
 
 def legacy_workspace_view(workspace_param: str) -> bool:
     """True when the requested view is the aggregate or the legacy workspace-1 operation.
