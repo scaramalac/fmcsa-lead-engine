@@ -75,7 +75,8 @@ if ($Config.model -like 'ollama/*') {
         $tags = Invoke-RestMethod -Uri 'http://localhost:11434/api/tags' -TimeoutSec 5
         $shortName = $Config.model.Substring(7)
         $found = $false
-        foreach ($mm in $tags.models) { if ($mm.name -ceq $shortName) { $found = $true; break } }
+        # ollama appends :latest to untagged model names — accept both forms
+        foreach ($mm in $tags.models) { if (($mm.name -ceq $shortName) -or ($mm.name -ceq ($shortName + ':latest'))) { $found = $true; break } }
         if (-not $found) { throw "local Ollama is up but does not serve '$shortName'" }
     } catch {
         throw "model '$($Config.model)' claims local Ollama but verification failed: $($_.Exception.Message)"
