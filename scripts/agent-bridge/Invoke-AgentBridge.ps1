@@ -164,7 +164,11 @@ The task card follows below this line.
         # is not a valid Win32 application - must use the .cmd shim explicitly.
         $opencodeExe = (Get-Command opencode.cmd -ErrorAction SilentlyContinue).Source
         if (-not $opencodeExe) { $opencodeExe = 'opencode.cmd' }
-        $proc = Start-Process -FilePath $opencodeExe -ArgumentList @('run', '--model', $Config.model, '--auto', (Get-Content $promptFile -Raw)) `
+        # positional message args are joined with SPACES by both PowerShell and opencode's
+        # array-message parser - every newline in the card was being destroyed (the agent
+        # literally reported 'I only see the heading'). the prompt travels as a --file
+        # attachment instead, which arrives intact, plus a short directing message.
+        $proc = Start-Process -FilePath $opencodeExe -ArgumentList @('run', '--model', $Config.model, '--auto', '--file', $promptFile, 'Implement the attached task card exactly and immediately. Work only inside this directory. When finished, run the validation command from the card here and stop.') `
             -WorkingDirectory $workDir -NoNewWindow -PassThru `
             -RedirectStandardOutput (Join-Path $LogDir "$taskId-out.log") `
             -RedirectStandardError (Join-Path $LogDir "$taskId-err.log")
