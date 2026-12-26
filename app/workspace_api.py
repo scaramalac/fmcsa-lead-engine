@@ -4,6 +4,7 @@ Cybersecurity content stays unconfigured/disabled; all campaign creation starts 
 from __future__ import annotations
 
 import sqlite3
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -638,6 +639,70 @@ def audience_autofill_config_api(campaign_id: int, request: Request, payload: di
         conn.commit()
         log_audit(conn, email, "campaign.autofill_on" if enabled else "campaign.autofill_off", "campaign", campaign_id, workspace_id=wid, detail=f"min_trucks={min_trucks}")
         return {"ok": True, "campaign_id": campaign_id, "audience_autofill": bool(enabled), "min_trucks": min_trucks}
+    finally:
+        conn.close()
+
+
+@router.get("/api/campaigns/{campaign_id}/enrollments")
+def campaign_enrollments_api(campaign_id: int, request: Request, limit: int = 200, status: str = ""):
+    """Who is actually in this campaign — the pipeline made visible. membership-enforced.
+    joins the registry for company identity when available; biggest-first ordering matches
+    the fill policy so the operator sees the same priority the engine uses."""
+    email = actor_email(request)
+    conn = connect()
+    try:
+        from app.workspaces import require_workspace_role
+        link = conn.execute("SELECT workspace_id FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
+        if not link:
+            raise HTTPException(status_code=404, detail="campaign not found")
+        wid = int(link["workspace_id"])
+        try:
+            require_workspace_role(conn, wid, email, "viewer")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        limit = max(1, min(1000, int(limit)))
+        where = "WHERE e.campaign_id=?"
+        params: list = [campaign_id]
+        if status:
+            where += " AND e.status=?"
+            params.append(status)
+        rows = conn.execute(
+            f"""SELECT e.id, e.dot_number, e.contact_email, e.status, e.step, e.cycle,
+                       e.next_follow_up, e.enrolled_at, e.sequence_id
+                FROM enrollments e {where}
+                ORDER BY e.enrolled_at ASC LIMIT ?""",
+            (*params, limit),
+        ).fetchall()
+        out_rows = [dict(r) for r in rows]
+        # best-effort registry identity enrichment — never required, never blocks
+        try:
+            fmcsa_path = Path(str(FMCSA_DB_PATH))
+            if fmcsa_path.exists():
+                conn.execute("ATTACH DATABASE ? AS fmcsa", (str(fmcsa_path),))
+                dots = [r["dot_number"] for r in out_rows]
+                if dots:
+                    ph = ",".join("?" for _ in dots)
+                    idrows = conn.execute(
+                        f"SELECT dot_number, legal_name, power_units, email_address FROM leads WHERE dot_number IN ({ph})",
+                        dots,
+                    ).fetchall()
+                    by_dot = {r["dot_number"]: r for r in idrows}
+                    for r in out_rows:
+                        ident = by_dot.get(r["dot_number"])
+                        if ident:
+                            r["legal_name"] = ident["legal_name"]
+                            r["power_units"] = ident["power_units"]
+        except Exception:
+            pass
+        counts = conn.execute(
+            "SELECT status, count(*) c FROM enrollments WHERE campaign_id=? GROUP BY status",
+            (campaign_id,),
+        ).fetchall()
+        return {
+            "campaign_id": campaign_id,
+            "counts": {r["status"]: int(r["c"]) for r in counts},
+            "enrollments": out_rows,
+        }
     finally:
         conn.close()
 

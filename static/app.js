@@ -2861,7 +2861,7 @@ window.loadPostmaster = loadPostmaster;
           html += '<div style="display:flex;gap:10px;align-items:center;padding:5px 0;border-bottom:1px solid var(--border,#333);font-size:12px">'
             + '<span style="font-weight:600;min-width:150px">' + esc(c.name) + '</span>'
             + '<span class="ws-badge ' + esc(c.lifecycle) + '">' + esc(c.lifecycle).toUpperCase() + '</span>'
-            + '<span class="muted">' + (c.active_enrollments || 0) + ' enrolled</span>'
+            + '<button class="button secondary" style="padding:2px 8px;font-size:11px" title="who is actually in this campaign — the pipeline made visible" onclick="window._wsEnrollments(this,' + c.id + ')">' + (c.active_enrollments || 0) + ' enrolled</button>'
             + '<span class="muted" style="flex:1">' + esc((c.purpose || '').slice(0, 50)) + '</span>'
             + (window._isAdmin
                ? '<button class="button secondary" style="padding:2px 8px;font-size:11px" onclick="window._wsDuplicateCampaign(' + c.id + ')">duplicate</button>'
@@ -5101,6 +5101,45 @@ window._wsAutofillToggle = async function(campaignId, enable) {
     } else {
       window.location.reload();
     }
+  } catch (e) { showToast(e.message); }
+};
+
+window._wsEnrollments = async function(btn, campaignId) {
+  var row = btn.closest('div');
+  var existing = row.nextElementSibling;
+  if (existing && existing.dataset && existing.dataset.enrollmentsFor === String(campaignId)) {
+    existing.remove();
+    return;
+  }
+  try {
+    const r = await fetchJson('/api/campaigns/' + campaignId + '/enrollments');
+    const counts = r.counts || {};
+    const rows = r.enrollments || [];
+    var div = document.createElement('div');
+    div.dataset.enrollmentsFor = String(campaignId);
+    div.style.cssText = 'padding:8px 12px;border-bottom:1px solid var(--border,#333);background:rgba(255,255,255,.02);font-size:12px';
+    var html = '<div style="margin-bottom:6px">'
+      + Object.keys(counts).map(function(k) { return '<span class="muted">' + esc(k) + ': </span><strong>' + counts[k] + '</strong>'; }).join('<span class="muted"> · </span>')
+      + '</div>';
+    if (!rows.length) {
+      html += '<div class="muted">No enrollments yet — fill the pipeline or enable autofill.</div>';
+    } else {
+      html += '<div style="max-height:280px;overflow-y:auto"><table style="width:100%;border-collapse:collapse">'
+        + '<tr style="text-align:left;border-bottom:1px solid var(--border,#333)"><th style="padding:3px 6px">company</th><th style="padding:3px 6px">trucks</th><th style="padding:3px 6px">contact</th><th style="padding:3px 6px">status</th><th style="padding:3px 6px">step</th><th style="padding:3px 6px">next send</th></tr>';
+      rows.forEach(function(e) {
+        html += '<tr style="border-bottom:1px solid var(--border,#222)">'
+          + '<td style="padding:3px 6px">' + esc(e.legal_name || ('DOT ' + e.dot_number)) + '</td>'
+          + '<td style="padding:3px 6px">' + (e.power_units != null ? e.power_units : '') + '</td>'
+          + '<td style="padding:3px 6px">' + esc(e.contact_email || '') + '</td>'
+          + '<td style="padding:3px 6px">' + esc(e.status) + '</td>'
+          + '<td style="padding:3px 6px">' + (e.step != null ? e.step : '') + '</td>'
+          + '<td style="padding:3px 6px">' + esc((e.next_follow_up || '').slice(0, 10)) + '</td>'
+          + '</tr>';
+      });
+      html += '</table></div>';
+    }
+    div.innerHTML = html;
+    row.parentNode.insertBefore(div, row.nextSibling);
   } catch (e) { showToast(e.message); }
 };
 
