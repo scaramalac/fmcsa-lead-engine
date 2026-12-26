@@ -3446,10 +3446,19 @@ async function renderInboxList() {
     const ageH = Math.floor(age / 3600000);
     const ageTxt = inboxFilter === 'needs' ? `<span class="inbox-wait" title="waiting">${ageH >= 24 ? Math.floor(ageH / 24) + 'd' + (ageH % 24) + 'h' : ageH + 'h'} waiting</span>` : '';
     const clsBadge = r.classification ? `<span class="inbox-cls cls-${esc((r.classification || '').replace(/[^a-z_]/g, ''))}">${esc(r.classification)}</span>` : '';
+    // P22 SLA: first-response state per thread — breached is the operator-actionable signal
+    const sla = r.sla || null;
+    const slaBadge = sla && sla.state === 'breached'
+      ? `<span class="inbox-cls" style="background:#7f1d1d;color:#fecaca" title="First response overdue — target 4h">SLA overdue</span>`
+      : sla && sla.state === 'met'
+        ? `<span class="inbox-cls" style="background:#14532d;color:#bbf7d0" title="First response within target">SLA met</span>`
+        : sla && sla.state === 'pending' && sla.due_at
+          ? `<span class="inbox-cls" style="background:#713f12;color:#fde68a" title="Awaiting first response">SLA pending</span>`
+          : '';
     return `<div class="inbox-item${inboxSelected === r.id ? ' sel' : ''}" data-id="${r.id}">
       <div class="inbox-item-top"><strong>${esc(r.company_name || r.sender)}</strong>${r.positive_unworked ? '<span class="inbox-hot">HOT</span>' : ''}${ageTxt}</div>
       <div class="inbox-item-sub">${esc((r.snippet || '').slice(0, 70))}</div>
-      <div class="inbox-item-meta">${esc(fmtCT(r.created_at, true))} ${clsBadge}</div>
+      <div class="inbox-item-meta">${esc(fmtCT(r.created_at, true))} ${clsBadge} ${slaBadge}</div>
     </div>`;
   }).join('');
   list.querySelectorAll('.inbox-item').forEach(el => el.addEventListener('click', () => selectInboxThread(Number(el.dataset.id))));

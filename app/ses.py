@@ -8967,6 +8967,48 @@ def classify_reply(payload: dict[str, Any]):
         conn.close()
 
 
+
+
+def thread_sla_map(conn: sqlite3.Connection, workspace_param: str, senders, now=None) -> dict:
+    """First-response SLA state per thread contact email, workspace-scoped on BOTH sides:
+    inbound minutes count only replies visible to this workspace, and a response counts
+    only when it left through one of this workspace's own sender identities — another
+    tenant's mail must never satisfy or age this workspace's threads."""
+    from app.sla import sla_state
+    senders = sorted({(s or "").strip().lower() for s in senders if (s or "").strip()})
+    if not senders:
+        return {}
+    ph = ",".join(["?"] * len(senders))
+    rws_sql, rws_params = workspace_replies_scope(conn, workspace_param, "account_email")
+    inbounds = {}
+    try:
+        for r in conn.execute(
+            f"SELECT lower(sender) s, min(created_at) first_in FROM replies WHERE lower(sender) IN ({ph})" + rws_sql + " GROUP BY lower(sender)",
+            (*senders, *rws_params),
+        ).fetchall():
+            inbounds[r[0]] = r[1]
+    except Exception:
+        return {}
+    ows_sql, ows_params = workspace_replies_scope(conn, workspace_param, "sa.sender_email")
+    outbound = {}
+    try:
+        for s, first_in in inbounds.items():
+            row = conn.execute(
+                "SELECT min(sm.created_at) FROM sent_messages sm JOIN sender_accounts sa ON sa.id=sm.sender_account_id "
+                "WHERE lower(sm.recipient)=? AND sm.status='sent' AND sm.created_at>=?" + ows_sql,
+                (s, first_in, *ows_params),
+            ).fetchone()
+            outbound[s] = row[0] if row and row[0] else None
+    except Exception:
+        outbound = {s: None for s in inbounds}
+    out = {}
+    for s, first_in in inbounds.items():
+        try:
+            out[s] = sla_state(first_in, outbound.get(s), now=now)
+        except Exception:
+            continue
+    return out
+
 @router.get("/api/ses/replies")
 def list_replies(limit: int = 50, workspace: str = ""):
     conn = connect()
@@ -8990,6 +9032,11 @@ def list_replies(limit: int = 50, workspace: str = ""):
             """,
             (*rws_params, limit),
         )
+        sla = thread_sla_map(conn, workspace, [r.get("sender") for r in data])
+        for r in data:
+            state = sla.get((r.get("sender") or "").strip().lower())
+            if state:
+                r["sla"] = state
         rws_sql2, rws_params2 = workspace_replies_scope(conn, workspace, "account_email")
         unread = conn.execute("SELECT count(*) FROM replies WHERE created_at >= clockts('-2 days')" + rws_sql2, rws_params2).fetchone()[0]
         return {"rows": data, "recent_count": int(unread)}
