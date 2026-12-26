@@ -141,7 +141,13 @@ def test_positive_control_next_step_sends(prepared):
     a.db.execute("UPDATE send_queue SET scheduled_at='2001-01-01T00:00:00Z' WHERE status='pending'")
     a.db.commit()
     a.s.process_send_queue(1)
-    assert a.calls == [EMAIL, EMAIL], a.calls  # the DIFFERENT step handoff succeeds
+    if a.calls != [EMAIL, EMAIL]:
+        qrows = a.db.execute("SELECT id, step_order, status, scheduled_at, error FROM send_queue").fetchall()
+        lead = a.db.execute("SELECT dot_number, status, current_step, next_follow_up FROM outreach_leads").fetchall()
+        pytest.fail(
+            "second-step handoff missing; calls=%r queue=%s leads=%s"
+            % (a.calls, [tuple(r) for r in qrows], [tuple(r) for r in lead])
+        )
 
 
 def test_real_worker_vs_worker_concurrent_dispatch(audit, monkeypatch):

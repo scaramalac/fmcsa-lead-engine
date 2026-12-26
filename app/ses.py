@@ -2158,7 +2158,15 @@ def send_window_open(settings: dict[str, str]) -> bool:
     if not start or not end:
         return True
     from app.clock import now_utc
-    now = now_utc()
+    # business-timezone doctrine: the window is a BUSINESS-hours concept — evaluate it in
+    # America/Chicago, not UTC. before this fix the 08:00-18:00 window actually ran 2am-noon
+    # Chicago time, and unknown-state recipients (who fall back to this check in the send
+    # path) were gated by the shifted window.
+    try:
+        from zoneinfo import ZoneInfo
+        now = now_utc().replace(tzinfo=timezone.utc).astimezone(ZoneInfo("America/Chicago"))
+    except Exception:
+        now = now_utc()
     if (settings.get("send_weekdays_only") or "0") == "1" and now.weekday() >= 5:
         return False
     try:

@@ -78,10 +78,17 @@ def audit(env, monkeypatch):
     monkeypatch.setattr(s, "recipient_window", lambda *a: (True, None))
     db.execute("update sender_accounts set provider='ses',sender_email='test@example.org'")
     db.commit()
+    # full determinism: every time/policy-sensitive key pinned. followups especially —
+    # sending_policy() resolves weekday/weekend in America/Los_Angeles wall-clock, so an
+    # unpinned suite run on a weekend silently disables follow-up scheduling and the
+    # positive-control starves (the Dec 21 CI flake). the send window is pinned fully
+    # open for the same reason.
     s.save_settings(dict(sender_email="test@example.org", provider="ses",
                          postal_address="Test address", send_weekdays_only="0",
                          public_base_url="https://example.org", daily_limit="500",
-                         sched_we_first_touch="1", sched_wd_first_touch="1"))
+                         sched_we_first_touch="1", sched_wd_first_touch="1",
+                         sched_we_followup="1", sched_wd_followup="1",
+                         send_window_start="00:00", send_window_end="23:59"))
     req = Request({"type":"http","method":"POST","path":"/","scheme":"https",
                    "headers":[(b"host",b"example.org")],"server":("example.org",443),
                    "query_string":b""})
