@@ -183,7 +183,12 @@ function Invoke-Assignment($issue, $card) {
 }
 
 $StateDir = Join-Path $Config.work_root '.bridge-state'
-$myWorkerId = if ($Config.worker_id) { $Config.worker_id } else { 'OC-1' }
+function Get-WorkerId($cfg) {
+    $p = $cfg.PSObject.Properties['worker_id']
+    if ($p -and $p.Value) { return $p.Value }
+    return 'OC-1'
+}
+$myWorkerId = Get-WorkerId $Config
 $StateFile = Join-Path $StateDir ($myWorkerId + '-inflight.json')
 
 # interruption recovery: if a state file exists at startup, the previous run died
@@ -223,7 +228,7 @@ do {
             # bridge instance configured as that worker. unowned cards are OC-1 work for
             # backward compatibility with the pilot.
             $owner = if ($card.ContainsKey('owner')) { $card.owner } else { 'OC-1' }
-            $myId = if ($Config.worker_id) { $Config.worker_id } else { 'OC-1' }
+            $myId = Get-WorkerId $Config
             if ($owner -ne $myId) {
                 Write-Log "issue #$($issue.number) skipped  -  owned by $owner, this bridge is $myId"
                 continue
