@@ -56,10 +56,13 @@ def _seed_domain_sends(conn, ses, domain: str, total: int, bounced: int, *, base
         )
 
 
-def test_domain_auto_pause_exact_boundary(env):
+def test_domain_auto_pause_exact_boundary(env, monkeypatch):
     ses = env["ses"]
     conn = _db(env)
     ses._reg_clock(conn)
+    import app.alerts as alerts
+    monkeypatch.setattr(alerts, "fire_alert", lambda *a, **k: False)
+    monkeypatch.setattr(ses, "send_notification", lambda *a, **k: False)
     conn.execute("INSERT INTO sender_accounts(id,sender_email,provider,enabled,created_at) VALUES(1,'a@paused.example','ses',1,'2026-01-01')")
     conn.execute("INSERT INTO sender_accounts(id,sender_email,provider,enabled,created_at) VALUES(2,'b@sibling.example','ses',1,'2026-01-01')")
     # exactly at threshold: 3/100 = 3.0% -> NOT paused (> 3% required)
@@ -147,15 +150,20 @@ def test_pause_lift_when_condition_clears(env, monkeypatch):
     ses._reg_clock(conn)
     monkeypatch.setattr(ses, "sending_policy", lambda conn, when=None: {"first_touch": True, "followup": True})
     monkeypatch.setattr(ses, "send_window_open", lambda settings, when=None: True)
+    # isolation: never allow real network/provider notifications in tests
+    import app.alerts as alerts
+    monkeypatch.setattr(alerts, "fire_alert", lambda *a, **k: False)
+    monkeypatch.setattr(ses, "send_notification", lambda *a, **k: False)
+    monkeypatch.setattr(ses, "recipient_valid", lambda *a, **k: True)
     for k, v in [("send_window_start","00:00"),("send_window_end","23:59"),("send_weekdays_only","0"),("postal_address","123 Test St"),("sender_email","a@sender.example"),("region","us-east-2"),("aws_access_key_id","x"),("aws_secret_access_key","x")]:
         conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES(?,?,?)", (k, v, "2026-01-01"))
     conn.execute("INSERT INTO sender_accounts(id,sender_email,sender_name,provider,enabled,daily_limit,created_at) VALUES(1,'a@sender.example','A','ses',1,200,'2026-01-01')")
     conn.execute("INSERT INTO outreach_leads(dot_number,status,created_at,updated_at) VALUES('D1','follow_up','2026-01-01','2026-01-01')")
-    conn.execute("INSERT INTO send_queue(id,dot_number,recipient,subject,body,status,scheduled_at,created_at,updated_at,step_order) VALUES(1,'D1','x@example.test','s','b','pending','2020-01-01 00:00:00','2026-01-01','2026-01-01',2)")
+    conn.execute("INSERT INTO send_queue(id,dot_number,recipient,subject,body,status,scheduled_at,created_at,updated_at,step_order) VALUES(1,'D1','maria@lead-recipient.com','s','b','pending','2020-01-01 00:00:00','2026-01-01','2026-01-01',2)")
     conn.execute("ATTACH DATABASE ? AS fmcsa", (str(env["fdb"]),))
-    conn.execute("INSERT INTO fmcsa.leads(dot_number,email_address,legal_name,phy_state) VALUES('D1','x@example.test','X','TX')")
+    conn.execute("INSERT INTO fmcsa.leads(dot_number,email_address,legal_name,phy_state) VALUES('D1','maria@lead-recipient.com','X','TX')")
     from test_review import grant_synthetic_permission
-    grant_synthetic_permission(conn, "x@example.test")
+    grant_synthetic_permission(conn, "maria@lead-recipient.com")
     conn.commit()
 
     # trigger domain auto-pause: >3% bounces over 3d with >=20 sends (seeded 2 days ago so they
