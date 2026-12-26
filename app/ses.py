@@ -8883,12 +8883,19 @@ def track_click(token: str, request: Request, u: str = ""):
 
 
 @router.get("/api/ses/replies/{reply_id}/conversation")
-def reply_conversation(reply_id: int):
+def reply_conversation(reply_id: int, workspace: str = ""):
     conn = connect()
     try:
         reply = conn.execute("SELECT * FROM replies WHERE id=?", (reply_id,)).fetchone()
         if not reply:
             raise HTTPException(404, "reply not found")
+        # tenant boundary: the conversation is visible only if the anchor reply belongs
+        # to this workspace's mailboxes — same standard as list_replies (OC-7 QWEN-039 proof).
+        rws_sql, rws_params = workspace_replies_scope(conn, workspace, "account_email")
+        if rws_sql:
+            visible = conn.execute("SELECT 1 FROM replies WHERE id=?" + rws_sql, (reply_id, *rws_params)).fetchone()
+            if not visible:
+                raise HTTPException(404, "reply not found")
         sent = rows(
             conn,
             "SELECT id, subject, body, created_at, step_order FROM sent_messages WHERE dot_number=? AND status='sent' ORDER BY created_at ASC LIMIT 100",
