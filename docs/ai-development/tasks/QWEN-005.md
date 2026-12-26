@@ -4,7 +4,7 @@
 |---|---|
 | Task ID | QWEN-005 |
 | Branch | `qwen/qwen-005-docstrings-alerts-reconcile` |
-| Base commit SHA | `82dec36a20af06cd6ecbc27d2d80a49316589a53` |
+| Base commit SHA | `34ea622e0c956c606abbcfbee4bbe2da66d3d2eb` |
 | Files allowed to CREATE | none |
 | Files allowed to MODIFY | `app/alerts.py`, `app/reconcile.py` — comments and docstrings ONLY |
 | Files prohibited | everything else |

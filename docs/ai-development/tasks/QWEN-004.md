@@ -4,7 +4,7 @@
 |---|---|
 | Task ID | QWEN-004 |
 | Branch | `qwen/qwen-004-accessibility-sweep` |
-| Base commit SHA | `82dec36a20af06cd6ecbc27d2d80a49316589a53` |
+| Base commit SHA | `34ea622e0c956c606abbcfbee4bbe2da66d3d2eb` |
 | Files allowed to CREATE | none |
 | Files allowed to MODIFY | `static/index.html`, `static/styles.css` ONLY |
 | Files prohibited | everything else — in particular `static/app.js` may NOT be modified |
