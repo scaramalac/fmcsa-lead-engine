@@ -4624,6 +4624,7 @@ window._studioClose = function(opts) {
   if (host) host.remove();
   window._wizardState = null;
   if (!opts || !opts.silent) showToast('Draft saved — resume anytime');
+  try { ensureCrmMeta(true); } catch (e) {}
   renderCampaigns();
 };
 
