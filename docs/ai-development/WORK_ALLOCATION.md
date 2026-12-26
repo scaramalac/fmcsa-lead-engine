@@ -1,4 +1,4 @@
-# Work Allocation — Devin vs Local Qwen/OpenCode
+# Work Allocation — Devin vs Local DeepSeek/OpenCode
 
 ## Permanently retained by Devin (never delegate)
 
@@ -35,7 +35,7 @@
 
 ## Current allocation rationale
 
-The local model (27B, no per-token cost) is well suited to well-specified,
+The local agent (DeepSeek V4.1 Flash free tier via OpenCode Desktop, no per-token cost) is well suited to well-specified,
 mechanically-verifiable work. It is not suitable for judgment-heavy integration,
 security-sensitive code, or anything requiring production context. Devin credit
 savings come from offloading the volume work (tests, docs, cleanup); Devin keeps

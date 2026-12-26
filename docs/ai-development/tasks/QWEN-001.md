@@ -6,7 +6,7 @@ Validation assignment: proves the local pipeline end to end with zero production
 |---|---|
 | Task ID | QWEN-001 |
 | Branch | `qwen/qwen-001-text-utils-tests` |
-| Base commit SHA | `682618ef9644301dde0354c2786f738c309c0070` |
+| Base commit SHA | `d0930bf93af88d33fe6d1dc638bcb62e2b607b03` |
 | Files allowed to CREATE | `tests/test_text_utils.py` |
 | Files allowed to MODIFY | none |
 | Files prohibited | everything else — in particular `app/outreach.py` may NOT be modified, even if you find a bug in it (report it in the PR description instead) |
@@ -17,7 +17,7 @@ Validation assignment: proves the local pipeline end to end with zero production
 
 Write pytest unit tests for two pure functions in `app/outreach.py`:
 
-### 1. `spintax(text: str) -> str` (line ~1128)
+### 1. `spintax(text: str) -> str` (line ~1203 at the pinned base — verify, line numbers drift)
 
 Spintax expands `{a|b|c}` groups by randomly choosing one alternative. Read the
 implementation first. Cover at minimum:
@@ -36,7 +36,7 @@ implementation first. Cover at minimum:
 - empty string input returns empty string
 - a lone `{` with no closing brace returns unchanged (no exception)
 
-### 2. `smart_case(name: str) -> str` (line ~1141)
+### 2. `smart_case(name: str) -> str` (line ~1218 at the pinned base — verify, line numbers drift)
 
 Normalizes ALL-CAPS or all-lower company names to title case with exceptions. Cover at minimum:
 

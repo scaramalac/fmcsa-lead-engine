@@ -1,5 +1,9 @@
 # Task Queue — Local Agent Assignments
 
+Pickup is AUTOMATED: assignments are GitHub issues labeled `agent-ready` carrying a
+```taskcard block; the bridge on Stan's machine (scripts/agent-bridge) claims and
+executes them. This queue is the planning view — the issue is the operative artifact.
+
 Statuses: `ready` (can start) · `assigned` · `in-review` · `merged` · `blocked`
 
 | ID | title | status | priority | effort | files allowed |
