@@ -193,15 +193,23 @@ def test_assignment_surfaces_are_workspace_scoped(tmp_path, monkeypatch):
     assert "shared@x.test" in keys
 
 
-@pytest.mark.xfail(strict=True, reason="proven defect: reply_conversation has no workspace/tenant check; cross-tenant thread detail leakage by reply id (CTO/security fix pending)")
 def test_thread_detail_conversation_is_workspace_scoped(tmp_path):
+    from fastapi import HTTPException
+
     env = _build_env(tmp_path)
-    _seed(env)
+    tp, cy = _seed(env)
     ses = env["ses"]
 
-    # reply 202 belongs to workspace B (cy@cy.test). A workspace-A-scoped surface must not return it.
-    conv = ses.reply_conversation(202)
-    msgs = conv.get("messages") or []
-    # If properly scoped, workspace A caller would get 404/empty; current implementation returns full thread.
-    assert msgs == []
-    assert conv.get("reply") is None
+    # cross-tenant denial, both directions — 404, never a body leak
+    with pytest.raises(HTTPException) as exc_a:
+        ses.reply_conversation(202, workspace=str(tp))
+    assert exc_a.value.status_code == 404
+    with pytest.raises(HTTPException) as exc_b:
+        ses.reply_conversation(101, workspace=str(cy))
+    assert exc_b.value.status_code == 404
+
+    # positive control: owning workspace sees its own thread with full content
+    conv_own = ses.reply_conversation(202, workspace=str(cy))
+    assert any(m.get("body") == "cy body" for m in conv_own["messages"] if m["direction"] == "in")
+    conv_own_tp = ses.reply_conversation(101, workspace=str(tp))
+    assert conv_own_tp["reply"]["body"] == "tp body"
