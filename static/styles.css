@@ -1126,3 +1126,20 @@ html.dark .settings-ro-notice{background:linear-gradient(90deg,rgba(217,119,6,.1
   .studio-card td, .studio-card th { padding: 2px !important; word-break: break-word; }
   .studio-card { max-width: calc(100vw - 24px) !important; }
 }
+
+/* QWEN-015: templates editor responsive collapse */
+@media (max-width: 768px) {
+  .template-grid { grid-template-columns: 1fr; padding: 12px; gap: 12px; }
+  .template-grid .crm-card { padding: 12px; min-width: 0; }
+  .outreach-form { grid-template-columns: 1fr; }
+  .outreach-form .wide { grid-column: auto; }
+  #seqMapGrid { grid-template-columns: 1fr !important; }
+  .template-grid .form-actions { flex-wrap: wrap; justify-content: stretch; gap: 8px; }
+  .template-grid .form-actions .button { flex: 1 1 140px; min-height: 30px; }
+  .template-grid .card-heading { flex-wrap: wrap; gap: 8px; }
+  .template-grid .editor-form input,
+  .template-grid .editor-form select,
+  .template-grid .editor-form textarea { max-width: 100%; min-width: 0; }
+  .template-grid .item-list,
+  .template-grid .template-preview { max-width: 100%; overflow-x: auto; }
+}
