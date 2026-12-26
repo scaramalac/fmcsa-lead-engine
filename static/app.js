@@ -1705,6 +1705,30 @@ function resolveSpintax(text) {
   return out;
 }
 
+function renderMobilePreview() {
+  // P18 mobile preview — synthetic worst-case rendering through OC-6's standalone component.
+  // every personalization field except company_name is treated as missing so the operator
+  // sees exactly what a lead with incomplete data would receive; unsubscribe is inert.
+  const mount = document.getElementById('mobilePreview');
+  if (!mount || typeof renderTemplateMobilePreview !== 'function') return;
+  const subject = els.templateSubject ? els.templateSubject.value || '' : '';
+  const body = els.templateBody ? els.templateBody.value || '' : '';
+  if (!subject.trim() && !body.trim()) { mount.innerHTML = ''; return; }
+  const missing = [];
+  const seen = {};
+  const re = /\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g;
+  let m;
+  const scan = (t) => { while ((m = re.exec(t)) !== null) { const f = m[1]; if (f !== 'company_name' && f !== 'unsubscribe_url' && !seen[f]) { seen[f] = 1; missing.push(f); } } };
+  scan(subject); scan(body);
+  renderTemplateMobilePreview(mount, {
+    subject, body,
+    company_name: 'North Star Regional Intermodal & Specialized Freight Logistics Cooperative LLC',
+    missing_fields: missing,
+    unsubscribe_url: 'https://preview.invalid/unsubscribe/sample-token',
+    width: 390,
+  });
+}
+
 async function testSpintax() {
   if (!els.spintaxPreview) return;
   const subject = els.templateSubject.value || '';
@@ -1719,6 +1743,7 @@ async function testSpintax() {
       samples.push(`<div class="spintax-sample"><div class="spintax-h">Variant ${i + 1} — as ${esc(r.sample_lead?.company_name || 'a real lead')} (${esc(r.sample_lead?.state || '')}) sees it${r.unresolved_spintax ? ' · <strong style="color:#dc2626">WARNING: unresolved spintax braces</strong>' : ''}</div><strong>${esc(r.subject)}</strong><br><br>${esc(r.body)}</div>`);
     }
     els.spintaxPreview.innerHTML = samples.join('');
+    renderMobilePreview();
   } catch (e) {
     els.spintaxPreview.innerHTML = `<div class="muted">Preview error: ${esc(e.message)}</div>`;
   }
