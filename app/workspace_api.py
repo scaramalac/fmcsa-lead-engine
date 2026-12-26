@@ -769,15 +769,51 @@ def enrollment_status_api(enrollment_id: int, request: Request, payload: dict):
                 (ts, enrollment_id),
             )
         if target in ("closed", "paused"):
+            # enrollment-scoped cancellation: rows stamped with this enrollment's id are cancelled
+            # exactly; legacy unstamped rows (NULL enrollment_id, predating the column) fall back to
+            # the dot+campaign predicate. A different contact or re-enrollment cycle in the same
+            # campaign must never lose its rows to this enrollment's pause/close.
             cur = conn.execute(
-                "UPDATE send_queue SET status='cancelled', error='enrollment ' || ? || ' by operator', updated_at=? WHERE dot_number=? AND campaign_id=? AND status IN ('pending','processing')",
-                (target, ts, enr["dot_number"], int(enr["campaign_id"])),
+                """UPDATE send_queue SET status='cancelled', error='enrollment ' || ? || ' by operator', updated_at=?
+                   WHERE status IN ('pending','processing') AND (
+                       enrollment_id=?
+                       OR (enrollment_id IS NULL AND dot_number=? AND campaign_id=?)
+                   )""",
+                (target, ts, enrollment_id, enr["dot_number"], int(enr["campaign_id"])),
             )
             cancelled = cur.rowcount if cur.rowcount is not None else 0
+        rewound = 0
+        if target == "active":
+            # resume restores the cancelled-but-never-sent step: advancement happened at enqueue
+            # time, so a cancelled staged row would otherwise be silently skipped. rewind the step
+            # counter past each unconsumed cancelled step (at most one per pause cycle in practice)
+            # and mark those rows consumed so a later pause/resume cannot rewind them twice.
+            rows = conn.execute(
+                """SELECT DISTINCT step_order FROM send_queue
+                   WHERE enrollment_id=? AND status='cancelled' AND error LIKE 'enrollment paused%'
+                     AND error NOT LIKE '%+rewound' ORDER BY step_order""",
+                (enrollment_id,),
+            ).fetchall()
+            for row in rows:
+                so = int(row["step_order"])
+                prev = conn.execute(
+                    "SELECT MAX(step_order) AS p FROM sequence_steps WHERE sequence_id=? AND step_order<?",
+                    (enr["sequence_id"] or 0, so),
+                ).fetchone()
+                back_to = int(prev["p"]) if prev and prev["p"] is not None else 0
+                conn.execute(
+                    "UPDATE enrollments SET step=?, updated_at=? WHERE id=? AND step>=?",
+                    (back_to, ts, enrollment_id, so),
+                )
+                conn.execute(
+                    "UPDATE send_queue SET error=error||'+rewound', updated_at=? WHERE enrollment_id=? AND status='cancelled' AND step_order=? AND error LIKE 'enrollment paused%' AND error NOT LIKE '%+rewound'",
+                    (ts, enrollment_id, so),
+                )
+                rewound += 1
         conn.commit()
         log_audit(conn, email, f"enrollment.{target}", "enrollment", enrollment_id, workspace_id=wid,
-                  detail={"dot": enr["dot_number"], "queue_cancelled": cancelled})
-        return {"ok": True, "enrollment_id": enrollment_id, "status": target, "queue_cancelled": cancelled}
+                  detail={"dot": enr["dot_number"], "queue_cancelled": cancelled, "steps_rewound": rewound})
+        return {"ok": True, "enrollment_id": enrollment_id, "status": target, "queue_cancelled": cancelled, "steps_rewound": rewound}
     finally:
         conn.close()
 
