@@ -131,3 +131,10 @@ per the directive "test before claiming automation":
 - Approval items all staged: #122 tenant scoping (OC-5 adversarial review integrated — whitelist + 8 migrated surfaces), #129 orphan-dispatch guard, #133 timezone normalization. Suite 946+/1xf.
 - Review loop proof: OC-5 caught partial scoping pre-merge — the leak never shipped. xfail(strict) discipline forced its own removal in #129. Characterization tests inverted by design in #133.
 - Worker fleet: coordination offline 2:45pm+ (machine disconnect); sessions continue locally.
+
+## 2026-12-26 evening batch execution
+- 16:10-16:25 PST: full approval batch merged + deployed (fcfe2b8): #122 tenant scoping, #119 funnel tests, #129 orphan guard, #133 timezone fix, #135 positive-reply cancellation. Backup pre-deploy-backup-20261226-1610.db.
+- Suite after all merges: 952 passed, 1 skipped, 0 xfailed — zero open known-defect markers for the first time.
+- Stan directive 14:58 PST: "Batch approved and auto approved going forward" — standing auto-approval for pipeline-disciplined merges+deploys.
+- Round-6/7 worker PRs: #136 frequency-guard edges (OC-7) merged, #139 holiday policy (OC-2) merged; #137 (OC-1) + #138 (OC-3) in correction cycles.
+- Known flake: test_positive_control_next_step_sends ordering-dependent — OC-2 assigned QWEN-037 root-cause.
