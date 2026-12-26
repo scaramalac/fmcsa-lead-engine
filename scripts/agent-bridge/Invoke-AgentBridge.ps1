@@ -113,7 +113,18 @@ function Invoke-Assignment($issue, $card) {
     $workDir = Join-Path $Config.work_root $taskId
     Write-Log "[$taskId] preparing workdir $workDir at base $($card.base_sha)"
 
-    if (Test-Path $workDir) { Remove-Item -Recurse -Force $workDir }
+    # never destroy existing work: an interrupted or in-flight assignment directory is
+    # archived, not deleted (independent-review directive). dry-run must be fully
+    # non-destructive - it neither archives nor clones.
+    if ($DryRun) {
+        Write-Log "[$taskId] DRY-RUN  -  would prepare workdir $workDir at base $($card.base_sha) (non-destructive: no clone, no archive)"
+        return @{ ok = $true; dryrun = $true }
+    }
+    if (Test-Path $workDir) {
+        $archive = $workDir + '-archive-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+        Write-Log "[$taskId] workdir exists  -  archiving to $archive (never deleting unfinished work)"
+        Move-Item -Path $workDir -Destination $archive
+    }
     New-Item -ItemType Directory -Force -Path $workDir | Out-Null
 
     # fresh clone at the PINNED commit  -  never a moving HEAD
