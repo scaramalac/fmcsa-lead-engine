@@ -192,6 +192,13 @@
           var hostW = host && host.clientWidth ? Math.min(host.clientWidth, viewport) : viewport;
           var px = Math.min(390, Math.max(0, hostW - 32));
           if (px > 0) frames[fi].style.width = String(px) + 'px';
+          var rootEl = frames[fi].parentNode;
+          while (rootEl && (!rootEl.className || String(rootEl.className).indexOf('qwen010-root') === -1)) rootEl = rootEl.parentNode;
+          var st = rootEl && rootEl.querySelector ? rootEl.querySelector('.qwen010-status') : null;
+          if (st && px > 0) {
+            var m = /^(Preview width: \d+ px)/.exec(st.textContent || '');
+            st.textContent = (m ? m[1] : 'Preview width') + ' (rendered ' + String(px) + ' px)';
+          }
         }
       });
     }
