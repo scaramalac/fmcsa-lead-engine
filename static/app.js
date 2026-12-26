@@ -4554,7 +4554,7 @@ window._wsStartWizard = async function(wsId) {
   try {
     const r = await fetchJson('/api/workspaces/' + wsId + '/wizard', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name, purpose}) });
     window._wizardState = { campaignId: r.campaign_id, wsId: wsId, step: 1,
-      data: { purpose: purpose, statuses: ['active','pending','withdrawn'], state: '', min_power_units: '', max_power_units: '', template_ids: [], sender_account_ids: [], daily_limit: 50 } };
+      data: { purpose: purpose, statuses: ['active','pending','withdrawn'], state: '', min_power_units: '', max_power_units: '', tags_include: '', tags_exclude: '', template_ids: [], sender_account_ids: [], daily_limit: 50 } };
     window._studioRender();
   } catch (e) { showToast(e.message); }
 };
@@ -4587,7 +4587,10 @@ window._studioRender = async function() {
       + '<span><label>State (optional)</label><input id="wizState" class="studio-input" style="width:70px" maxlength="2" placeholder="TX" value="' + esc(st.data.state) + '"></span>'
       + '<span><label>Min trucks</label><input id="wizMinPU" class="studio-input" style="width:80px" type="number" min="0" value="' + esc(String(st.data.min_power_units)) + '"></span>'
       + '<span><label>Max trucks</label><input id="wizMaxPU" class="studio-input" style="width:80px" type="number" min="0" value="' + esc(String(st.data.max_power_units)) + '"></span></div>'
-      + '<div class="muted" style="font-size:11px">Cybersecurity audience: set min trucks to 50.</div>';
+      + '<div class="studio-field" style="display:flex;gap:10px">'
+      + '<span style="flex:1"><label>Require tags (optional)</label><input id="wizTagsInc" class="studio-input" placeholder="warm, opened-no-reply" value="' + esc(String(st.data.tags_include || '')) + '"></span>'
+      + '<span style="flex:1"><label>Exclude tags (optional)</label><input id="wizTagsExc" class="studio-input" placeholder="bad-fit, do-not-contact" value="' + esc(String(st.data.tags_exclude || '')) + '"></span></div>'
+      + '<div class="muted" style="font-size:11px">Cybersecurity audience: set min trucks to 50. Require tags = contact must carry at least one; exclude tags = any match drops them. Preview and fill apply identical semantics.</div>';
   } else if (stepKey === 'templates') {
     body = '<div class="studio-field"><label>Sequence templates</label><div id="wizTemplates" class="studio-list">loading…</div></div>';
   } else if (stepKey === 'route') {
@@ -4650,7 +4653,9 @@ window._studioCollect = function() {
     return { step: 'audience', payload: { statuses: statuses,
       state: document.getElementById('wizState').value.trim().toUpperCase(),
       min_power_units: minpu ? parseInt(minpu, 10) : null,
-      max_power_units: maxpu ? parseInt(maxpu, 10) : null } };
+      max_power_units: maxpu ? parseInt(maxpu, 10) : null,
+      tags_include: (document.getElementById('wizTagsInc') || {}).value || '',
+      tags_exclude: (document.getElementById('wizTagsExc') || {}).value || '' } };
   }
   if (stepKey === 'templates') {
     const ids = [...document.querySelectorAll('.wiz-template:checked')].map(cb => parseInt(cb.value, 10));

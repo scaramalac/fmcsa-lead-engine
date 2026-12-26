@@ -513,16 +513,37 @@ def fill_audience(conn, campaign_id: int, workspace_id: int, min_trucks: int = 5
             pass
         camp_row = conn.execute("SELECT sequence_id FROM campaigns WHERE id=?", (campaign_id,)).fetchone()
         camp_seq = int(camp_row["sequence_id"]) if camp_row and camp_row["sequence_id"] else None
+        # P17: the campaign's persisted tag spec narrows the fill — identical semantics to
+        # audience_preview so what the operator previewed is what actually enrolls.
+        tag_sql, tag_params = "", []
+        try:
+            link_row = conn.execute("SELECT audience_tags_include, audience_tags_exclude FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
+            conn.execute("SELECT 1 FROM contact_tags LIMIT 1")
+            if link_row and "audience_tags_include" in link_row.keys():
+                tags_inc = [t.strip().lower() for t in (link_row["audience_tags_include"] or "").split(",") if t.strip()]
+                tags_exc = [t.strip().lower() for t in (link_row["audience_tags_exclude"] or "").split(",") if t.strip()]
+                if tags_inc:
+                    ph = ",".join("?" for _ in tags_inc)
+                    tag_sql += " AND EXISTS(SELECT 1 FROM contact_tags cti WHERE cti.workspace_id=? AND lower(cti.email)=lower(l.email_address) AND lower(cti.tag) IN (" + ph + "))"
+                    tag_params.append(workspace_id)
+                    tag_params.extend(tags_inc)
+                if tags_exc:
+                    phx = ",".join("?" for _ in tags_exc)
+                    tag_sql += " AND NOT EXISTS(SELECT 1 FROM contact_tags ctx WHERE ctx.workspace_id=? AND lower(ctx.email)=lower(l.email_address) AND lower(ctx.tag) IN (" + phx + "))"
+                    tag_params.append(workspace_id)
+                    tag_params.extend(tags_exc)
+        except Exception:
+            tag_sql, tag_params = "", []
         rows_out = conn.execute(
             """
             SELECT l.dot_number, l.email_address, l.power_units FROM fmcsa.leads l
             WHERE l.power_units >= ? AND l.email_address IS NOT NULL AND l.email_address != ''
               AND NOT EXISTS(SELECT 1 FROM enrollments e WHERE e.campaign_id=? AND e.dot_number=l.dot_number)
-            """ + supp_sql + """
+            """ + supp_sql + tag_sql + """
             ORDER BY l.power_units DESC, l.dot_number ASC
             LIMIT ?
             """,
-            (int(min_trucks), campaign_id, remaining),
+            [int(min_trucks), campaign_id] + tag_params + [remaining],
         ).fetchall()
         for r in rows_out:
             try:
@@ -632,13 +653,24 @@ def audience_autofill_config_api(campaign_id: int, request: Request, payload: di
             raise HTTPException(status_code=403, detail=str(exc))
         enabled = 1 if payload.get("enabled") else 0
         min_trucks = max(1, min(50000, int(payload.get("min_trucks") or 50)))
+        # P17: tag-driven audience spec — stored on the link, applied identically by preview and fill
+        def _clean_tags(v):
+            items = v if isinstance(v, list) else str(v or "").split(",")
+            out = []
+            for t in items:
+                t = str(t).strip().lower()
+                if t and len(t) <= 64 and t not in out:
+                    out.append(t)
+            return ",".join(out[:20])
+        tags_inc = _clean_tags(payload.get("tags_include"))
+        tags_exc = _clean_tags(payload.get("tags_exclude"))
         conn.execute(
-            "UPDATE campaign_workspace_link SET audience_autofill=?, audience_min_trucks=?, updated_at=? WHERE campaign_id=?",
-            (enabled, min_trucks, now_iso(), campaign_id),
+            "UPDATE campaign_workspace_link SET audience_autofill=?, audience_min_trucks=?, audience_tags_include=?, audience_tags_exclude=?, updated_at=? WHERE campaign_id=?",
+            (enabled, min_trucks, tags_inc, tags_exc, now_iso(), campaign_id),
         )
         conn.commit()
         log_audit(conn, email, "campaign.autofill_on" if enabled else "campaign.autofill_off", "campaign", campaign_id, workspace_id=wid, detail=f"min_trucks={min_trucks}")
-        return {"ok": True, "campaign_id": campaign_id, "audience_autofill": bool(enabled), "min_trucks": min_trucks}
+        return {"ok": True, "campaign_id": campaign_id, "audience_autofill": bool(enabled), "min_trucks": min_trucks, "tags_include": tags_inc, "tags_exclude": tags_exc}
     finally:
         conn.close()
 
