@@ -81,3 +81,27 @@ def test_empty_and_missing(conn):
     from app.ses import thread_sla_map
     assert thread_sla_map(conn, "1", []) == {}
     assert thread_sla_map(conn, "1", ["nobody@co.test"], now=NOW) == {}
+
+
+def test_sla_multi_sender_batched_correctness(conn):
+    """N+1-elimination regression: many senders, mixed states — each sender's SLA
+    must reflect ITS OWN first inbound/outbound pair, never a neighbor's."""
+    from app.ses import thread_sla_map
+    rid = 0
+    mid = 0
+    for i in range(30):
+        em = f"multi{i}@example.test"
+        rid += 1
+        conn.execute("INSERT INTO replies VALUES(?,?,?,?,?)",
+                     (rid, f"D{i}", em, "ws1@example.com", f"2026-12-20T08:{i % 60:02d}:00Z"))
+    for i in range(15):
+        mid += 1
+        conn.execute("INSERT INTO sent_messages VALUES(?,?,?,?,?)",
+                     (mid, f"multi{i}@example.test", "sent", f"2026-12-20T09:{i % 60:02d}:00Z", 1))
+    conn.commit()
+    m = thread_sla_map(conn, "1", [f"multi{i}@example.test" for i in range(30)], now=NOW)
+    assert len(m) == 30
+    for i in range(15):
+        assert m[f"multi{i}@example.test"]["state"] == "met", f"sender {i}: {m.get(f'multi{i}@example.test')}"
+    for i in range(15, 30):
+        assert m[f"multi{i}@example.test"]["state"] == "breached", f"sender {i}: {m.get(f'multi{i}@example.test')}"
