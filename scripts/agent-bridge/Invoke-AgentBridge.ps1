@@ -55,9 +55,31 @@ function Get-WorkerId($cfg) {
 $script:LogFile = Join-Path $LogDir ("bridge-" + (Get-WorkerId $Config) + "-" + (Get-Date -Format 'yyyyMMdd') + ".log")
 
 # ---- never silently substitute a paid model: the pinned identifier is verified verbatim
-$ExpectedModel = 'deepseek-v4.1-flash-free'
-if ($Config.model -notlike "*$ExpectedModel*") {
-    throw "config model '$($Config.model)' is not the approved free identifier '*$ExpectedModel*'  -  refusing to run rather than silently billing a paid model"
+# multi-model allowlist (eight-worker directive): exact-match against the config's own
+# approved list. never substring - 'qwen' must not match an unintended hosted variant.
+# default preserves the DeepSeek-only pilot behavior when the key is absent.
+# local Ollama models are only approved when explicitly listed AND verifiably local:
+# the ollama provider resolves to localhost - never a hosted lookalike.
+$defaultAllow = @('opencode/deepseek-v4.1-flash-free')
+$allowProp = $Config.PSObject.Properties['allowed_models']
+$allowedModels = if ($allowProp -and $allowProp.Value) { @($allowProp.Value) } else { $defaultAllow }
+$exact = $false
+foreach ($m in $allowedModels) { if ($Config.model -ceq $m) { $exact = $true; break } }
+if (-not $exact) {
+    throw "config model '$($Config.model)' is not in this worker's exact-match allowlist [$($allowedModels -join ', ')]  -  refusing to run rather than silently billing a paid model"
+}
+if ($Config.model -like 'ollama/*') {
+    # verify the provider resolves to LOCAL Ollama before classifying it as local: the
+    # API must answer on localhost and actually serve the named model.
+    try {
+        $tags = Invoke-RestMethod -Uri 'http://localhost:11434/api/tags' -TimeoutSec 5
+        $shortName = $Config.model.Substring(7)
+        $found = $false
+        foreach ($mm in $tags.models) { if ($mm.name -ceq $shortName) { $found = $true; break } }
+        if (-not $found) { throw "local Ollama is up but does not serve '$shortName'" }
+    } catch {
+        throw "model '$($Config.model)' claims local Ollama but verification failed: $($_.Exception.Message)"
+    }
 }
 
 function Test-TrustedAuthor([string]$login) {
