@@ -142,3 +142,10 @@ per the directive "test before claiming automation":
 ## 2026-12-26 17:45 PST second deploy
 - Merged + deployed (0d69d0c): #141 queue/placement scoping, #137 pause/resume tests, #138 engagement tests, #140 warmup tests. Fixture collision (OC-3 hand-rolled schema) fixed test-side. Suite 981 passed.
 - Round-8 assigned: OC-5 batch adversarial review, OC-1 compliance footer, OC-3 variant significance, OC-4 bounce alerting.
+
+## 2026-12-26 19:15 PST third deploy — security fix + suite crosses 1000
+- SECURITY: OC-7 proved cross-tenant leak in reply_conversation (full thread bodies by reply id). Fixed via workspace_replies_scope, denial both directions proven, xfail removed in same PR (#147). Frontend auto-injects workspace on all GETs — end-to-end closure.
+- Merged: #142 inbox isolation, #143 version-history component, #144 compliance footer, #145 bounce alerts, #146 flake fix (minute-pacing wall-clock dependence — OC-2 root-caused).
+- Deployed d07b205. Suite: 1004 passed, 1 skipped — crossed 1000 tests.
+- Model failover validated: OC-8 wedged on iceman, productive on nemotron-3.5-lightning-free. oc.py registry hardened (Windows locking retries; delete-idempotency bug found — manual key removal required).
+- Round-9 assigned to all 8 workers.
