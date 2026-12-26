@@ -14,6 +14,10 @@ def _conn():
     conn.execute("CREATE TABLE outreach_events(id INTEGER PRIMARY KEY, dot_number TEXT, event_type TEXT, channel TEXT, notes TEXT, created_at TEXT)")
     conn.execute("INSERT INTO settings VALUES('send_window_start','0')")
     conn.execute("INSERT INTO settings VALUES('send_window_end','23')")
+    # the stuck-queue detector is INTENTIONALLY silent when the send window is closed —
+    # including weekends under the production default send_weekdays_only='1'. tests of the
+    # detector must pin the window open or they pass Mon-Fri and fail on weekends.
+    conn.execute("INSERT INTO settings VALUES('send_weekdays_only','0')")
     return conn
 
 
