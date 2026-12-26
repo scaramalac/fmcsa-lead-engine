@@ -168,7 +168,7 @@ The task card follows below this line.
         # array-message parser - every newline in the card was being destroyed (the agent
         # literally reported 'I only see the heading'). the prompt travels as a --file
         # attachment instead, which arrives intact, plus a short directing message.
-        $proc = Start-Process -FilePath $opencodeExe -ArgumentList @('run', '--model', $Config.model, '--auto', '--file', $promptFile, 'Implement the attached task card exactly and immediately. Work only inside this directory. When finished, run the validation command from the card here and stop.') `
+        $proc = Start-Process -FilePath $opencodeExe -ArgumentList @('run', 'Implement the attached task card exactly and immediately. Work only inside this directory. When finished, run the validation command from the card here and stop.', '--model', $Config.model, '--auto', '--file', $promptFile) `
             -WorkingDirectory $workDir -NoNewWindow -PassThru `
             -RedirectStandardOutput (Join-Path $LogDir "$taskId-out.log") `
             -RedirectStandardError (Join-Path $LogDir "$taskId-err.log")
