@@ -1224,11 +1224,13 @@ def smart_case(name: str) -> str:
     if s.isupper() or s.islower():
         small = {"and", "of", "the", "de", "la", "y", "e"}
         out = []
-        for w in s.split():
+        for idx, w in enumerate(s.split()):
             wl = w.lower().strip(".,")
             if wl in ("llc", "inc", "usa", "us", "ii", "iii", "iv"):
                 out.append(w.upper().strip(".,") + ("." if w.endswith(".") else ""))
-            elif wl in small:
+            elif wl in small and idx > 0:
+                # leading articles stay capitalized — the company name is a proper noun:
+                # "THE BEST OF THE WEST" renders "The Best of the West", never lowercase-leading
                 out.append(w.lower())
             else:
                 out.append(w.capitalize())
