@@ -124,9 +124,20 @@ function Invoke-Assignment($issue, $card) {
             -WorkingDirectory $workDir -NoNewWindow -PassThru `
             -RedirectStandardOutput (Join-Path $LogDir "$taskId-out.log") `
             -RedirectStandardError (Join-Path $LogDir "$taskId-err.log")
-        $finished = $proc.WaitForExit($Config.timeout_minutes * 60 * 1000)
-        if (-not $finished) {
-            $proc.Kill()
+        # poll-loop supervision: a single blocking WaitForExit proved unreliable when the
+        # cmd shim outlives a crashed node child (run 2 hung past its timeout). poll exit
+        # state, enforce the deadline manually, and kill the whole process TREE so orphaned
+        # node children cannot survive as zombies holding the workdir.
+        $deadline = (Get-Date).AddMinutes($Config.timeout_minutes)
+        $timedOut = $false
+        while (-not $proc.HasExited) {
+            if ((Get-Date) -gt $deadline) { $timedOut = $true; break }
+            Start-Sleep -Seconds 10
+            $proc.Refresh()
+        }
+        if ($timedOut) {
+            try { & taskkill /PID $proc.Id /T /F 2>$null | Out-Null } catch {}
+            if (-not $proc.HasExited) { try { $proc.Kill() } catch {} }
             throw "execution timeout after $($Config.timeout_minutes) minutes  -  task too big or agent stuck"
         }
 
