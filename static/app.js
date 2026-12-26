@@ -1743,10 +1743,12 @@ async function testSpintax() {
       samples.push(`<div class="spintax-sample"><div class="spintax-h">Variant ${i + 1} — as ${esc(r.sample_lead?.company_name || 'a real lead')} (${esc(r.sample_lead?.state || '')}) sees it${r.unresolved_spintax ? ' · <strong style="color:#dc2626">WARNING: unresolved spintax braces</strong>' : ''}</div><strong>${esc(r.subject)}</strong><br><br>${esc(r.body)}</div>`);
     }
     els.spintaxPreview.innerHTML = samples.join('');
-    renderMobilePreview();
   } catch (e) {
     els.spintaxPreview.innerHTML = `<div class="muted">Preview error: ${esc(e.message)}</div>`;
   }
+  // independent surface: the synthetic mobile preview needs no sample lead —
+  // it renders even when the registry-backed spintax preview errors
+  renderMobilePreview();
 }
 
 async function loadWarmLeads() {

@@ -56,7 +56,7 @@
       '.qwen010-subject{font-size:16px;font-weight:600;color:#111827;margin:0 0 12px 0;overflow-wrap:anywhere;word-break:break-word;white-space:pre-wrap;max-width:100%;min-width:0;}',
       '.qwen010-body{font-size:14px;color:#1f2937;margin:0 0 14px 0;overflow-wrap:anywhere;word-break:break-word;white-space:pre-wrap;max-width:100%;min-width:0;}',
       '.qwen010-unsub-wrap{margin-top:12px;padding-top:10px;border-top:1px solid #e5e7eb;font-size:12px;color:#6b7280;overflow-wrap:anywhere;word-break:break-word;}',
-      '.qwen010-unsub{color:#2563eb;text-decoration:underline;cursor:default;pointer-events:none;}'
+      '.qwen010-unsub{color:#6b7280;text-decoration:underline dotted;cursor:default;pointer-events:none;font-style:italic;}'
     ].join('');
     var head = doc.head || doc.getElementsByTagName('head')[0] || doc.documentElement;
     if (head && head.appendChild) head.appendChild(style);
@@ -174,7 +174,26 @@
       var px = computeFrameWidth(doc, container, selectedWidth);
       frame.style.width = String(px) + 'px';
       frame.style.maxWidth = '100%';
-      status.textContent = 'Preview width: ' + String(width) + ' px';
+      // honest label: report the actual rendered frame width, which clamps to the
+      // phone maximum and to the available viewport — never claims 768 while rendering 390
+      status.textContent = 'Preview width: ' + String(width) + ' px (rendered ' + String(px) + ' px)';
+    }
+    if (!doc.__qwen010ResizeBound && doc.defaultView && doc.defaultView.addEventListener) {
+      doc.__qwen010ResizeBound = true;
+      doc.defaultView.addEventListener('resize', function () {
+        // recompute against the live viewport — a frame sized at desktop must not
+        // clip past a shrunken/rotated viewport it was never re-laid-out for
+        var frames = doc.querySelectorAll ? doc.querySelectorAll('.qwen010-frame') : [];
+        for (var fi = 0; fi < frames.length; fi++) {
+          var host = frames[fi].parentNode;
+          while (host && (!host.clientWidth || host.clientWidth <= 0)) host = host.parentNode;
+          var win = doc.defaultView;
+          var viewport = win && win.innerWidth ? win.innerWidth : 1024;
+          var hostW = host && host.clientWidth ? Math.min(host.clientWidth, viewport) : viewport;
+          var px = Math.min(390, Math.max(0, hostW - 32));
+          if (px > 0) frames[fi].style.width = String(px) + 'px';
+        }
+      });
     }
 
     for (var wi = 0; wi < WIDTHS.length; wi++) {
