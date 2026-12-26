@@ -3287,6 +3287,7 @@ let inboxSearch = '';
 function inboxMatches(r, f) {
   const cls = (r.classification || '').toLowerCase();
   const isAuto = cls.includes('out_of_office') || cls.includes('ooo');
+  if (f === 'sla_overdue') return !!(r.sla && r.sla.state === 'breached');
   if (f === 'needs') return (!cls && !isAuto) || !!r.positive_unworked;
   if (f === 'positive') return cls.includes('positive');
   if (f === 'negative') return cls.includes('negative') || cls === 'not_interested';
@@ -3403,6 +3404,7 @@ async function renderInboxList() {
   // counts
   const counts = {needs: 0, positive: 0, out_of_office: 0, wrong_person: 0, negative: 0, all: inboxRows.length};
   inboxRows.forEach(r => {
+    if (inboxMatches(r, 'sla_overdue')) counts.sla_overdue = (counts.sla_overdue || 0) + 1;
     if (inboxMatches(r, 'needs')) counts.needs++;
     if (inboxMatches(r, 'positive')) counts.positive++;
     if (inboxMatches(r, 'out_of_office')) counts.out_of_office++;
