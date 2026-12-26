@@ -39,6 +39,6 @@ Writer isolation requirements per assignment:
 
 QWEN-001 is the validation assignment — it exists to prove the local pipeline end
 to end (clone → branch → implement → validate → PR → review → merge). QWEN-002/003
-may be released to OC-2/OC-3 once the pilot merges. Cards are released by adding
+are RELEASED to OC-2/OC-3 — pilot QWEN-001 merged Dec 26 (PR #70). The base SHA in both cards is green-master bc1fada604d6511f4d1aacc34af93e0c935eb084. Cards are released by adding
 the `agent-ready` label to their issue — an unlabeled issue is invisible to every
 bridge by design.
