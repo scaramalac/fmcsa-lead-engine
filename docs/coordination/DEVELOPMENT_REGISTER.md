@@ -38,7 +38,7 @@ Owners: D=Devin · Q=Qwen (shelved — OpenCode not yet operational).
 
 | phase | status | owner | evidence | remaining |
 |---|---|---|---|---|
-| P16 customer verification/anti-abuse | ◐ | D | permission enforcement, suppression machinery, self-service workspace provisioning API + UI (PRs #41/#42) | customer onboarding verification flows |
+| P16 customer verification/anti-abuse | ◐ | D | permission enforcement, suppression machinery, self-service workspace provisioning API + UI (PRs #41/#42); **workspace activation terminal step** (PR #72 — deliberate owner-only flip once senders+postal genuinely exist; independent journey verification had proven the chain impossible without database surgery); SPF content gate refuses `v=spf1 -all` deny-all domains; send window correctly evaluated in America/Chicago (PR #79 — was UTC-shifted 6h) | customer onboarding verification flows |
 | P17 universal contact management | ◐ | D | CSV import + dedupe; contact tags API + inbox UI browser-verified (PR #22/#25) | forms/preference center, tag-driven audience filters |
 | P18 advanced template editor | ◐ | D | spintax tester, per-workspace templates, preview | design blocks, versioning UI, mobile previews |
 | P19 deliverability intelligence | ◐ | D | deliverability center, Postmaster diagnostics, placement probes, bounce analysis; verdict corrected Dec 25: last 13 consecutive probes inbox, opens 20-32% — warmup succeeded, 28% figure was stale early-warmup history | custom-domain mailbox probing |
