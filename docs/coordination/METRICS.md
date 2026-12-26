@@ -9,6 +9,33 @@ throttling and rework. Updated each cycle by the CTO. Times PT.
 |---|---|---|---|---|---|---|---|---|---|
 | 1 | QWEN-001 | OC-1 | 16:56 immediate | 11 min | pipeline executed end-to-end; failed at enforcement — defect in the BRIDGE (own scaffolding file tripped scope check), agent work correct | n/a (never PR'd) | n/a | 0 | bridge fix PR #81 |
 | 2 | QWEN-001 | OC-1 | 17:14 immediate | stalled >25min, model responsive to probes — agentic-loop stall, free-tier variance | pending timeout/kill | — | — | — | free-tier peak-hour latency is the constraint |
+| 3 | QWEN-001 | OC-1 | 22:05 immediate | 5 min | agent wandered into parallel interactive workspace (C:\Users\scara\fmcsa-workspaces), never wrote target file — validation correctly failed | — | — | 1 | root cause class A: prompt flattening (see below) |
+| 4 | QWEN-001/2/3/007 | OC-1..4 | 22:25 immediate | 20 SECONDS each | instant exit: agent reported "I only see the heading" — prompt arrived DESTROYED | — | — | — | root cause class B found |
+
+## Root causes discovered tonight (all in MY bridge, none in the agents)
+
+1. **Prompt flattening (the big one)**: positional message arguments are joined with SPACES
+   both by PowerShell Start-Process array handling and opencode's array-message parser —
+   every newline in the task card was destroyed before reaching the model. Explains every
+   failure all evening: run 1's agent got a flattened blob (enough signal to grok the topic
+   but not the constraints — hence exploring instead of implementing). Fix: --file attachment
+   (probe-validated: model reported exact correct line count + code-block presence).
+   Argument ordering matters: yargs array options swallow trailing positionals — message first.
+2. **Array-collapse with multiple ready issues** (PS 5.1 ConvertFrom-Json emits the array as
+   one object) — multi-worker claiming impossible until fixed via foreach unrolling.
+3. **Shared log file lock** — four concurrent bridges; QWEN-002's first run died to it.
+   Fixed: per-worker log files + retry.
+4. **Strict-mode optional config property** — missing worker_id key threw at startup.
+5. **Blocking WaitForExit hang** — cmd shim outliving dead node child; fixed via poll-loop
+   supervision + process-tree kill.
+6. **Session bleed was NOT confirmed** — the wandering was agent curiosity driven by the
+   flattened prompt, not opencode session reuse.
+
+## Process-safety incident
+
+CTO broad process sweeps killed the user's OpenCode Desktop app alongside zombie workers
+(~22:20) — mobile app connectivity lost. Restarted. Rule going forward: kill patterns must
+never bare-match 'opencode' — only exact bridge/opencode-cli instances spawned by the bridge.
 
 ## Free-tier latency observations
 
