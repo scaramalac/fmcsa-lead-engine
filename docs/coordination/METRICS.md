@@ -50,3 +50,28 @@ per the directive "test before claiming automation":
 - restart behavior: recovery machinery implemented (PR #86), NOT yet exercised live
 - duplicate prevention: claim-verify atomicity designed, partially exercised (run 1 claim correct; simultaneous-claimer race never tested)
 - the GitHub handoff itself: fully automated (issue → execution) — proven in run 1 up to the enforcement stage
+
+## Dec 25 late-night update (23:30-24:00 CT window observations)
+
+### Runs 5-8 (OC-2 QWEN-002, OC-3 QWEN-003 retries)
+- both workers failed validation twice each: agent process exited in 20-35 seconds
+  producing nothing — validation then failed honestly ("file or directory not found").
+- direct probes at ~23:40 UTC Dec 26: BOTH deepseek-v4.1-flash-free and hy4-flash-free
+  print the model header then produce no content within 90s — free-tier hosted inference
+  degraded/stalling at this hour. Earlier in the evening the same probes answered in <90s.
+  Conclusion: not a bridge defect — provider-side degradation. OC-7/OC-8 runs launched
+  23:12-23:20 will validate whether generation completes given 45-90min timeouts.
+
+### Multi-model verification findings
+- ollama api/tags appends ':latest' to untagged names — exact-match verification must
+  accept both forms (fixed in bridge).
+- ollama num_ctx defaults to 4096 regardless of model capability — derived model with
+  PARAMETER num_ctx 16384 verified exactly 16384 via /api/ps. This was the entire cause
+  of the OC-7/OC-8 HTTP 400 context errors.
+
+### Send-window production analysis (read-only)
+- all sends observed outside the 08:00-18:00 America/Chicago window on Dec 25-26 predate
+  the PR #79 fix merge (01:12 UTC Dec 26) — no evidence of a live defect.
+- verification point: after 14:00 UTC Dec 26, confirm sends respect the CT window.
+- the 18:00-23:59 UTC Dec 25 gap (zero sends in mid-window) predates the fix as well;
+  plausibly capacity/ramp exhaustion — re-evaluate with post-fix data.
