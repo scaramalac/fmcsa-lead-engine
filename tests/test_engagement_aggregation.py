@@ -45,7 +45,7 @@ def _db(tmp_path, monkeypatch):
         );
         CREATE TABLE templates(id INTEGER PRIMARY KEY, name TEXT);
         CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT, updated_at TEXT);
-        CREATE TABLE send_queue(id INTEGER PRIMARY KEY, status TEXT, scheduled_at TEXT);
+        CREATE TABLE send_queue(id INTEGER PRIMARY KEY, status TEXT, scheduled_at TEXT, sender_account_id INTEGER);
         CREATE TABLE replies(id INTEGER PRIMARY KEY, dot_number TEXT, classification TEXT, body TEXT, created_at TEXT, account_email TEXT);
         CREATE TABLE outreach_leads(dot_number TEXT PRIMARY KEY, status TEXT);
         CREATE TABLE inbound_leads(id INTEGER PRIMARY KEY, status TEXT, created_at TEXT);
