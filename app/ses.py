@@ -9119,20 +9119,36 @@ def _landing_visits_30d(conn) -> int:
         return 0
 
 
-def placement_summary(conn: sqlite3.Connection) -> dict[str, Any]:
+def _placement_workspace_filter(conn: sqlite3.Connection, workspace_param: str) -> tuple[str, list]:
+    """Probes carry only a sender_email string — scope them through the workspace's sender accounts."""
+    wp = (workspace_param or "").strip()
+    if not wp or wp == "all":
+        return "", []
+    try:
+        wid = int(wp)
+    except Exception:
+        return "", []
+    if wid == 1:
+        return (" AND sender_email IN (SELECT sender_email FROM sender_accounts WHERE workspace_id=1 OR workspace_id IS NULL)", [])
+    return (" AND sender_email IN (SELECT sender_email FROM sender_accounts WHERE workspace_id=?)", [wid])
+
+
+def placement_summary(conn: sqlite3.Connection, workspace_param: str = "") -> dict[str, Any]:
     try:
         ensure_placement_schema(conn)
+        pws_sql, pws_params = _placement_workspace_filter(conn, workspace_param)
         rows_ = conn.execute(
-            "SELECT result, count(*) n FROM placement_probes GROUP BY result"
+            "SELECT result, count(*) n FROM placement_probes WHERE 1=1" + pws_sql + " GROUP BY result",
+            (*pws_params,),
         ).fetchall()
         out = {r["result"]: r["n"] for r in rows_}
-        recent = rows(conn, "SELECT sender_email, result, folder, substr(sent_at,1,10) day FROM placement_probes ORDER BY id DESC LIMIT 14")
+        recent = rows(conn, "SELECT sender_email, result, folder, substr(sent_at,1,10) day FROM placement_probes WHERE 1=1" + pws_sql + " ORDER BY id DESC LIMIT 14", (*pws_params,))
         by_domain = rows(conn, """
             SELECT substr(sender_email, instr(sender_email,'@')+1) domain,
                    sum(case when result='inbox' then 1 else 0 end) inbox_n,
                    sum(case when result='spam' then 1 else 0 end) spam_n,
                    sum(case when result='pending' then 1 else 0 end) pending_n
-            FROM placement_probes GROUP BY domain ORDER BY domain""")
+            FROM placement_probes WHERE 1=1""" + pws_sql + """ GROUP BY domain ORDER BY domain""", (*pws_params,))
         return {"counts": out, "recent": recent, "by_domain": by_domain}
     except Exception:
         return {"counts": {}, "recent": []}
@@ -9344,7 +9360,10 @@ def ses_analytics(period: str = "all", workspace: str = ""):
             """,
             (*aws_params,),
         )
-        queue_stat = dict(conn.execute("SELECT sum(case when status='pending' then 1 else 0 end) pending, sum(case when status='sent' then 1 else 0 end) sent, sum(case when status='failed' then 1 else 0 end) failed, sum(case when status='cancelled' then 1 else 0 end) cancelled FROM send_queue").fetchone())
+        queue_stat = dict(conn.execute(
+            "SELECT sum(case when sq.status='pending' then 1 else 0 end) pending, sum(case when sq.status='sent' then 1 else 0 end) sent, sum(case when sq.status='failed' then 1 else 0 end) failed, sum(case when sq.status='cancelled' then 1 else 0 end) cancelled FROM send_queue sq LEFT JOIN sender_accounts sa ON sa.id=sq.sender_account_id WHERE 1=1" + sas_sql,
+            (*sas_params,),
+        ).fetchone())
         per_domain = rows(
             conn,
             """
@@ -9469,7 +9488,7 @@ def ses_analytics(period: str = "all", workspace: str = ""):
             t = int(row["sent"] or 0)
             row["open_rate"] = round(100.0 * int(row["opened"] or 0) / t, 1) if t else 0.0
             row["reply_rate"] = round(100.0 * int(row["replied"] or 0) / t, 1) if t else 0.0
-        payload = {"period": period, "since": since, "per_template": per_template, "per_subject": per_subject, "per_domain_type": per_domain_type, "per_variant": per_variant, "per_identity": per_identity, "totals": dict(totals) if totals else {}, "per_day": per_day, "queue": queue_stat, "per_domain": per_domain, "funnel": funnel, "placement": placement_summary(conn), "per_week": per_week, "per_state": per_state, "per_step": per_step, "per_hour": per_hour}
+        payload = {"period": period, "since": since, "per_template": per_template, "per_subject": per_subject, "per_domain_type": per_domain_type, "per_variant": per_variant, "per_identity": per_identity, "totals": dict(totals) if totals else {}, "per_day": per_day, "queue": queue_stat, "per_domain": per_domain, "funnel": funnel, "placement": placement_summary(conn, workspace), "per_week": per_week, "per_state": per_state, "per_step": per_step, "per_hour": per_hour}
         # tenant-isolation defense in depth (OC-5 adversarial review of the scoping fix):
         # non-legacy workspaces receive ONLY the surfaces whose queries are verifiably
         # workspace-scoped. subsidiary surfaces still on global aggregates are stripped
@@ -9477,7 +9496,7 @@ def ses_analytics(period: str = "all", workspace: str = ""):
         # is migrated and regression-proven. legacy/aggregate viewers (the operator) keep
         # the full payload.
         if not legacy_workspace_view(workspace):
-            scoped_keys = {"period", "since", "per_template", "per_subject", "totals", "per_day", "per_step", "per_domain_type", "per_variant", "per_week", "per_state", "per_hour", "per_identity", "per_domain"}
+            scoped_keys = {"period", "since", "per_template", "per_subject", "totals", "per_day", "per_step", "per_domain_type", "per_variant", "per_week", "per_state", "per_hour", "per_identity", "per_domain", "queue", "placement"}
             payload = {k: v for k, v in payload.items() if k in scoped_keys}
             payload["detail"] = "workspace-scoped view: subsidiary aggregate surfaces are hidden until their queries are migrated"
         return payload
