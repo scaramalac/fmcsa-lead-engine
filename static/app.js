@@ -873,6 +873,7 @@ function selectTemplate(t) {
   els.templateSubject.value = t.subject || '';
   els.templateBody.value = t.body || '';
   renderTemplateList(t.id);
+  renderDesignBlocks();
 }
 function newTemplate() {
   els.templateId.value = '';
@@ -881,6 +882,7 @@ function newTemplate() {
   els.templateSubject.value = '';
   els.templateBody.value = '';
   renderTemplateList(-1);
+  renderDesignBlocks();
 }
 async function deleteTemplate() {
   const id = els.templateId.value;
@@ -1729,6 +1731,16 @@ function renderMobilePreview() {
   });
 }
 
+function renderDesignBlocks() {
+  // P18 design blocks — OC-6's standalone palette inserts building-block markup
+  // into the template body at the cursor. Re-rendered lazily once per editor open.
+  const mount = document.getElementById('designBlocks');
+  if (!mount || typeof renderDesignBlocksPalette !== 'function') return;
+  if (mount.dataset.mounted === '1') return;
+  mount.dataset.mounted = '1';
+  renderDesignBlocksPalette(mount, { target_id: 'templateBody' });
+}
+
 async function testSpintax() {
   if (!els.spintaxPreview) return;
   const subject = els.templateSubject.value || '';
@@ -1749,6 +1761,7 @@ async function testSpintax() {
   // independent surface: the synthetic mobile preview needs no sample lead —
   // it renders even when the registry-backed spintax preview errors
   renderMobilePreview();
+  renderDesignBlocks();
 }
 
 async function loadWarmLeads() {
