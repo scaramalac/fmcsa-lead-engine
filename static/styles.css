@@ -64,6 +64,9 @@ h1 { margin: 0; font-size: clamp(28px, 3.6vw, 42px); letter-spacing: -.045em; co
 
 /* ── Inputs ─────────────────────────── */
 input, select { width: 100%; border: 1px solid var(--line); border-radius: 9px; padding: 9px 11px; background: #f8fafc; color: var(--ink); outline: none; transition: border-color .13s, box-shadow .13s, background .13s; font-size: 13.5px; }
+:focus-visible { outline: 2px solid #4f46e5; outline-offset: 2px; }
+input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible, a:focus-visible { outline: 2px solid #4f46e5; outline-offset: 2px; }
+html.dark :focus-visible, html.dark input:focus-visible, html.dark select:focus-visible, html.dark textarea:focus-visible, html.dark button:focus-visible, html.dark a:focus-visible { outline: 2px solid #a5b4fc; outline-offset: 2px; }
 input:hover, select:hover { border-color: #c3cfdd; }
 input:focus, select:focus { border-color: var(--brand); background: #fff; box-shadow: 0 0 0 3.5px rgba(79,70,229,.13); }
 .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
@@ -285,6 +288,7 @@ td.row-select { width: 36px; }
 .reply-compose-box { margin-top: 10px; }
 .reply-compose-box textarea { width: 100%; border: 1px solid var(--line); border-radius: 9px; padding: 10px; font: inherit; font-size: 13px; transition: border-color .13s, box-shadow .13s; }
 .reply-compose-box textarea:focus { border-color: var(--brand); box-shadow: 0 0 0 3.5px rgba(79,70,229,.13); outline: none; }
+.reply-compose-box textarea:focus-visible { outline: 2px solid #4f46e5; outline-offset: 2px; }
 .reply-compose-box .form-actions { margin-top: 8px; display: flex; gap: 10px; align-items: center; }
 
 /* ── Spintax tester ─────────────────── */
