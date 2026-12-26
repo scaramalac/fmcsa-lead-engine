@@ -53,7 +53,7 @@ function Get-ReadyIssues {
     # open issues carrying agent-ready but NOT agent-claimed  -  JSON array
     $raw = gh issue list --repo $Config.repo --label agent-ready --state open --json number,title,author,labels,body --limit 20
     $issues = $raw | ConvertFrom-Json
-    return @($issues | Where-Object { -not ($_.labels.name -contains 'agent-claimed') })
+    return ,@($issues | Where-Object { -not ($_.labels.name -contains 'agent-claimed') })
 }
 
 function Claim-Issue([int]$number) {
@@ -167,7 +167,7 @@ Write-Log "bridge starting  -  repo $($Config.repo), dry-run=$DryRun, once=$Once
 do {
     if (Test-Path $StopFile) { Write-Log "STOP file present  -  exiting without claiming new work"; break }
     try {
-        $ready = Get-ReadyIssues
+        $ready = @(Get-ReadyIssues)
         if ($ready.Count -eq 0) {
             Write-Host "$(Get-Date -Format 'HH:mm:ss') idle  -  no agent-ready issues"
         }
