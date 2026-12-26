@@ -34,11 +34,25 @@ New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 function Write-Log([string]$msg) {
     $line = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $msg"
     Write-Host $line
-    Add-Content -Path (Join-Path $LogDir ("bridge-" + (Get-Date -Format 'yyyyMMdd') + ".log")) -Value $line
+    # per-worker log file once config is loaded (multi-bridge operation collided on the
+    # shared file - QWEN-002s first run died to a lock). retry absorbs transient sharing
+    # violations when two processes flush at the same instant.
+    $target = if ($script:LogFile) { $script:LogFile } else { Join-Path $LogDir ("bridge-" + (Get-Date -Format 'yyyyMMdd') + ".log") }
+    for ($try = 0; $try -lt 5; $try++) {
+        try { Add-Content -Path $target -Value $line; break }
+        catch [System.IO.IOException] { Start-Sleep -Milliseconds (150 * ($try + 1)) }
+    }
 }
 
 if (-not (Test-Path $ConfigPath)) { throw "config missing: $ConfigPath  -  copy agent-bridge.config.example.json and edit it" }
 $Config = Get-Content $ConfigPath -Raw | ConvertFrom-Json
+
+function Get-WorkerId($cfg) {
+    $p = $cfg.PSObject.Properties['worker_id']
+    if ($p -and $p.Value) { return $p.Value }
+    return 'OC-1'
+}
+$script:LogFile = Join-Path $LogDir ("bridge-" + (Get-WorkerId $Config) + "-" + (Get-Date -Format 'yyyyMMdd') + ".log")
 
 # ---- never silently substitute a paid model: the pinned identifier is verified verbatim
 $ExpectedModel = 'deepseek-v4.1-flash-free'
@@ -190,11 +204,6 @@ function Invoke-Assignment($issue, $card) {
 }
 
 $StateDir = Join-Path $Config.work_root '.bridge-state'
-function Get-WorkerId($cfg) {
-    $p = $cfg.PSObject.Properties['worker_id']
-    if ($p -and $p.Value) { return $p.Value }
-    return 'OC-1'
-}
 $myWorkerId = Get-WorkerId $Config
 $StateFile = Join-Path $StateDir ($myWorkerId + '-inflight.json')
 
