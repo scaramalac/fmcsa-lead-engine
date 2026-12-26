@@ -1,6 +1,9 @@
 """DNS evidence honesty: verified-absent is not the same as lookup-failed."""
 from datetime import datetime
 
+import dns.resolver
+import pytest
+
 from app.dnsverify import check_domain
 
 
@@ -27,6 +30,25 @@ class TimeoutResolver:
 class ErrorResolver:
     def resolve(self, name, rtype):
         raise Exception("SERVFAIL")
+
+
+class NxdomainResolver:
+    def resolve(self, name, rtype):
+        raise dns.resolver.NXDOMAIN
+
+
+class NoAnswerResolver:
+    def resolve(self, name, rtype):
+        raise dns.resolver.NoAnswer
+
+
+@pytest.mark.parametrize("resolver", [NxdomainResolver(), NoAnswerResolver()])
+def test_authoritative_absent_is_definitive_not_unknown(resolver):
+    out = check_domain("x.com", resolver=resolver)
+    for key in ("spf", "dkim", "dmarc"):
+        assert out[key]["present"] is False
+        assert out[key]["unknown"] is False
+    assert out["ready"] is False
 
 
 def test_lookup_failure_marks_all_evidence_unknown():

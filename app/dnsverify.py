@@ -21,7 +21,13 @@ def _txt_records(resolver, name: str) -> tuple[list[str], bool]:
             except Exception:
                 out.append(str(r).strip('"'))
         return out, False
-    except Exception:
+    except Exception as exc:
+        try:
+            import dns.resolver as _dr
+        except Exception:
+            return [], True
+        if isinstance(exc, (_dr.NXDOMAIN, _dr.NoAnswer)):
+            return [], False
         return [], True
 
 
