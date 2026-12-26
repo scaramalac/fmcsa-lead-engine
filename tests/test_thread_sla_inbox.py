@@ -1,0 +1,83 @@
+"""SLA badge integration: thread_sla_map scoping + /api/ses/replies sla attachment.
+Synthetic fixtures only — no network, deterministic timestamps."""
+import sqlite3
+import pytest
+
+T0 = "2026-12-20T10:00:00Z"
+T2H = "2026-12-20T12:00:00Z"   # +2h — within the 4h target
+T6H = "2026-12-20T16:00:00Z"   # +6h — breached
+NOW = "2026-12-21T10:00:00Z"   # a full day later — anything unanswered is breached
+
+
+@pytest.fixture()
+def conn():
+    c = sqlite3.connect(":memory:")
+    c.row_factory = sqlite3.Row
+    c.execute("CREATE TABLE replies(id INTEGER PRIMARY KEY, dot_number TEXT, sender TEXT, account_email TEXT, created_at TEXT)")
+    c.execute("CREATE TABLE sent_messages(id INTEGER PRIMARY KEY, recipient TEXT, status TEXT, created_at TEXT, sender_account_id INTEGER)")
+    c.execute("CREATE TABLE sender_accounts(id INTEGER PRIMARY KEY, sender_email TEXT, workspace_id INTEGER)")
+    # workspace 1 mailbox / workspace 2 mailbox
+    c.execute("INSERT INTO sender_accounts VALUES(1,'ws1@example.com',1)")
+    c.execute("INSERT INTO sender_accounts VALUES(2,'ws2@example.com',2)")
+    yield c
+    c.close()
+
+
+def test_met_within_target(conn):
+    from app.ses import thread_sla_map
+    conn.execute("INSERT INTO replies VALUES(1,'D1','lead@co.test','ws1@example.com',?)", (T0,))
+    conn.execute("INSERT INTO sent_messages VALUES(1,'lead@co.test','sent',?,1)", (T2H,))
+    m = thread_sla_map(conn, "1", ["lead@co.test"], now=NOW)
+    assert m["lead@co.test"]["state"] == "met"
+
+
+def test_breached_when_slow(conn):
+    from app.ses import thread_sla_map
+    conn.execute("INSERT INTO replies VALUES(1,'D1','lead@co.test','ws1@example.com',?)", (T0,))
+    conn.execute("INSERT INTO sent_messages VALUES(1,'lead@co.test','sent',?,1)", (T6H,))
+    m = thread_sla_map(conn, "1", ["lead@co.test"], now=NOW)
+    assert m["lead@co.test"]["state"] == "breached"
+
+
+def test_pending_unanswered_is_breached_after_target(conn):
+    from app.ses import thread_sla_map
+    conn.execute("INSERT INTO replies VALUES(1,'D1','lead@co.test','ws1@example.com',?)", (T0,))
+    m = thread_sla_map(conn, "1", ["lead@co.test"], now=NOW)
+    assert m["lead@co.test"]["state"] == "breached"
+
+
+def test_other_workspaces_reply_never_satisfies_this_workspace(conn):
+    """Tenant isolation on the OUTBOUND side: workspace 2's response must not count for workspace 1."""
+    from app.ses import thread_sla_map
+    conn.execute("INSERT INTO replies VALUES(1,'D1','lead@co.test','ws1@example.com',?)", (T0,))
+    # the reply went out through workspace 2's identity
+    conn.execute("INSERT INTO sent_messages VALUES(1,'lead@co.test','sent',?,2)", (T2H,))
+    m = thread_sla_map(conn, "1", ["lead@co.test"], now=NOW)
+    assert m["lead@co.test"]["state"] == "breached", "cross-tenant outbound must not count as this workspace's response"
+    # but for workspace 2 it does count
+    conn.execute("INSERT INTO replies VALUES(2,'D1','lead@co.test','ws2@example.com',?)", (T0,))
+    m2 = thread_sla_map(conn, "2", ["lead@co.test"], now=NOW)
+    assert m2["lead@co.test"]["state"] == "met"
+
+
+def test_outbound_before_inbound_does_not_count(conn):
+    """Cold outreach predating the inbound is not a 'response' to it."""
+    from app.ses import thread_sla_map
+    conn.execute("INSERT INTO sent_messages VALUES(1,'lead@co.test','sent','2026-12-19T10:00:00Z',1)")
+    conn.execute("INSERT INTO replies VALUES(1,'D1','lead@co.test','ws1@example.com',?)", (T0,))
+    m = thread_sla_map(conn, "1", ["lead@co.test"], now=NOW)
+    assert m["lead@co.test"]["state"] == "breached"
+
+
+def test_inbound_scoped_to_workspace_mailbox(conn):
+    """Workspace 1's SLA must be computed only from replies that arrived at ITS mailboxes."""
+    from app.ses import thread_sla_map
+    conn.execute("INSERT INTO replies VALUES(1,'D1','lead@co.test','ws2@example.com',?)", (T0,))
+    m = thread_sla_map(conn, "1", ["lead@co.test"], now=NOW)
+    assert "lead@co.test" not in m, "inbound at another tenant's mailbox must be invisible"
+
+
+def test_empty_and_missing(conn):
+    from app.ses import thread_sla_map
+    assert thread_sla_map(conn, "1", []) == {}
+    assert thread_sla_map(conn, "1", ["nobody@co.test"], now=NOW) == {}
