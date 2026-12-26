@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import sqlite3
 from pathlib import Path
 
 import boto3
 from botocore.exceptions import ClientError
+
+logger = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTREACH_DB = ROOT / "data" / "outreach.db"
@@ -150,6 +153,7 @@ def main() -> None:
         )
         production_requested = True
 
+    # Script product: machine-readable provisioning summary and DNS records for operator use.
     print(json.dumps({
         "region": args.region,
         "configuration_set": args.config_set,
@@ -172,4 +176,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     main()

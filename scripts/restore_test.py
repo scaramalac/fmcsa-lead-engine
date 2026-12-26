@@ -1,13 +1,25 @@
 #!/usr/bin/env python3
-"""Section 8: monthly automatic restore test — boot from latest backup on scratch copy, open a lead, report pass/fail."""
-import os, sys, sqlite3, subprocess, glob, shutil, json
+"""Section 8: monthly automatic restore test �?" boot from latest backup on scratch copy, open a lead, report pass/fail."""
+import glob
+import json
+import logging
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
 from datetime import datetime, timezone
+
+logger = logging.getLogger(__name__)
 
 BACKUP_DIR = os.path.expanduser("~/backups") if os.path.exists(os.path.expanduser("~/backups")) else "/home/ubuntu/backups"
 SCRATCH = "/tmp/restore-test"
 RESULT_FILE = os.path.expanduser("~/restore-test-result.json")
 
 def main():
+    if "--help" in sys.argv or "-h" in sys.argv:
+        print("Usage: python restore_test.py  # restore latest backup to scratch and verify")
+        return 0
     result = {"ran_at": datetime.now(timezone.utc).isoformat(), "pass": False, "steps": []}
     try:
         backups = sorted(glob.glob(os.path.join(BACKUP_DIR, "*.db*")) + glob.glob(os.path.join(BACKUP_DIR, "**/*.db*"), recursive=True))
@@ -68,8 +80,10 @@ def main():
         result["steps"].append(f"FAIL: {exc}")
     with open(RESULT_FILE, "w") as f:
         json.dump(result, f, indent=2)
+    # Script product: one-line pass/fail report for operators/cron logs.
     print("PASS" if result["pass"] else "FAIL", "|", " | ".join(result["steps"][-2:]))
     return 0 if result["pass"] else 1
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     sys.exit(main())

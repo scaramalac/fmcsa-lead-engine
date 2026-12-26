@@ -2,11 +2,14 @@
 Builds a disposable SQLite fmcsa registry of N leads (default 100k) and times
 compute_allocation_plan + the enrollment pass walk. Read-only on the registry;
 never touches production data. Usage: python3 scripts/benchmark_planner.py [n_leads]"""
+import logging
 import sqlite3
 import sys
 import tempfile
 import time
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -44,10 +47,13 @@ def build_registry(db_path: Path, n: int) -> None:
 
 
 def main() -> int:
+    if "--help" in sys.argv or "-h" in sys.argv:
+        print("Usage: python benchmark_planner.py [n_leads]")
+        return 0
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 100_000
     tmp = Path(tempfile.mkdtemp(prefix="plannerbench-"))
     db_path = tmp / "outreach.db"
-    print(f"building synthetic registry: {n:,} leads ...")
+    logger.info("building synthetic registry: %s leads ...", f"{n:,}")
     fmcsa_path = build_registry(db_path, n)
 
     conn = sqlite3.connect(str(db_path))
@@ -63,15 +69,15 @@ def main() -> int:
     t0 = time.perf_counter()
     plan = ses.compute_allocation_plan(conn, {"auto_queue_daily": "600"})
     t1 = time.perf_counter()
-    print(f"compute_allocation_plan: {t1 - t0:.2f}s over {n:,} registry rows")
-    print(f"  target={plan.get('target')} passes={len(plan.get('passes', []))} "
-          f"inventory={sum(plan.get('inventory', {}).values()):,}")
+    logger.info("compute_allocation_plan: %.2fs over %s registry rows", t1 - t0, f"{n:,}")
+    logger.info("  target=%s passes=%s inventory=%s", plan.get("target"), len(plan.get("passes", [])), f"{sum(plan.get('inventory', {}).values()):,}")
     if t1 - t0 > 10:
-        print("BENCHMARK FAIL: planner exceeds 10s at 100k rows — index work needed before production scale")
+        logger.error("BENCHMARK FAIL: planner exceeds 10s at 100k rows - index work needed before production scale")
         return 1
-    print("BENCHMARK PASS")
+    logger.info("BENCHMARK PASS")
     return 0
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     sys.exit(main())
