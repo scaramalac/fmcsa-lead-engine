@@ -99,3 +99,13 @@ per the directive "test before claiming automation":
 - findings 2+3 (enrollment-scoped cancellation, resume step loss): VALID, fixed in PR #94
   (merged 00:25) — additive queue migration enrollment_id, scoped cancellation with legacy
   fallback, exactly-once step rewind. 745/1 green.
+
+## 2026-12-26 morning — iceman era, direct channel at full production
+
+- Server wedge root cause established: the `opencode serve` event loop wedges (suspected during machine network flaps) and ALL sessions stop generating — including local qwen. Hosted free-model "degradation" observed overnight was largely this wedge, not the providers. Fix: kill pid on port 4199, relaunch with GH_TOKEN in env; sessions persist.
+- All workers repinned to `opencode/iceman-free` per Stan directive (OC-8 explicitly; others transparently after deepseek/hy4 proved independently stalled).
+- PR cycle throughput 3:55-4:55am: 8 PRs merged in 60 min — #96 (QWEN-010 mobile preview component, OC-6), #97 (QWEN-011 SLA module, OC-8), #98 (QWEN-004 a11y sweep, OC-1), #99 (QWEN-008 audience isolation tests, OC-7), #89 (QWEN-007 DNS honesty correction, OC-4), #100 (P18 mobile preview integration + browser-verified fixes, CTO), #101 (QWEN-013 audience filter panel, OC-6), #102 (QWEN-005 docstrings, OC-1).
+- Browser verification loop proven: independent testing agent verified #100 in real Chromium across two rounds, catching 5 defects total (resize listener, link-styled inert unsubscribe, dishonest width label, cache-bust, stale label) — all fixed before merge. Stan's "verify in a real browser" mandate is now structurally embedded for UI work.
+- Review quality catches: PR #103 (OC-7) charset corruption (em-dash → U+FFFD mojibake in 4 spots) + deleted operator comments; PR #104 (OC-4) test-isolation violation (real AWS SES send attempt during tests — prohibited networked provider call) + wrong-fixture domain validation failure. Both bounced back through the direct channel with precise corrections.
+- Worker environment caveat: Windows cp1252 + Py3.14 asyncio cause 8 pre-existing local test failures unrelated to product code — CI (Linux) is the green arbiter; workers correctly documented these as environmental.
+- Suite: 782+ tests passing on master (CI green).
