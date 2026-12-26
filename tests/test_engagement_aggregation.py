@@ -227,7 +227,6 @@ def test_per_step_denominators_correct(tmp_path, monkeypatch):
     assert by_step[3]["reply_rate"] == 0.0
 
 
-@pytest.mark.xfail(strict=True, reason="proven leak, fix staged in PR #122 pending approval ? remove xfail when it merges")
 def test_multi_workspace_aggregation_never_cross_counts(tmp_path, monkeypatch):
     """Workspace-scoped analytics must include only that workspace's sent messages.
     Workspace 1 has 2 sends (1 open, 1 reply). Workspace 2 has 5 sends (all opened).
