@@ -154,8 +154,9 @@ def test_smart_case_whitespace_only_returns_empty_string():
     assert smart_case("   ") == ""
 
 
-def test_smart_case_leading_small_word_known_issue():
-    # KNOWN-ISSUE: there is no first-word exemption for the small-word list
-    # ("and", "of", "the", ...), so a leading "THE" is lowercased too. The
-    # implementation is intentionally left untouched by QWEN-001; reported in PR.
-    assert smart_case("THE BEST OF THE WEST") == "the Best of the West"
+def test_smart_case_leading_small_word_stays_capitalized():
+    # the leading word is part of the proper noun — "The" capitalizes even though
+    # interior articles lowercase ("the Best..." would be wrong for a company name).
+    # fixed by CTO after QWEN-001 surfaced the defect as a documented known-issue.
+    assert smart_case("THE BEST OF THE WEST") == "The Best of the West"
+    assert smart_case("ANDREWS AND SONS") == "Andrews and Sons"
