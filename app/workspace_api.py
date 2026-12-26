@@ -654,14 +654,6 @@ def audience_autofill_config_api(campaign_id: int, request: Request, payload: di
         enabled = 1 if payload.get("enabled") else 0
         min_trucks = max(1, min(50000, int(payload.get("min_trucks") or 50)))
         # P17: tag-driven audience spec — stored on the link, applied identically by preview and fill
-        def _clean_tags(v):
-            items = v if isinstance(v, list) else str(v or "").split(",")
-            out = []
-            for t in items:
-                t = str(t).strip().lower()
-                if t and len(t) <= 64 and t not in out:
-                    out.append(t)
-            return ",".join(out[:20])
         tags_inc = _clean_tags(payload.get("tags_include"))
         tags_exc = _clean_tags(payload.get("tags_exclude"))
         conn.execute(
@@ -886,11 +878,26 @@ def sending_enabled_api(campaign_id: int, request: Request, payload: dict):
         conn.close()
 
 
+def _clean_tags(v):
+    """lowercase, trim, dedupe, cap at 64 chars and 20 tags — identical normalization on every path."""
+    items = v if isinstance(v, list) else str(v or "").split(",")
+    out = []
+    for t in items:
+        t = str(t).strip().lower()
+        if t and len(t) <= 64 and t not in out:
+            out.append(t)
+    return ",".join(out[:20])
+
+
 @router.get("/api/campaigns/{campaign_id}/audience-preview")
 def audience_preview_api(campaign_id: int, request: Request, statuses: str = "", state: str = "",
-                         min_power_units: int | None = None, max_power_units: int | None = None):
+                         min_power_units: int | None = None, max_power_units: int | None = None,
+                         tags_include: str = "", tags_exclude: str = ""):
     """read-only audience delta: new records vs already-enrolled vs previously-closed for the
-    proposed filters. never enrolls, never writes — inspect overlap BEFORE deciding."""
+    proposed filters. never enrolls, never writes — inspect overlap BEFORE deciding.
+    tags: explicit params win; absent params fall back to the link's stored autofill spec so
+    the preview honestly reflects what a fill would do right now (browser-verified gap: the
+    HTTP layer was structurally tag-blind while fill applied tags — the two diverged)."""
     email = actor_email(request)
     conn = connect()
     try:
@@ -902,11 +909,38 @@ def audience_preview_api(campaign_id: int, request: Request, statuses: str = "",
             require_workspace_role(conn, int(link["workspace_id"]), email, "viewer")
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc))
+        # registry attachment: the preview query reads fmcsa.leads — same attach discipline
+        # as the fill path (structural defect found by regression test: preview 500'd on
+        # 'no such table: fmcsa.leads' whenever the caller hadn't attached).
+        try:
+            from pathlib import Path as _P
+            fmcsa_path = _P(str(FMCSA_DB_PATH))
+            if not fmcsa_path.is_absolute():
+                fmcsa_path = _P(__file__).resolve().parent.parent / str(FMCSA_DB_PATH)
+            if fmcsa_path.exists():
+                conn.execute("ATTACH DATABASE ? AS fmcsa", (str(fmcsa_path),))
+        except Exception:
+            pass
+        # stored spec fallback: what would fill do right now, unless the caller probes
+        # alternative tags explicitly. _clean_tags applies identical normalization on both paths.
+        stored_inc = stored_exc = ""
+        try:
+            spec = conn.execute(
+                "SELECT audience_tags_include, audience_tags_exclude FROM campaign_workspace_link WHERE campaign_id=?",
+                (campaign_id,),
+            ).fetchone()
+            if spec:
+                stored_inc = spec["audience_tags_include"] or ""
+                stored_exc = spec["audience_tags_exclude"] or ""
+        except Exception:
+            pass
         filters = {
             "statuses": [s.strip().lower() for s in statuses.split(",") if s.strip()] or None,
             "state": state or None,
             "min_power_units": min_power_units,
             "max_power_units": max_power_units,
+            "tags_include": _clean_tags(tags_include) if tags_include else _clean_tags(stored_inc),
+            "tags_exclude": _clean_tags(tags_exclude) if tags_exclude else _clean_tags(stored_exc),
         }
         return audience_preview(conn, campaign_id, filters)
     finally:

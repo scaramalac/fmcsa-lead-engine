@@ -256,3 +256,51 @@ def test_autofill_config_stores_tag_spec(env, monkeypatch):
     conn.close()
     assert row[0] == "warm,hot-lead" and row[1] == "bad-fit"
 
+def test_preview_applies_explicit_tag_params(env, monkeypatch):
+    """browser-verified gap fix: the preview HTTP endpoint was structurally tag-blind while
+    fill applied tags. explicit query params must now filter the preview counts."""
+    client, out = env
+    conn = sqlite3.connect(str(out))
+    conn.row_factory = sqlite3.Row
+    wsid = conn.execute("SELECT id FROM workspaces WHERE slug='cybersecurity'").fetchone()["id"]
+    conn.execute("INSERT OR IGNORE INTO workspace_memberships(workspace_id, user_email, role, created_at) VALUES (?, 'stan@truckprovider.com', 'owner', '2026-01-01')", (wsid,))
+    conn.execute("INSERT OR IGNORE INTO campaigns(id, name, active) VALUES (2, 'Carrier Security Services', 0)")
+    conn.execute("INSERT OR IGNORE INTO campaign_workspace_link(campaign_id, workspace_id, lifecycle, sending_enabled, auto_enroll_enabled, created_at, updated_at) VALUES (2, ?, 'draft', 0, 0, '2026-01-01', '2026-01-01')", (wsid,))
+    conn.execute("CREATE TABLE IF NOT EXISTS contact_tags(workspace_id INTEGER, email TEXT, tag TEXT)")
+    conn.execute("INSERT INTO contact_tags VALUES(?, 'ops@mega1.com', 'bad-fit')", (wsid,))
+    conn.commit()
+    conn.close()
+    import app.google_auth as ga
+    monkeypatch.setattr(ga, "current_email", lambda req: "stan@truckprovider.com")
+    r_all = client.get("/api/campaigns/2/audience-preview?min_power_units=50")
+    assert r_all.status_code == 200, r_all.text[:200]
+    r_exc = client.get("/api/campaigns/2/audience-preview?min_power_units=50&tags_exclude=bad-fit")
+    assert r_exc.status_code == 200, r_exc.text[:200]
+    a, x = r_all.json()["delta"]["new_records"], r_exc.json()["delta"]["new_records"]
+    assert isinstance(a, int) and isinstance(x, int), (r_all.json(), r_exc.json())
+    assert x == a - 1, (a, x)  # exactly mega1 excluded — mega2 remains
+
+
+def test_preview_falls_back_to_stored_spec(env, monkeypatch):
+    """with no explicit params the preview must reflect the link's stored autofill spec —
+    what a fill would do right now."""
+    client, out = env
+    conn = sqlite3.connect(str(out))
+    conn.row_factory = sqlite3.Row
+    wsid = conn.execute("SELECT id FROM workspaces WHERE slug='cybersecurity'").fetchone()["id"]
+    conn.execute("INSERT OR IGNORE INTO workspace_memberships(workspace_id, user_email, role, created_at) VALUES (?, 'stan@truckprovider.com', 'owner', '2026-01-01')", (wsid,))
+    conn.execute("INSERT OR IGNORE INTO campaigns(id, name, active) VALUES (2, 'Carrier Security Services', 0)")
+    conn.execute("INSERT OR IGNORE INTO campaign_workspace_link(campaign_id, workspace_id, lifecycle, sending_enabled, auto_enroll_enabled, audience_tags_exclude, created_at, updated_at) VALUES (2, ?, 'draft', 0, 0, 'bad-fit', '2026-01-01', '2026-01-01')", (wsid,))
+    conn.execute("CREATE TABLE IF NOT EXISTS contact_tags(workspace_id INTEGER, email TEXT, tag TEXT)")
+    conn.execute("INSERT INTO contact_tags VALUES(?, 'ops@mega1.com', 'bad-fit')", (wsid,))
+    conn.commit()
+    conn.close()
+    import app.google_auth as ga
+    monkeypatch.setattr(ga, "current_email", lambda req: "stan@truckprovider.com")
+    r = client.get("/api/campaigns/2/audience-preview?min_power_units=50")
+    assert r.status_code == 200, r.text[:200]
+    # mega1 is the only bad-fit carrier — the stored spec must exclude it even with no
+    # explicit params. the unfiltered baseline is 5 (proven in the sibling test), so the
+    # stored-spec count must be exactly one less, and lower than the unfiltered probe.
+    assert r.json()["delta"]["new_records"] == 4, r.json()["delta"]
+

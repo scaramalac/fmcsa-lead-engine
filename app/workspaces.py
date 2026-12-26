@@ -943,8 +943,15 @@ def audience_preview(conn: sqlite3.Connection, campaign_id: int, filters: dict) 
     # exclude tag removes them. the fill path applies the identical semantics so the
     # preview never lies about what enrollment would do.
     ws_id_for_tags = int(link["workspace_id"])
-    tags_inc = [t.strip().lower() for t in (filters.get("tags_include") or []) if str(t).strip()]
-    tags_exc = [t.strip().lower() for t in (filters.get("tags_exclude") or []) if str(t).strip()]
+    # accept either list or comma-string — every caller normalizes identically (fill splits
+    # stored comma-strings; the preview HTTP endpoint passes _clean_tags output verbatim).
+    # iterating a raw string yields characters and silently disables filtering (regression catch).
+    def _as_list(v):
+        if isinstance(v, str):
+            v = v.split(",")
+        return [str(t).strip().lower() for t in (v or []) if str(t).strip()]
+    tags_inc = _as_list(filters.get("tags_include"))
+    tags_exc = _as_list(filters.get("tags_exclude"))
     try:
         conn.execute("SELECT 1 FROM contact_tags LIMIT 1")
         if tags_inc:
