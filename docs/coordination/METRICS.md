@@ -124,3 +124,10 @@ per the directive "test before claiming automation":
 - Round 4 dispatched: QWEN-024 (OC-7 data-integrity + orphan-dispatch xfail proof), 027 (OC-2 holiday policy), 028 (OC-4 bounce suppression), 029 (OC-8 opportunity module), 030 (OC-6 design-blocks palette).
 - Findings verified real: orphaned-queue-row dispatch invariant violation (approval item 5); SLA followup semantics + N+1 + legacy NULL scoping (OC-5 post-merge review — N+1 fixed in #124).
 - Approval-gated items awaiting Stan: deploy (~60 commits), timezone fix, tenant-scoping #122, orphan-dispatch fix.
+
+## 2026-12-26 afternoon (3:55pm PST)
+- DEPLOYED 2:22pm PST: production on master 7c79a17. +90min health: zero tracebacks, 546 sends/2h, v97 assets live.
+- Post-deploy merges: #130 sequence-step-editor component, #131 audience tag proofs, #132 step reordering (browser-verified).
+- Approval items all staged: #122 tenant scoping (OC-5 adversarial review integrated — whitelist + 8 migrated surfaces), #129 orphan-dispatch guard, #133 timezone normalization. Suite 946+/1xf.
+- Review loop proof: OC-5 caught partial scoping pre-merge — the leak never shipped. xfail(strict) discipline forced its own removal in #129. Characterization tests inverted by design in #133.
+- Worker fleet: coordination offline 2:45pm+ (machine disconnect); sessions continue locally.
