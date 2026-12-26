@@ -138,3 +138,7 @@ per the directive "test before claiming automation":
 - Stan directive 14:58 PST: "Batch approved and auto approved going forward" — standing auto-approval for pipeline-disciplined merges+deploys.
 - Round-6/7 worker PRs: #136 frequency-guard edges (OC-7) merged, #139 holiday policy (OC-2) merged; #137 (OC-1) + #138 (OC-3) in correction cycles.
 - Known flake: test_positive_control_next_step_sends ordering-dependent — OC-2 assigned QWEN-037 root-cause.
+
+## 2026-12-26 17:45 PST second deploy
+- Merged + deployed (0d69d0c): #141 queue/placement scoping, #137 pause/resume tests, #138 engagement tests, #140 warmup tests. Fixture collision (OC-3 hand-rolled schema) fixed test-side. Suite 981 passed.
+- Round-8 assigned: OC-5 batch adversarial review, OC-1 compliance footer, OC-3 variant significance, OC-4 bounce alerting.
