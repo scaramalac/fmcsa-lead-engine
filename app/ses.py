@@ -9421,7 +9421,18 @@ def ses_analytics(period: str = "all", workspace: str = ""):
             t = int(row["sent"] or 0)
             row["open_rate"] = round(100.0 * int(row["opened"] or 0) / t, 1) if t else 0.0
             row["reply_rate"] = round(100.0 * int(row["replied"] or 0) / t, 1) if t else 0.0
-        return {"period": period, "since": since, "per_template": per_template, "per_subject": per_subject, "per_domain_type": per_domain_type, "per_variant": per_variant, "per_identity": per_identity, "totals": dict(totals) if totals else {}, "per_day": per_day, "queue": queue_stat, "per_domain": per_domain, "funnel": funnel, "placement": placement_summary(conn), "per_week": per_week, "per_state": per_state, "per_step": per_step, "per_hour": per_hour}
+        payload = {"period": period, "since": since, "per_template": per_template, "per_subject": per_subject, "per_domain_type": per_domain_type, "per_variant": per_variant, "per_identity": per_identity, "totals": dict(totals) if totals else {}, "per_day": per_day, "queue": queue_stat, "per_domain": per_domain, "funnel": funnel, "placement": placement_summary(conn), "per_week": per_week, "per_state": per_state, "per_step": per_step, "per_hour": per_hour}
+        # tenant-isolation defense in depth (OC-5 adversarial review of the scoping fix):
+        # non-legacy workspaces receive ONLY the surfaces whose queries are verifiably
+        # workspace-scoped. subsidiary surfaces still on global aggregates are stripped
+        # entirely rather than leaked — each returns for a workspace only after its query
+        # is migrated and regression-proven. legacy/aggregate viewers (the operator) keep
+        # the full payload.
+        if not legacy_workspace_view(workspace):
+            scoped_keys = {"period", "since", "per_template", "per_subject", "totals", "per_day", "per_step"}
+            payload = {k: v for k, v in payload.items() if k in scoped_keys}
+            payload["detail"] = "workspace-scoped view: subsidiary aggregate surfaces are hidden until their queries are migrated"
+        return payload
     finally:
         conn.close()
 
