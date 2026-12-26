@@ -171,7 +171,25 @@ function Invoke-Assignment($issue, $card) {
     }
 }
 
-Write-Log "bridge starting  -  repo $($Config.repo), dry-run=$DryRun, once=$Once"
+$StateDir = Join-Path $Config.work_root '.bridge-state'
+$myWorkerId = if ($Config.worker_id) { $Config.worker_id } else { 'OC-1' }
+$StateFile = Join-Path $StateDir ($myWorkerId + '-inflight.json')
+
+# interruption recovery: if a state file exists at startup, the previous run died
+# mid-assignment (machine restart, kill, power loss) — completion AND handled failure
+# both clear the file, so its presence is proof of interruption. release the claim so
+# the assignment becomes visible and reruns fresh; the workdir is wiped per run anyway.
+if ((Test-Path $StateFile) -and -not $DryRun) {
+    try {
+        $st = Get-Content $StateFile -Raw | ConvertFrom-Json
+        Write-Log "interrupted run detected: issue #$($st.issue) [$($st.task_id)] started $($st.started) never completed  -  releasing claim for fresh retry"
+        gh issue edit $st.issue --repo $Config.repo --remove-label agent-claimed 2>$null | Out-Null
+        gh issue comment $st.issue --repo $Config.repo --body "bridge recovery: previous run interrupted mid-execution (machine or process restart) - claim released, assignment will rerun fresh" 2>$null | Out-Null
+    } catch { Write-Log "recovery note: $($_.Exception.Message)" }
+    Remove-Item -Force $StateFile -ErrorAction SilentlyContinue
+}
+
+Write-Log "bridge starting  -  repo $($Config.repo), dry-run=$DryRun, once=$Once, worker=$myWorkerId"
 do {
     if (Test-Path $StopFile) { Write-Log "STOP file present  -  exiting without claiming new work"; break }
     try {
@@ -201,11 +219,17 @@ do {
             }
             Write-Log "claiming #$($issue.number) [$($card.task_id)]: $($issue.title)"
             if (-not (Claim-Issue $issue.number)) { Write-Log "claim lost for #$($issue.number)  -  skipping"; continue }
+            if (-not $DryRun) {
+                New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
+                @{ issue = $issue.number; task_id = $card.task_id; started = (Get-Date -Format 's') } | ConvertTo-Json | Set-Content $StateFile
+            }
             try {
                 $result = Invoke-Assignment $issue $card
+                Remove-Item -Force $StateFile -ErrorAction SilentlyContinue
                 if ($result.dryrun) { Write-Log "dry-run complete for #$($issue.number)  -  NOT marking claimed in dry-run" }
             }
             catch {
+                Remove-Item -Force $StateFile -ErrorAction SilentlyContinue
                 Write-Log "ASSIGNMENT FAILURE #$($issue.number): $($_.Exception.Message)"
                 if (-not $DryRun) {
                     gh issue comment $issue.number --repo $Config.repo --body "bridge failure: $($_.Exception.Message -replace '"','')  -  needs CTO triage" 2>$null | Out-Null
