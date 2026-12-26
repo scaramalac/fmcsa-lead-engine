@@ -8992,13 +8992,18 @@ def thread_sla_map(conn: sqlite3.Connection, workspace_param: str, senders, now=
     ows_sql, ows_params = workspace_replies_scope(conn, workspace_param, "sa.sender_email")
     outbound = {}
     try:
-        for s, first_in in inbounds.items():
-            row = conn.execute(
-                "SELECT min(sm.created_at) FROM sent_messages sm JOIN sender_accounts sa ON sa.id=sm.sender_account_id "
-                "WHERE lower(sm.recipient)=? AND sm.status='sent' AND sm.created_at>=?" + ows_sql,
-                (s, first_in, *ows_params),
-            ).fetchone()
-            outbound[s] = row[0] if row and row[0] else None
+        # one batched query instead of per-sender N+1: pull all sends to these
+        # recipients at/after the earliest inbound, then pick per-sender in python
+        earliest = min(inbounds.values())
+        rows = conn.execute(
+            f"SELECT lower(sm.recipient) r, sm.created_at c FROM sent_messages sm JOIN sender_accounts sa ON sa.id=sm.sender_account_id "
+            f"WHERE lower(sm.recipient) IN ({ph}) AND sm.status='sent' AND sm.created_at>=?" + ows_sql + " ORDER BY sm.created_at",
+            (*senders, earliest, *ows_params),
+        ).fetchall()
+        outbound = {s: None for s in inbounds}
+        for recip, cwhen in rows:
+            if outbound.get(recip) is None and recip in inbounds and cwhen >= inbounds[recip]:
+                outbound[recip] = cwhen
     except Exception:
         outbound = {s: None for s in inbounds}
     out = {}
