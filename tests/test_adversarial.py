@@ -688,7 +688,10 @@ def test_unsubscribe_url_not_resolved_at_render_time():
 def test_domain_validated_at_send_not_only_save():
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "ses.py")).read()
     i = src.find("def process_send_queue")
-    seg = src[i:i + 14000]
+    # scan the FULL function extent (to the next top-level def) — a fixed-size window
+    # silently stops covering the send path whenever the function grows
+    nxt = src.find("\ndef ", i + 10)
+    seg = src[i:nxt if nxt != -1 else len(src)]
     assert "validate_domain_for_sending" in seg, "domain DNS not re-verified at send time"
     assert "invalid domain" in seg.lower(), "invalid-domain sends not cancelled"
 

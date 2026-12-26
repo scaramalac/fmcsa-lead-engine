@@ -103,7 +103,6 @@ def _stub_provider(env, monkeypatch, calls):
     monkeypatch.setattr(clock, "now_utc", lambda: datetime(2026, 6, 16, 15, 0, 0, tzinfo=timezone.utc))
 
 
-@pytest.mark.xfail(strict=True, reason="proven defect: orphaned rows dispatch; CTO fix pending approval — remove xfail when fix lands")
 def test_orphaned_enrollment_queue_row_does_not_dispatch(tmp_path, monkeypatch):
     """Item 1 (proven defect): pending queue row whose enrollment was hard-deleted must NOT dispatch."""
     env = _build_env(tmp_path)
