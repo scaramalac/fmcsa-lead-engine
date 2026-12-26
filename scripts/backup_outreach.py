@@ -38,7 +38,7 @@ def main() -> int:
     size_kb = gz.stat().st_size // 1024
     logger.info("local backup: %s (%s KB)", gz.name, size_kb)
 
-    # lead documents (operator-uploaded signed-carrier paperwork �?" irreplaceable)
+    # lead documents (operator-uploaded signed-carrier paperwork — irreplaceable)
     docs_dir = Path("/home/ubuntu/fmcsa-lead-engine/data/lead_documents")
     if docs_dir.exists() and any(docs_dir.iterdir()):
         import tarfile
@@ -47,7 +47,7 @@ def main() -> int:
             tar.add(str(docs_dir), arcname="lead_documents")
         logger.info("documents backup: %s (%s KB)", docs_gz.name, docs_gz.stat().st_size // 1024)
 
-    # fmcsa registry db �?" weekly (sundays); re-derivable from public data but slow
+    # fmcsa registry db — weekly (sundays); re-derivable from public data but slow
     leads_db = Path("/home/ubuntu/fmcsa-lead-engine/data/fmcsa_leads.db")
     if datetime.utcnow().weekday() == 6 and leads_db.exists():
         raw2 = BKDIR / f"leads-{stamp}.db"

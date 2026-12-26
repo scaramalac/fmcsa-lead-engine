@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """One-shot server-side fill of the cybersecurity campaign pipeline from the registry,
-biggest fleets first. Enrollment only �?" never sends. Idempotent."""
+biggest fleets first. Enrollment only — never sends. Idempotent."""
 import logging
 import sqlite3
 import sys

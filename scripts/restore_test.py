@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Section 8: monthly automatic restore test �?" boot from latest backup on scratch copy, open a lead, report pass/fail."""
+"""Section 8: monthly automatic restore test — boot from latest backup on scratch copy, open a lead, report pass/fail."""
 import glob
 import json
 import logging
