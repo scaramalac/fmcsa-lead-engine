@@ -213,3 +213,37 @@ def test_thread_detail_conversation_is_workspace_scoped(tmp_path):
     assert any(m.get("body") == "cy body" for m in conv_own["messages"] if m["direction"] == "in")
     conv_own_tp = ses.reply_conversation(101, workspace=str(tp))
     assert conv_own_tp["reply"]["body"] == "tp body"
+
+
+def test_conversation_content_never_contains_foreign_tenant_rows(tmp_path):
+    """OC-5 adversarial finding: with a shared dot_number, owning-workspace access must
+    still never include the OTHER tenant's messages in the thread body."""
+    env = _build_env(tmp_path)
+    tp, cy = _seed(env)
+    ses = env["ses"]
+
+    conv_tp = ses.reply_conversation(101, workspace=str(tp))
+    bodies_tp = " ".join(str(m.get("body") or "") for m in conv_tp["messages"])
+    assert "tp body" in bodies_tp  # own content present
+    assert "cy body" not in bodies_tp, f"workspace-B inbound leaked into workspace-A thread: {bodies_tp[:300]}"
+    assert "out cy body" not in bodies_tp, f"workspace-B outbound leaked into workspace-A thread: {bodies_tp[:300]}"
+
+    conv_cy = ses.reply_conversation(202, workspace=str(cy))
+    bodies_cy = " ".join(str(m.get("body") or "") for m in conv_cy["messages"])
+    assert "cy body" in bodies_cy
+    assert "tp body" not in bodies_cy, f"workspace-A inbound leaked into workspace-B thread: {bodies_cy[:300]}"
+    assert "out tp body" not in bodies_cy, f"workspace-A outbound leaked into workspace-B thread: {bodies_cy[:300]}"
+
+
+def test_garbage_workspace_param_fails_closed(tmp_path):
+    """OC-5 medium finding: unparseable workspace input must deny, never fall through to aggregate."""
+    from fastapi import HTTPException
+
+    env = _build_env(tmp_path)
+    _seed(env)
+    ses = env["ses"]
+
+    for garbage in ("foo", "1.5x", "0x10", " OR 1=1--"):
+        with pytest.raises(HTTPException) as exc:
+            ses.reply_conversation(101, workspace=garbage)
+        assert exc.value.status_code == 404, f"garbage workspace {garbage!r} must fail closed"
