@@ -2853,7 +2853,7 @@ window.loadPostmaster = loadPostmaster;
         html += '<div style="font-size:12px;font-weight:700;margin:8px 0 3px;color:' + esc(w.visual_color || '#4f46e5') + '">'
           + esc(w.name) + (w.configured ? '' : ' <span class="ws-badge unconfigured">unconfigured</span>')
           + (w.status !== 'active' ? ' <span class="ws-badge paused">' + esc(w.status) + '</span>' : '')
-          + (window._isAdmin && w.role === 'owner' ? ' <button class="button secondary" style="padding:1px 7px;font-size:10px" onclick="window._wsBrandEdit(' + w.id + ')">brand</button> <button class="button secondary" style="padding:1px 7px;font-size:10px" onclick="window._wsActivity(' + w.id + ')">activity</button> <button class="button secondary" style="padding:1px 7px;font-size:10px" onclick="window._wsSenders(' + w.id + ')">senders</button>' : '') + '</div>';
+          + (window._isAdmin && w.role === 'owner' ? ' <button class="button secondary" style="padding:1px 7px;font-size:10px" onclick="window._wsBrandEdit(' + w.id + ')">brand</button> <button class="button secondary" style="padding:1px 7px;font-size:10px" onclick="window._wsActivity(' + w.id + ')">activity</button> <button class="button secondary" style="padding:1px 7px;font-size:10px" onclick="window._wsSenders(' + w.id + ')">senders</button>' + (w.status !== 'active' ? ' <button class="button secondary" style="padding:1px 7px;font-size:10px;font-weight:700" title="the terminal onboarding step — flips this business active once senders and postal identity genuinely exist" onclick="window._wsActivateWorkspace(' + w.id + ')">activate</button>' : '') : '') + '</div>';
         html += '<div id="wsReady' + w.id + '" class="muted" style="font-size:11px;margin:0 0 3px"></div>';
         window._wsBrandData = window._wsBrandData || {};
         window._wsBrandData[w.id] = w;
@@ -4619,11 +4619,11 @@ window._studioRender = async function() {
   };
 };
 
-window._studioClose = function() {
+window._studioClose = function(opts) {
   const host = document.getElementById('studioModal');
   if (host) host.remove();
   window._wizardState = null;
-  showToast('Draft saved — resume anytime');
+  if (!opts || !opts.silent) showToast('Draft saved — resume anytime');
   renderCampaigns();
 };
 
@@ -4745,9 +4745,12 @@ window._studioActivate = async function(rev) {
     const res = await fetchJson('/api/campaigns/' + st.campaignId + '/wizard/complete', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ confirm_revision: rev }) });
     if (res.activated) {
       showToast('Campaign activated — sending remains OFF until separately enabled');
-      window._studioClose();
+      window._studioClose({ silent: true });
     } else {
-      window._studioErr('Activation blocked: ' + JSON.stringify(res.gate ? res.gate.blockers : res.errors));
+      var blockers = (res.gate && res.gate.blockers) || [];
+      window._studioErr(blockers.length
+        ? 'Activation blocked: ' + blockers.map(function(b) { return (b.reason || '').replace(/_/g, ' ') + (b.detail ? ' — ' + b.detail : ''); }).join('; ')
+        : 'Activation blocked: ' + ((res.errors || []).join('; ') || 'gate not passing'));
     }
   } catch (e) { window._studioErr(e.message); }
 };
@@ -5145,6 +5148,23 @@ window._wsEnrollments = async function(btn, campaignId) {
     }
     div.innerHTML = html;
     row.parentNode.insertBefore(div, row.nextSibling);
+  } catch (e) { showToast(e.message); }
+};
+
+window._wsActivateWorkspace = async function(workspaceId) {
+  if (!confirm('Activate this business? It becomes eligible for campaign activation. Requires: at least one assigned sender and a postal identity.')) return;
+  try {
+    const r = await fetchJson('/api/workspaces/' + workspaceId + '/activate', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    });
+    if (r.activated) {
+      showToast('Workspace active — campaigns can now be activated');
+    } else if (r.gaps && r.gaps.length) {
+      showToast('not ready: ' + r.gaps.map(function(g) { return g.detail; }).join('; '), 'err');
+    } else {
+      showToast('not activated', 'err');
+    }
+    if (window.renderCampaigns) { try { window.renderCampaigns(); } catch (e) {} } else { window.location.reload(); }
   } catch (e) { showToast(e.message); }
 };
 

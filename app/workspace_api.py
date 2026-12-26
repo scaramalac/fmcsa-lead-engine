@@ -1114,6 +1114,55 @@ def workspace_readiness_api(workspace_id: int, request: Request):
         conn.close()
 
 
+@router.post("/api/workspaces/{workspace_id}/activate")
+def workspace_activate_api(workspace_id: int, request: Request):
+    """The missing terminal step of workspace onboarding: flips the workspace from
+    disabled/unconfigured to active/configured when its identity and sending infrastructure
+    genuinely exist. deliberately owner-only, deliberate, and audit-logged — activation is
+    a decision, never a side effect of filling in forms. the bar: at least one assigned
+    sender (they are born-disabled by design — enablement is the separate warmup step) and
+    a postal identity somewhere (workspace or global). templates/campaigns are NOT part of
+    the bar: they are campaign-level concerns with their own gates."""
+    email = actor_email(request)
+    conn = connect()
+    try:
+        try:
+            require_workspace_role(conn, workspace_id, email, "owner")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        ws_row = conn.execute("SELECT * FROM workspaces WHERE id=?", (workspace_id,)).fetchone()
+        if not ws_row:
+            raise HTTPException(status_code=404, detail="workspace not found")
+        gaps = []
+        nsenders = int((conn.execute(
+            "SELECT count(*) c FROM sender_accounts WHERE workspace_id=?", (workspace_id,)
+        ).fetchone()["c"]) or 0)
+        if nsenders == 0:
+            gaps.append({"key": "senders", "detail": "assign at least one sending mailbox first (senders button)"})
+        postal = (ws_row["postal_address"] or "").strip() if "postal_address" in ws_row.keys() else ""
+        global_postal = ""
+        try:
+            prow = conn.execute("SELECT value FROM settings WHERE key='postal_address'").fetchone()
+            global_postal = (prow["value"] or "").strip() if prow else ""
+        except Exception:
+            global_postal = ""
+        if not postal and (not global_postal or "[add" in global_postal.lower()):
+            gaps.append({"key": "postal", "detail": "CAN-SPAM requires a postal identity — set the workspace brand postal address (brand button) or a global fallback"})
+        if gaps:
+            return {"ok": False, "activated": False, "gaps": gaps}
+        ts = now_iso()
+        conn.execute(
+            "UPDATE workspaces SET status='active', configured=1, updated_at=? WHERE id=?",
+            (ts, workspace_id),
+        )
+        conn.commit()
+        log_audit(conn, email, "workspace.activate", "workspace", workspace_id, workspace_id=workspace_id,
+                  detail="deliberate owner activation — identity and sending infrastructure verified present")
+        return {"ok": True, "activated": True, "workspace_id": workspace_id, "status": "active"}
+    finally:
+        conn.close()
+
+
 def _valid_email(e: str) -> bool:
     import re
     return bool(re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", (e or "").strip()))
@@ -1202,7 +1251,21 @@ def toggle_sender_api(workspace_id: int, sender_id: int, request: Request, paylo
             except Exception as exc:
                 dns = {"error": str(exc)[:120], "spf": {"present": False}, "dkim": {"present": False}, "dmarc": {"present": False}}
             spf_ok = bool((dns.get("spf") or {}).get("present"))
-            if not spf_ok and not force:
+            # content over presence: 'v=spf1 -all' authorizes NOBODY — mail fails SPF
+            # everywhere. presence alone is not evidence of sendability.
+            spf_record = ((dns.get("spf") or {}).get("record") or "").lower()
+            if spf_ok and "-all" in spf_record and "include:" not in spf_record and "ip4:" not in spf_record and "ip6:" not in spf_record and " a " not in spf_record and " mx" not in spf_record:
+                spf_ok = False
+                spf_deny_all = True
+            else:
+                spf_deny_all = False
+            if spf_deny_all and not force:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"cannot enable: SPF for {domain} is 'v=spf1 -all' — the domain explicitly authorizes NO senders, so mail fails everywhere. publish 'v=spf1 include:_spf.google.com ~all' instead, then enable. (force=true overrides, audit-logged)")
+            if spf_deny_all and force:
+                log_audit(conn, email, "sender.enable_forced_spf_deny_all", "sender", sender_id, workspace_id=workspace_id, detail=domain)
+            if not spf_ok and not spf_deny_all and not force:
                 raise HTTPException(
                     status_code=422,
                     detail=f"cannot enable: no SPF record found for {domain} — publish 'v=spf1 include:_spf.google.com ~all' first, verify with the DNS check, then enable. (force=true overrides, audit-logged)")
