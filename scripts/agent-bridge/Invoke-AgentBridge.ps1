@@ -129,7 +129,30 @@ function Invoke-Assignment($issue, $card) {
         # file is only a debugging reference.
         $promptFile = Join-Path $LogDir "$taskId-prompt.md"
         # the issue body IS the prompt  -  but only after trusted-author verification upstream
-        Set-Content -Path $promptFile -Value $issue.body
+        # hard confinement preamble: unprompted agents burned entire runs exploring parallel
+        # workspaces on the machine (QWEN-001 runs 2-3 read C:\Users\scara\fmcsa-workspaces
+        # instead of implementing). the workdir is the universe - implement immediately.
+        $confinement = @"
+# CRITICAL EXECUTION CONSTRAINTS - READ FIRST
+
+You are launched inside a clean git clone at the exact base commit. This working
+directory is the ENTIRE universe for this task:
+
+- NEVER explore, read, list or reference anything outside this directory. No other
+  checkouts, workspaces, user folders or logs exist for you. Other copies of this
+  project on this machine are OTHER workers' lanes - touching them corrupts their work.
+- Implement the task IMMEDIATELY and directly. Do not perform machine reconnaissance,
+  do not search for prior attempts, do not read logs outside this directory.
+- Write files ONLY inside this directory, exactly at the paths the card allows.
+- Run the validation command in this directory when finished, paste its real output,
+  then STOP. Do not push, do not open PRs, do not commit - the harness handles git.
+
+The task card follows below this line.
+
+---
+
+"@
+        Set-Content -Path $promptFile -Value ($confinement + $issue.body)
 
         if ($DryRun) {
             Write-Log "[$taskId] DRY-RUN  -  would run: opencode run --model $($Config.model) --auto (timeout $($Config.timeout_minutes)m)"
