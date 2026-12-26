@@ -3479,6 +3479,21 @@ def execute_authorized_submission(conn, settings, client, *, recipient: str, sub
         raise DispatchRefused(dec["rule"] + ": " + dec.get("reason", ""))
     if queue_id and submission_already_evidenced(conn, queue_id):
         raise DuplicateSubmissionRefused("prior submission evidence exists for queue row " + str(queue_id))
+    # operator-cancellation race guard: an enrollment paused/closed while its row was
+    # processing flips the row to cancelled mid-flight — the unconditional post-handoff
+    # write would then resurrect it as sent and, worse, the mail would actually go out.
+    # the reservation+handoff below is milliseconds, so rechecking here closes the window
+    # for every human-speed cancellation. cancelled rows must never be submitted by ANY
+    # path; other statuses are legitimate in-flight states on some manual paths.
+    if queue_id:
+        try:
+            qrow = conn.execute("SELECT status FROM send_queue WHERE id=?", (queue_id,)).fetchone()
+            if qrow and qrow["status"] == "cancelled":
+                raise DispatchRefused("operator_cancelled: queue row cancelled while submission was being prepared — no handoff")
+        except DispatchRefused:
+            raise
+        except Exception:
+            pass  # unreadable is not evidence of cancellation; the other guards still hold
     _ensure_logical_id_columns(conn)
     if logical_id:
         # the durable logical identity is authoritative even when no queue row exists (manual
