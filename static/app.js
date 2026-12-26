@@ -874,6 +874,40 @@ function selectTemplate(t) {
   els.templateBody.value = t.body || '';
   renderTemplateList(t.id);
   renderDesignBlocks();
+  loadVersionHistory(t.id);
+}
+async function loadVersionHistory(templateId) {
+  const mount = document.getElementById('versionHistory');
+  const preview = document.getElementById('versionPreview');
+  if (!mount || typeof renderVersionHistory !== 'function') return;
+  if (preview) { preview.style.display = 'none'; preview.textContent = ''; }
+  if (!templateId) { mount.textContent = ''; return; }
+  try {
+    const data = await fetchJson('/api/templates/' + templateId + '/versions');
+    const list = (data && data.versions) || [];
+    const detailed = await Promise.all(list.map(async v => {
+      try {
+        const full = await fetchJson('/api/templates/' + templateId + '/versions/' + v.version);
+        const row = full && (full.version_row || full);
+        return Object.assign({}, v, { body: (row && row.body) != null ? row.body : null });
+      } catch (e) { return v; }
+    }));
+    // backend snapshots copy the template's own active flag into every version row,
+    // which makes superseded versions badge as "Active" (testing-agent finding). Currency
+    // is a positional fact: only the highest version may show the badge, relabeled honestly.
+    const maxV = detailed.reduce((m, v) => Math.max(m, Number(v.version) || 0), 0);
+    detailed.forEach(v => {
+      v.active = (Number(v.version) === maxV) && !!v.active;
+    });
+    renderVersionHistory(mount, {
+      versions: detailed,
+      on_preview: (item) => {
+        if (!preview) return;
+        preview.style.display = 'block';
+        preview.textContent = 'Version ' + item.version + ' (read-only preview)' + String.fromCharCode(10) + (item.body != null ? item.body : '(body unavailable)');
+      },
+    });
+  } catch (e) { mount.textContent = ''; }
 }
 function newTemplate() {
   els.templateId.value = '';
@@ -883,6 +917,7 @@ function newTemplate() {
   els.templateBody.value = '';
   renderTemplateList(-1);
   renderDesignBlocks();
+  loadVersionHistory('');
 }
 async function deleteTemplate() {
   const id = els.templateId.value;
