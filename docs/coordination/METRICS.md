@@ -75,3 +75,27 @@ per the directive "test before claiming automation":
 - verification point: after 14:00 UTC Dec 26, confirm sends respect the CT window.
 - the 18:00-23:59 UTC Dec 25 gap (zero sends in mid-window) predates the fix as well;
   plausibly capacity/ramp exhaustion — re-evaluate with post-fix data.
+
+## Dec 26 00:30 CT — direct REST coordination channel (bridge superseded)
+
+### The direct channel
+- `opencode serve` exposes a full REST API: POST /session, POST /session/:id/message
+  (model pinned per-message), GET /session/:id/message. Validated end-to-end at 23:55:
+  instruction posted, assistant reply received in 75s, ZERO human relay.
+- driver at C:\agent-work\oc-direct\oc.py: per-worker session registry + pinned models
+  (OC-1..6 deepseek, OC-7 hy4, OC-8 ollama/qwen27-16k).
+- the POST blocks during generation — treat timeout as sent-async, verify via GET.
+- tool-using messages carry no text parts — read tool-call parts to observe real progress
+  (OC-7 verified mid-implementation via grep tool calls in its clone).
+- hosted free-tier degradation is intermittent, not constant: 23:40 probes stalled,
+  23:55+ generations completing normally.
+
+### Pilot round trip COMPLETE
+- PR #70 merged 23:33: issue → implementation → review → correction → merge.
+  QWEN-001 in master. Correction cycle executed by the agent exactly as designed.
+
+### OC-5 independent review integration
+- finding 1 (processing-row false cancel): already fixed by PR #88 — reviewer tree predated it
+- findings 2+3 (enrollment-scoped cancellation, resume step loss): VALID, fixed in PR #94
+  (merged 00:25) — additive queue migration enrollment_id, scoped cancellation with legacy
+  fallback, exactly-once step rewind. 745/1 green.
