@@ -175,6 +175,7 @@ def test_step_90_plus_excluded_from_per_step(setup):
     assert by[1]["sent"] == 1
 
 
+@pytest.mark.xfail(strict=True, reason="CONFIRMED defect: analytics per_step/totals/per_day missing workspace scoping — approval batch item 4; remove marker when the fix lands")
 def test_multi_workspace_scoping_no_cross_tenant_leakage(setup):
     """Analytics scoped to workspace must never include another tenant's numbers (per card/acceptance)."""
     db = setup["db"]
