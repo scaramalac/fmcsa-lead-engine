@@ -184,3 +184,75 @@ def test_autofill_config_endpoint_owner_only(env, monkeypatch):
     r2 = client.post("/api/campaigns/2/audience-autofill", json={"enabled": False})
     assert r2.json()["audience_autofill"] is False
 
+def test_fill_tag_exclude_removes_tagged(env, monkeypatch):
+    """P17: an exclude tag on the campaign spec drops tagged contacts from the fill —
+    identical semantics to the preview, so what the operator saw is what enrolls."""
+    client, out = env
+    conn = sqlite3.connect(str(out))
+    conn.row_factory = sqlite3.Row
+    wsid = conn.execute("SELECT id FROM workspaces WHERE slug='cybersecurity'").fetchone()["id"]
+    conn.execute("INSERT OR IGNORE INTO workspace_memberships(workspace_id, user_email, role, created_at) VALUES (?, 'stan@truckprovider.com', 'owner', '2026-01-01')", (wsid,))
+    conn.execute("INSERT OR IGNORE INTO campaigns(id, name, active) VALUES (2, 'Carrier Security Services', 0)")
+    conn.execute("INSERT OR IGNORE INTO campaign_workspace_link(campaign_id, workspace_id, lifecycle, sending_enabled, auto_enroll_enabled, audience_tags_exclude, created_at, updated_at) VALUES (2, ?, 'draft', 0, 0, 'bad-fit', '2026-01-01', '2026-01-01')", (wsid,))
+    conn.execute("CREATE TABLE IF NOT EXISTS contact_tags(workspace_id INTEGER, email TEXT, tag TEXT)")
+    conn.execute("INSERT INTO contact_tags VALUES(?, 'ops@mega1.com', 'bad-fit')", (wsid,))
+    conn.commit()
+    conn.close()
+    import app.google_auth as ga
+    monkeypatch.setattr(ga, "current_email", lambda req: "stan@truckprovider.com")
+    r = client.post("/api/campaigns/2/audience-fill?min_trucks=50")
+    assert r.status_code == 200, r.text[:200]
+    conn = sqlite3.connect(str(out))
+    emails = {row[0] for row in conn.execute("SELECT contact_email FROM enrollments WHERE campaign_id=2").fetchall()}
+    conn.close()
+    assert "ops@mega1.com" not in emails, emails  # the tagged mega-fleet is excluded
+    assert "ops@mega2.com" in emails and "ops@mega3.com" in emails
+
+
+def test_fill_tag_include_requires_membership(env, monkeypatch):
+    """P17: with include tags configured, only contacts carrying at least one include tag
+    enroll — the tiered-campaign primitive (e.g. a warm-leads-only second pass)."""
+    client, out = env
+    conn = sqlite3.connect(str(out))
+    conn.row_factory = sqlite3.Row
+    wsid = conn.execute("SELECT id FROM workspaces WHERE slug='cybersecurity'").fetchone()["id"]
+    conn.execute("INSERT OR IGNORE INTO workspace_memberships(workspace_id, user_email, role, created_at) VALUES (?, 'stan@truckprovider.com', 'owner', '2026-01-01')", (wsid,))
+    conn.execute("INSERT OR IGNORE INTO campaigns(id, name, active) VALUES (2, 'Warm Pass', 0)")
+    conn.execute("INSERT OR IGNORE INTO campaign_workspace_link(campaign_id, workspace_id, lifecycle, sending_enabled, auto_enroll_enabled, audience_tags_include, created_at, updated_at) VALUES (2, ?, 'draft', 0, 0, 'opened-no-reply', '2026-01-01', '2026-01-01')", (wsid,))
+    conn.execute("CREATE TABLE IF NOT EXISTS contact_tags(workspace_id INTEGER, email TEXT, tag TEXT)")
+    conn.execute("INSERT INTO contact_tags VALUES(?, 'ops@mega2.com', 'opened-no-reply')", (wsid,))
+    conn.commit()
+    conn.close()
+    import app.google_auth as ga
+    monkeypatch.setattr(ga, "current_email", lambda req: "stan@truckprovider.com")
+    r = client.post("/api/campaigns/2/audience-fill?min_trucks=50")
+    assert r.status_code == 200, r.text[:200]
+    conn = sqlite3.connect(str(out))
+    emails = {row[0] for row in conn.execute("SELECT contact_email FROM enrollments WHERE campaign_id=2").fetchall()}
+    conn.close()
+    assert emails == {"ops@mega2.com"}, emails  # only the tagged contact qualifies
+
+
+def test_autofill_config_stores_tag_spec(env, monkeypatch):
+    """the config endpoint persists the tag spec on the link, cleaned and bounded."""
+    client, out = env
+    conn = sqlite3.connect(str(out))
+    conn.row_factory = sqlite3.Row
+    wsid = conn.execute("SELECT id FROM workspaces WHERE slug='cybersecurity'").fetchone()["id"]
+    conn.execute("INSERT OR IGNORE INTO workspace_memberships(workspace_id, user_email, role, created_at) VALUES (?, 'stan@truckprovider.com', 'owner', '2026-01-01')", (wsid,))
+    conn.execute("INSERT OR IGNORE INTO campaigns(id, name, active) VALUES (2, 'Spec Camp', 0)")
+    conn.execute("INSERT OR IGNORE INTO campaign_workspace_link(campaign_id, workspace_id, lifecycle, created_at, updated_at) VALUES (2, ?, 'draft', '2026-01-01', '2026-01-01')", (wsid,))
+    conn.commit()
+    conn.close()
+    import app.google_auth as ga
+    monkeypatch.setattr(ga, "current_email", lambda req: "stan@truckprovider.com")
+    r = client.post("/api/campaigns/2/audience-autofill", json={"enabled": True, "min_trucks": 100, "tags_include": "Warm, ,warm,, HOT-LEAD", "tags_exclude": ["Bad-Fit"]})
+    assert r.status_code == 200, r.text[:200]
+    body = r.json()
+    assert body["tags_include"] == "warm,hot-lead", body  # deduped, lowercased, blanks dropped
+    assert body["tags_exclude"] == "bad-fit"
+    conn = sqlite3.connect(str(out))
+    row = conn.execute("SELECT audience_tags_include, audience_tags_exclude FROM campaign_workspace_link WHERE campaign_id=2").fetchone()
+    conn.close()
+    assert row[0] == "warm,hot-lead" and row[1] == "bad-fit"
+
