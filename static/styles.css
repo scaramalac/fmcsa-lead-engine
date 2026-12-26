@@ -1143,3 +1143,11 @@ html.dark .settings-ro-notice{background:linear-gradient(90deg,rgba(217,119,6,.1
   .template-grid .item-list,
   .template-grid .template-preview { max-width: 100%; overflow-x: auto; }
 }
+
+/* QWEN-018: workspace campaign action rows wrap on mobile */
+@media (max-width: 768px) {
+  #wsCampaignsPanel .crm-card > div[style*="display:flex"] { flex-wrap: wrap; align-items: flex-start; gap: 8px; }
+  #wsCampaignsPanel .crm-card > div[style*="display:flex"] > span[style*="min-width"] { min-width: 0 !important; flex: 1 1 100%; }
+  #wsCampaignsPanel .crm-card > div[style*="display:flex"] > span.muted { flex: 1 1 100%; width: auto !important; }
+  #wsCampaignsPanel .crm-card > div[style*="display:flex"] > .button { min-height: 30px; max-width: 100%; white-space: normal; }
+}
