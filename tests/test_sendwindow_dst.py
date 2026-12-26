@@ -1,4 +1,4 @@
-﻿"""QWEN-021: regression tests for send-window timezone correctness across DST.
+"""QWEN-021: regression tests for send-window timezone correctness across DST.
 
 Covers sending_policy (America/Los_Angeles, holiday calendar) and send_window_open
 (America/Chicago business-hours window) — the two send-window/time gates.
@@ -64,8 +64,10 @@ def test_sending_policy_aware_utc_uses_utc_weekday_current_behavior():
     conn.close()
 
 
-def test_utc_la_divergence_documented():
-    # LATENT DEFECT documented for CTO approval batch: when= is not normalized to America/Los_Angeles before weekday/holiday evaluation — callers passing aware non-LA datetimes get wrong weekend/holiday policy. Correct behavior asserted here is CURRENT behavior, not DESIRED behavior; when the fix is approved this test must be inverted.
+def test_utc_la_divergence_fixed():
+    # FIXED (approval batch item 2): when= is normalized to America/Los_Angeles before
+    # weekday/holiday evaluation — the same instant in any timezone yields the SAME policy.
+    # This test originally documented the defective divergent behavior; the fix inverts it.
     conn = _conn()
     # Same instant: Friday 18:00 PT = Saturday 02:00 UTC (crosses the LA/UTC day boundary)
     la_fri = datetime(2026, 3, 6, 18, 0, 0, tzinfo=LA)  # Friday in LA
@@ -77,17 +79,22 @@ def test_utc_la_divergence_documented():
     pol_la = sending_policy(conn, when=la_fri)
     pol_utc = sending_policy(conn, when=utc_same_instant)
 
-    # CURRENT (defective) behavior: policy follows the passed datetime's own weekday.
+    # CORRECT behavior: business policy is LA policy — both evaluate as LA-Friday.
     assert pol_la["day"] == "fri"
     assert pol_la["weekend"] is False
     assert pol_la["followup"] is True
+    assert pol_utc == pol_la, f"same instant must yield same policy: {pol_utc} vs {pol_la}"
+    conn.close()
 
-    assert pol_utc["day"] == "sat"
-    assert pol_utc["weekend"] is True
-    assert pol_utc["followup"] is False
 
-    # Divergence proof: same instant, different policy result.
-    assert pol_la != pol_utc
+def test_naive_when_means_business_local():
+    # naive datetimes are business-local wall clock (the test corpus's established semantic):
+    # a naive monday is LA-monday regardless of host timezone
+    conn = _conn()
+    naive_monday = datetime(2026, 12, 21, 10, 0, 0)  # a monday
+    pol = sending_policy(conn, when=naive_monday)
+    assert pol["day"] == "mon", pol
+    assert pol["weekend"] is False
     conn.close()
 
 

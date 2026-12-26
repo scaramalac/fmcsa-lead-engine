@@ -2257,6 +2257,18 @@ def sending_policy(conn, when=None) -> dict:
         except Exception:
             wd = datetime.utcnow().weekday()
     else:
+        # business policy is evaluated in America/Los_Angeles — an explicit timestamp in
+        # any other timezone must be normalized BEFORE weekday/holiday evaluation, or
+        # friday-afternoon-LA becomes saturday-UTC and the wrong policy applies (OC-2's
+        # characterization proof, approval batch item 2). naive input means business-local
+        # wall clock — the semantic the test corpus was written against.
+        try:
+            from zoneinfo import ZoneInfo
+            _la = ZoneInfo("America/Los_Angeles")
+            _when = when if when.tzinfo is not None else when.replace(tzinfo=_la)
+            when = _when.astimezone(_la)
+        except Exception:
+            pass
         wd = when.weekday()
     weekend = wd >= 5
     prefix = "sched_we_" if weekend else "sched_wd_"
