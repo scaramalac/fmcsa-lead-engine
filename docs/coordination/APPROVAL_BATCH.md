@@ -36,3 +36,16 @@ current behavior + the exact divergence land independently (QWEN-021).
 
 - Cybersecurity domain + mailboxes provisioning (Stan's action)
 - Postmaster OAuth re-consent (Stan's action)
+
+## 4. URGENT — CONFIRMED cross-tenant leak in analytics (found by OC-1, proof in PR #119)
+
+`/api/ses/analytics` per_step / totals / per_day aggregates do NOT apply workspace scoping:
+workspace 1's funnel numbers include workspace 2's sends (proved: seeded 3 ws1 + 7 ws2,
+ws1 view returns 10). per_template IS correctly scoped — the leak is specific to those
+three surfaces. Live impact today: moderate — both current workspaces are your own
+operations, so no external tenant sees foreign data yet, but the multi-tenant SaaS
+promise is broken on this surface. Fix is small (apply the existing workspace_scope
+helper to three queries) but touches the tenant-isolation surface = your explicit
+approval required. A ready-to-merge fix branch will be prepared so approval-to-fix is
+minutes. Regression proof: tests/test_funnel_analytics.py::test_multi_workspace_scoping_no_cross_tenant_leakage
+(currently xfail-marked strict pending the fix — assertion itself never weakened).
