@@ -1,4 +1,31 @@
-"""Alerting engine: one alert per event, email + SMS, /health support."""
+"""Alerting engine: evaluate health/sending conditions and emit operator alerts.
+
+Purpose:
+- Periodically evaluate operational conditions (worker stall, queue empty during
+  send window, bounce/complaint rates, positive replies waiting, backup/refresh
+  failures, disk usage) and record/notify alerts.
+- Provides a small health snapshot for /health-style callers.
+
+Called by:
+- Scheduler/worker loops that invoke `evaluate(...)` on a cadence.
+- Health/reporting endpoints that call `health_report(...)`.
+
+What it may NEVER do:
+- Mutate outreach/sending business data beyond its own `alerts` rows and an
+  audit_log row recording that an alert fired.
+- Send outreach emails/SMS to leads; it only sends operator notifications
+  (email via `app.ses.send_notification`, SMS via AWS SNS) when configured.
+- Replay, retry, or "fix" the underlying condition automatically.
+
+Invariants / notes:
+- One active (uncleared) alert row per (alert_type, dedupe_key); duplicates are
+  suppressed while the row remains uncleared (`fire_alert`).
+- `evaluate` swallows per-condition exceptions so one broken signal does not
+  block other checks; failures are therefore best-effort/observable via absence.
+- Timestamps: `now_iso()` delegates to `app.clock.now_iso()` (Chicago-aware in
+  this codebase). Some stall math below uses `datetime.utcnow()` for age deltas
+  against stored naive timestamps (actual behavior; see PR note if inconsistent).
+"""
 from __future__ import annotations
 
 import json
@@ -36,11 +63,30 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
 
 
 def now_iso() -> str:
+    """Return the current timestamp as an ISO string.
+
+    Delegates to `app.clock.now_iso()` so alert timestamps follow the app's
+    canonical clock. Returns a string; format/timezone semantics are those of
+    `app.clock.now_iso()` (not reinterpreted here).
+    """
     from app.clock import now_iso as _clock_now_iso
     return _clock_now_iso()
 
 
 def _get(conn, key, default=""):
+    """Read a string setting from the `settings` table with safe fallbacks.
+
+    Args:
+        conn: Open sqlite3 connection. Must have a `settings(key,value)` table
+            for a real lookup; missing table / query errors are swallowed.
+        key: Setting key to read.
+        default: Fallback when the key is missing and no module DEFAULT applies.
+
+    Returns:
+        The stored value (str) when present. If the row is missing or any read
+        error occurs, returns `DEFAULTS.get(key, default)`. A stored empty string
+        is treated as present (returned as-is) because the row exists.
+    """
     try:
         row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
         if row:
@@ -51,6 +97,25 @@ def _get(conn, key, default=""):
 
 
 def send_sms(conn, settings, message: str) -> bool:
+    """Send an operator SMS alert via AWS SNS; return True only on publish success.
+
+    Args:
+        conn: Open sqlite3 connection used to read alert SMS settings.
+        settings: Dict-like provider config; `region` selects AWS region
+            (defaults to "us-east-2"). AWS credentials are read from env vars
+            `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` at call time.
+        message: Alert text; truncated to 320 chars before publish.
+
+    Returns:
+        False when SMS is disabled/misconfigured (no number, or
+        `alert_sms_enabled` not in {"1","true","on"}) or when publish raises.
+        True only when `boto3` SNS publish completes without exception.
+
+    Side effects / invariants:
+    - Performs a real external SNS publish when enabled and configured; never
+      sends to leads, only to the configured operator number.
+    - Exceptions are caught, logged to stdout, and converted to False.
+    """
     number = (_get(conn, "alert_sms_number") or "").strip()
     if not number or _get(conn, "alert_sms_enabled", "1") not in ("1", "true", "on"):
         return False
@@ -70,7 +135,30 @@ def send_sms(conn, settings, message: str) -> bool:
 
 
 def fire_alert(conn, settings, alert_type: str, dedupe_key: str, message: str) -> bool:
-    """Insert one alert row per (type,key) while active. Returns True if a notification was sent."""
+    """Record an alert (deduped) and attempt operator notifications.
+
+    Behavior (actual):
+    - Ensures alert schema exists, then suppresses if an uncleared row already
+      exists for (alert_type, dedupe_key) -> returns False (no new row/notify).
+    - Otherwise inserts one `alerts` row (notified=1), commits it, then writes a
+      best-effort `audit_log` row (action "alert:<type>"); audit write errors are
+      logged and do not roll back the alert row.
+    - Notification attempts: email via `app.ses.send_notification` when
+      `alert_email_enabled` is on; SMS via `send_sms`. Each channel is independent
+      and exception-swallowing.
+
+    Args:
+        conn: Open sqlite3 connection (alerts/settings/audit_log tables).
+        settings: Provider/settings dict passed through to notification helpers.
+        alert_type: Logical alert category (e.g. "worker_stall").
+        dedupe_key: Dedupe dimension within type (e.g. "worker", "system").
+        message: Human-readable detail; stored truncated to 900 chars.
+
+    Returns:
+        True if any notification channel (email or SMS) reported success for this
+        firing; False if deduped or if all notification attempts failed/skipped.
+        Note: the alert row may still be inserted/committed even when False.
+    """
     ensure_schema(conn)
     existing = conn.execute(
         "SELECT id FROM alerts WHERE alert_type=? AND dedupe_key=? AND cleared_at IS NULL",
@@ -107,6 +195,11 @@ def fire_alert(conn, settings, alert_type: str, dedupe_key: str, message: str) -
 
 
 def clear_alert(conn, alert_type: str, dedupe_key: str) -> None:
+    """Mark active alerts for (alert_type, dedupe_key) as cleared.
+
+    Sets `cleared_at` to `now_iso()` for rows where `cleared_at IS NULL`, then
+    commits. No-op when no matching active row exists. Does not send notifications.
+    """
     ensure_schema(conn)
     ts = now_iso()
     conn.execute(
@@ -117,6 +210,32 @@ def clear_alert(conn, alert_type: str, dedupe_key: str) -> None:
 
 
 def evaluate(conn, settings, fmcsa_path: str) -> dict:
+    """Evaluate all alert conditions once and reconcile alert state.
+
+    Args:
+        conn: Open sqlite3 connection (alerts/settings/send_queue/sent_messages/
+            replies/recipient_permissions etc. as present).
+        settings: Dict-like runtime settings used for send-window/budget checks and
+            notification delivery.
+        fmcsa_path: Path to FMCSA DB/file context (accepted for caller parity;
+            not read by current logic).
+
+    Returns:
+        Dict with keys:
+        - fired: list of alert_type strings that produced a notification this run.
+        - cleared: list of alert_type strings transitioned from active to cleared.
+        - active: list of alert_type strings currently firing (appended per
+          condition evaluation; may contain duplicates across runs/conditions as
+          coded).
+
+    Invariants / behavior:
+    - Ensures schema, then evaluates each condition independently; per-condition
+      exceptions are swallowed so later checks still run.
+    - Uses `cond()` to fire when true, clear when false (and a prior active row
+      existed). "worker_stall"/"queue_empty" are forced clear when outside the
+      send window (actual behavior).
+    - Stall detection ignores cap-throttled/pacing idleness (budgets exhausted).
+    """
     try:
         from app.clock import register_clock
         register_clock(conn)

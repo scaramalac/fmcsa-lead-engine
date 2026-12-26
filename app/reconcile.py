@@ -1,16 +1,59 @@
 """Spec 06/02.5: independent reconciliation and the historical discrepancy report.
 
-Compares provider acceptances, local records, duplicates, outstanding attempts, deliveries,
-bounces, complaints, suppressions, replies and CRM stages for matching windows. Read-only:
-produces reviewable evidence with explicit proposed corrections — NEVER auto-replays or
-rewrites history."""
+Purpose:
+- Compare provider acceptance evidence (`send_attempts`) against local records
+  (`sent_messages`), and surface duplicate/uncertain/unresolved/mismatched states
+  for operator review over a time window.
+
+Called by:
+- Operators/tools that need a read-only exceptions report (e.g. reconciliation
+  endpoints or manual diagnostics).
+
+What it may NEVER do:
+- Auto-replay sends, auto-resubmit, or rewrite/repair historical rows.
+- It is read-only by design: it reports evidence and proposes corrections for a
+  human to apply.
+
+Invariants / notes:
+- Each exception is evidence-oriented (kind/source/expected/observed/difference/
+  age_hours/evidence/proposed_correction as available); absence of a source table
+  or a query error causes that check to be skipped (best-effort).
+- Time window defaults to the last 24 hours when `since`/`until` are empty.
+- `age_hours` is computed against `datetime.utcnow()` and returns None on parse
+  failure (actual behavior; mixed timestamp formats are tolerated by stripping
+  trailing 'Z').
+"""
 import sqlite3
 from datetime import datetime, timedelta
 
 
 def reconcile_window(conn, since: str = "", until: str = "") -> dict:
-    """Exceptions view over a time window. Each exception: kind, source, expected, observed,
-    difference, age_hours, evidence. Totals reconcile or the difference is explicit."""
+    """Build a read-only reconciliation exceptions report for a time window.
+
+    Args:
+        conn: Open sqlite3 connection. Read-only usage; tables consulted include
+            send_attempts, sent_messages, send_queue, replies, outreach_leads,
+            recipient_permissions (missing tables/errors skip that check).
+        since: Inclusive lower bound ISO-ish timestamp string. Empty string means
+            default to (utcnow - 24h) with 'Z' suffix.
+        until: Inclusive upper bound ISO-ish timestamp string. Empty string means
+            default to utcnow with 'Z' suffix.
+
+    Returns:
+        Dict containing:
+        - window: {"since","until"} effective window.
+        - totals: windowed counts (attempts_accepted, sent_messages_recorded,
+          bounces, complaints, replies, unsubscribes) plus acceptance_gap
+          (accepted attempts minus recorded sent_messages).
+        - exceptions: list of exception dicts (evidence; may be truncated per check).
+        - exception_count: len(exceptions).
+        - note: explicit statement that output is read-only / no auto-replay.
+
+    Behavior / invariants:
+    - Never mutates data. Per-check exceptions are swallowed so the report is
+      best-effort and still returns partial evidence.
+    - Proposed corrections are advisory text only; operator review required.
+    """
     if not since:
         since = (datetime.utcnow() - timedelta(hours=24)).isoformat(timespec="seconds") + "Z"
     if not until:
@@ -19,6 +62,11 @@ def reconcile_window(conn, since: str = "", until: str = "") -> dict:
     now = datetime.utcnow()
 
     def age_hours(tsv):
+        """Compute age in hours from a timestamp value relative to window-eval time.
+
+        Accepts a timestamp-like value (stringified); strips a trailing 'Z' before
+        `fromisoformat`. Returns a rounded float (hours) or None on any parse error.
+        """
         try:
             return round((now - datetime.fromisoformat(str(tsv).replace("Z", ""))).total_seconds() / 3600, 1)
         except Exception:
@@ -152,6 +200,11 @@ def reconcile_window(conn, since: str = "", until: str = "") -> dict:
 
     # totals for the window — the operator can reconcile counts directly
     def count(q, p=()):
+        """Execute a scalar count query and return an int, or 0 on any error.
+
+        Used for best-effort totals; missing tables/columns return 0 rather than
+        failing the whole report.
+        """
         try:
             return int(conn.execute(q, p).fetchone()[0] or 0)
         except Exception:
