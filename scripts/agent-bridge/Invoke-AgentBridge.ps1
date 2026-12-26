@@ -112,7 +112,11 @@ function Invoke-Assignment($issue, $card) {
         }
 
         Write-Log "[$taskId] running opencode (timeout $($Config.timeout_minutes)m, model $($Config.model))"
-        $proc = Start-Process -FilePath 'opencode' -ArgumentList @('run', '--model', $Config.model, '--auto', (Get-Content $promptFile -Raw)) `
+        # npm on Windows installs three shims; the extensionless one is a shell script that
+        # is not a valid Win32 application - must use the .cmd shim explicitly.
+        $opencodeExe = (Get-Command opencode.cmd -ErrorAction SilentlyContinue).Source
+        if (-not $opencodeExe) { $opencodeExe = 'opencode.cmd' }
+        $proc = Start-Process -FilePath $opencodeExe -ArgumentList @('run', '--model', $Config.model, '--auto', (Get-Content $promptFile -Raw)) `
             -WorkingDirectory $workDir -NoNewWindow -PassThru `
             -RedirectStandardOutput (Join-Path $LogDir "$taskId-out.log") `
             -RedirectStandardError (Join-Path $LogDir "$taskId-err.log")
