@@ -105,3 +105,40 @@ def test_sla_multi_sender_batched_correctness(conn):
         assert m[f"multi{i}@example.test"]["state"] == "met", f"sender {i}: {m.get(f'multi{i}@example.test')}"
     for i in range(15, 30):
         assert m[f"multi{i}@example.test"]["state"] == "breached", f"sender {i}: {m.get(f'multi{i}@example.test')}"
+
+
+def test_followup_reply_reopens_window(conn):
+    """OC-5 finding 1: a later unanswered follow-up must reopen the SLA window even
+    when the original reply was answered — repeat contacts never stay 'met' forever."""
+    from app.ses import thread_sla_map
+    conn.execute("INSERT INTO replies VALUES(1,'D1','lead@co.test','ws1@example.com',?)", (T0,))
+    conn.execute("INSERT INTO sent_messages VALUES(1,'lead@co.test','sent',?,1)", (T2H,))
+    # follow-up arrives AFTER our response — new window, unanswered, a day old => breached
+    conn.execute("INSERT INTO replies VALUES(2,'D1','lead@co.test','ws1@example.com','2026-12-20T18:00:00Z')")
+    conn.commit()
+    m = thread_sla_map(conn, "1", ["lead@co.test"], now=NOW)
+    assert m["lead@co.test"]["state"] == "breached", m["lead@co.test"]
+
+
+def test_followup_answered_within_target_is_met(conn):
+    from app.ses import thread_sla_map
+    conn.execute("INSERT INTO replies VALUES(1,'D1','lead@co.test','ws1@example.com',?)", (T0,))
+    conn.execute("INSERT INTO sent_messages VALUES(1,'lead@co.test','sent',?,1)", (T2H,))
+    conn.execute("INSERT INTO replies VALUES(2,'D1','lead@co.test','ws1@example.com','2026-12-20T18:00:00Z')")
+    # answer the follow-up 1h later — within target => met
+    conn.execute("INSERT INTO sent_messages VALUES(2,'lead@co.test','sent','2026-12-20T19:00:00Z',1)")
+    conn.commit()
+    m = thread_sla_map(conn, "1", ["lead@co.test"], now=NOW)
+    assert m["lead@co.test"]["state"] == "met", m["lead@co.test"]
+
+
+def test_stale_historical_response_does_not_satisfy_newer_followup(conn):
+    """A response to the ORIGINAL thread must not count as answering the newer follow-up."""
+    from app.ses import thread_sla_map
+    conn.execute("INSERT INTO replies VALUES(1,'D1','lead@co.test','ws1@example.com',?)", (T0,))
+    # response only to the original; follow-up after it is unanswered
+    conn.execute("INSERT INTO sent_messages VALUES(1,'lead@co.test','sent',?,1)", (T2H,))
+    conn.execute("INSERT INTO replies VALUES(2,'D1','lead@co.test','ws1@example.com','2026-12-21T09:00:00Z')")
+    conn.commit()
+    m = thread_sla_map(conn, "1", ["lead@co.test"], now=NOW)
+    assert m["lead@co.test"]["state"] != "met", m["lead@co.test"]
