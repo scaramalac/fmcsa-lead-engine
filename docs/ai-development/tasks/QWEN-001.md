@@ -24,8 +24,14 @@ implementation first. Cover at minimum:
 
 - a string with no braces returns unchanged
 - a single group `{one|two|three}` always produces exactly one of the three alternatives
-- over 200 iterations of a 2-alternative group, BOTH alternatives appear at least once
-  (probabilistic but practically certain — do not seed or mock randomness)
+- deterministic coverage of BOTH alternatives: control the choice — `spintax` uses
+  `random.choice` internally, so monkeypatch `random.choice` (the module attribute, which
+  the function's local `import random as _rnd` resolves to) to return the first alternative,
+  assert that exact output; then to return the last alternative, assert that exact output.
+  NO probabilistic assertions (they flake at rate 2^-199 and violate the deterministic
+  acceptance bar). PLUS one uncontrolled invariant test: over 200 iterations of a
+  2-alternative group with real randomness, EVERY output is one of the valid alternatives
+  (membership invariant — deterministic pass, not a both-appear probabilistic one)
 - multiple groups in one string each expand independently: `{a|b} x {c|d}` results match
   the pattern `^[ab] x [cd]$`
 - nested groups like `{a|{b|c}}` eventually expand fully — result contains no `{` or `}`

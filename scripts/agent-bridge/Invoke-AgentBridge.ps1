@@ -190,6 +190,15 @@ do {
                 Write-Log "issue #$($issue.number) skipped  -  no valid ```taskcard block"
                 continue
             }
+            # per-worker ownership: a card naming owner: OC-N may only be claimed by the
+            # bridge instance configured as that worker. unowned cards are OC-1 work for
+            # backward compatibility with the pilot.
+            $owner = if ($card.ContainsKey('owner')) { $card.owner } else { 'OC-1' }
+            $myId = if ($Config.worker_id) { $Config.worker_id } else { 'OC-1' }
+            if ($owner -ne $myId) {
+                Write-Log "issue #$($issue.number) skipped  -  owned by $owner, this bridge is $myId"
+                continue
+            }
             Write-Log "claiming #$($issue.number) [$($card.task_id)]: $($issue.title)"
             if (-not (Claim-Issue $issue.number)) { Write-Log "claim lost for #$($issue.number)  -  skipping"; continue }
             try {
