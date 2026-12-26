@@ -291,7 +291,27 @@ do {
                 Remove-Item -Force $StateFile -ErrorAction SilentlyContinue
                 Write-Log "ASSIGNMENT FAILURE #$($issue.number): $($_.Exception.Message)"
                 if (-not $DryRun) {
-                    gh issue comment $issue.number --repo $Config.repo --body "bridge failure: $($_.Exception.Message -replace '"','')  -  needs CTO triage" 2>$null | Out-Null
+                    # bounded retries: release the claim so the next poll retries, up to 3
+                    # attempts per worker per issue. exhausted attempts stay claimed +
+                    # escalate instead of looping forever (directive: bounded retries).
+                    $attemptFile = Join-Path $StateDir ((Get-WorkerId $Config) + '-attempts.json')
+                    $attempts = @{}
+                    if (Test-Path $attemptFile) { try { ($attempts = (Get-Content $attemptFile -Raw | ConvertFrom-Json -AsHashtable)) } catch { $attempts = @{} } }
+                    if (-not $attempts) { $attempts = @{} }
+                    $key = [string]$issue.number
+                    $n = 0
+                    if ($attempts -and $attempts.ContainsKey($key)) { $n = [int]$attempts[$key] }
+                    $n++
+                    $attempts[$key] = $n
+                    New-Item -ItemType Directory -Force -Path $StateDir | Out-Null
+                    ($attempts | ConvertTo-Json) | Set-Content $attemptFile
+                    if ($n -lt 3) {
+                        gh issue edit $issue.number --repo $Config.repo --remove-label agent-claimed 2>$null | Out-Null
+                        Write-Log "claim released for retry (attempt $n of 3) on #$($issue.number)"
+                    } else {
+                        gh issue comment $issue.number --repo $Config.repo --body "bridge failure after 3 attempts: $($_.Exception.Message -replace '"','')  -  needs CTO triage" 2>$null | Out-Null
+                        Write-Log "attempts exhausted on #$($issue.number)  -  staying claimed, escalated"
+                    }
                 }
             }
             if ($Once) { break }
