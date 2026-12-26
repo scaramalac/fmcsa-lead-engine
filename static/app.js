@@ -5125,7 +5125,7 @@ window._wsEnrollments = async function(btn, campaignId) {
       html += '<div class="muted">No enrollments yet — fill the pipeline or enable autofill.</div>';
     } else {
       html += '<div style="max-height:280px;overflow-y:auto"><table style="width:100%;border-collapse:collapse">'
-        + '<tr style="text-align:left;border-bottom:1px solid var(--border,#333)"><th style="padding:3px 6px">company</th><th style="padding:3px 6px">trucks</th><th style="padding:3px 6px">contact</th><th style="padding:3px 6px">status</th><th style="padding:3px 6px">step</th><th style="padding:3px 6px">next send</th></tr>';
+        + '<tr style="text-align:left;border-bottom:1px solid var(--border,#333)"><th style="padding:3px 6px">company</th><th style="padding:3px 6px">trucks</th><th style="padding:3px 6px">contact</th><th style="padding:3px 6px">status</th><th style="padding:3px 6px">step</th><th style="padding:3px 6px">next send</th><th style="padding:3px 6px"></th></tr>';
       rows.forEach(function(e) {
         html += '<tr style="border-bottom:1px solid var(--border,#222)">'
           + '<td style="padding:3px 6px">' + esc(e.legal_name || ('DOT ' + e.dot_number)) + '</td>'
@@ -5134,12 +5134,33 @@ window._wsEnrollments = async function(btn, campaignId) {
           + '<td style="padding:3px 6px">' + esc(e.status) + '</td>'
           + '<td style="padding:3px 6px">' + (e.step != null ? e.step : '') + '</td>'
           + '<td style="padding:3px 6px">' + esc((e.next_follow_up || '').slice(0, 10)) + '</td>'
+          + '<td style="padding:3px 6px;white-space:nowrap">'
+          + (e.status === 'active' ? '<button class="button secondary" style="padding:1px 5px;font-size:10px" onclick="window._wsEnrStatus(' + e.id + ',\'paused\',' + campaignId + ',this)">pause</button>' : '')
+          + (e.status === 'paused' ? '<button class="button secondary" style="padding:1px 5px;font-size:10px" onclick="window._wsEnrStatus(' + e.id + ',\'active\',' + campaignId + ',this)">resume</button>' : '')
+          + (e.status !== 'closed' ? '<button class="button secondary" style="padding:1px 5px;font-size:10px" onclick="window._wsEnrStatus(' + e.id + ',\'closed\',' + campaignId + ',this)">remove</button>' : '')
+          + '</td>'
           + '</tr>';
       });
       html += '</table></div>';
     }
     div.innerHTML = html;
     row.parentNode.insertBefore(div, row.nextSibling);
+  } catch (e) { showToast(e.message); }
+};
+
+window._wsEnrStatus = async function(enrollmentId, status, campaignId, btn) {
+  if (status === 'closed' && !confirm('Remove this enrollment? Any staged sends are cancelled. This is terminal for the enrollment.')) return;
+  try {
+    const r = await fetchJson('/api/enrollments/' + enrollmentId + '/status', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: status }),
+    });
+    showToast('enrollment ' + status + (r.queue_cancelled ? ' — ' + r.queue_cancelled + ' staged send(s) cancelled' : ''));
+    // re-open the drill-in to refresh
+    var div = btn.closest('div[data-enrollments-for]');
+    var trigger = div && div.previousElementSibling ? div.previousElementSibling.querySelector('button[onclick*="_wsEnrollments"]') : null;
+    if (div) div.remove();
+    if (trigger) window._wsEnrollments(trigger, campaignId);
   } catch (e) { showToast(e.message); }
 };
 
