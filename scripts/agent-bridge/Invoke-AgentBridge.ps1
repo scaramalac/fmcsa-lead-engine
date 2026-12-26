@@ -18,14 +18,15 @@
 param(
     [switch]$Once,
     [switch]$DryRun,
-    [int]$PollSeconds = 120
+    [int]$PollSeconds = 120,
+    [string]$ConfigPath = ''
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $BridgeDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$ConfigPath = Join-Path $BridgeDir 'agent-bridge.config.json'
+if (-not $ConfigPath) { $ConfigPath = Join-Path $BridgeDir 'agent-bridge.config.json' }
 $LogDir = Join-Path $BridgeDir 'logs'
 $StopFile = Join-Path $BridgeDir 'STOP'
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
