@@ -2917,6 +2917,15 @@ window.loadPostmaster = loadPostmaster;
       + '<span class="muted"> · failed: </span><strong>' + (counts.failed || 0) + '</strong>'
       + '<span class="muted"> · cancelled: </span><strong>' + (counts.cancelled || 0) + '</strong>'
       + '</div>';
+    const uncertainRows = data.uncertain || [];
+    if (uncertainRows.length) {
+      html += '<div style="background:rgba(217,119,6,.1);border:1px solid rgba(217,119,6,.4);border-radius:8px;padding:8px 10px;margin-bottom:10px;font-size:12px">'
+        + '<strong>⚠ ' + uncertainRows.length + ' uncertain send' + (uncertainRows.length > 1 ? 's' : '') + ' quarantined</strong>'
+        + '<span class="muted"> — the provider connection died mid-handoff, so we cannot know whether these carriers received the email. They are never retried automatically (a double-send is worse than silence). Manual review workflow is in design — contact support to resolve.</span>'
+        + '<div style="margin-top:6px">'
+        + uncertainRows.map(r => '<div style="padding:2px 0;border-top:1px solid rgba(217,119,6,.2)">' + esc(r.recipient || '') + ' · <span class="muted">' + esc((r.subject || '').slice(0, 50)) + '</span> · <span class="muted">' + esc((r.updated_at || '').slice(0, 10)) + '</span></div>').join('')
+        + '</div></div>';
+    }
     if (!upcoming.length) {
       html += '<div class="muted" style="font-size:12px">Nothing scheduled — the queue is clear.</div>';
     } else {
