@@ -2099,6 +2099,31 @@ def _opp_enforce(conn: sqlite3.Connection, workspace_id: int, email: str, minimu
         raise HTTPException(status_code=403, detail="not authorized for this workspace")
 
 
+
+def _opp_reply_id(raw) -> int | None:
+    if raw is None or raw == "":
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="reply_id must be an integer")
+
+
+def _opp_value_cents(raw) -> int | None:
+    """Validated deal value: non-negative integer cents within a sane bound, or None.
+    Anything else is a client error, never a 500."""
+    if raw is None:
+        return None
+    try:
+        v = int(raw)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="value_cents must be an integer")
+    if v < 0:
+        raise HTTPException(status_code=400, detail="value_cents cannot be negative")
+    if v > 10_000_000_00:  # $10M ceiling — beyond that is a typo, not a deal
+        raise HTTPException(status_code=400, detail="value_cents exceeds sane ceiling")
+    return v
+
 @router.post("/api/opportunities")
 def create_opportunity_endpoint(request: Request, payload: dict[str, Any]):
     """Explicit human conversion — one open deal per carrier per workspace."""
@@ -2120,8 +2145,8 @@ def create_opportunity_endpoint(request: Request, payload: dict[str, Any]):
                 workspace_id,
                 dot_number,
                 owner_email=email,
-                reply_id=int(payload["reply_id"]) if payload.get("reply_id") else None,
-                value_cents=int(payload["value_cents"]) if payload.get("value_cents") else None,
+                reply_id=_opp_reply_id(payload.get("reply_id")),
+                value_cents=_opp_value_cents(payload.get("value_cents")),
                 notes=(payload.get("notes") or "").strip()[:2000] or None,
             )
         except ValueError as exc:
@@ -2202,7 +2227,7 @@ def update_opportunity_endpoint(opportunity_id: int, request: Request, payload: 
         return update_opportunity_fields(
             conn,
             opportunity_id,
-            value_cents=int(payload["value_cents"]) if payload.get("value_cents") is not None else None,
+            value_cents=_opp_value_cents(payload["value_cents"]) if "value_cents" in payload else None,
             notes=(payload.get("notes") or "").strip()[:2000] or None,
         )
     finally:
