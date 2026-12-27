@@ -112,6 +112,7 @@ def _stub_dispatch(env, monkeypatch, *, send_side_effect=None, send_return="mid-
 
     monkeypatch.setattr(ses, "send_email", fake_send_email)
     monkeypatch.setattr(ses, "ses_client", lambda settings: object())
+    monkeypatch.setattr(ses, "validate_domain_for_sending", lambda conn, domain: (True, ""))
     monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
     import app.clock as clock
 
