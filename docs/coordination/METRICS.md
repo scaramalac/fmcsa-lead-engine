@@ -174,3 +174,9 @@ per the directive "test before claiming automation":
 - Verify-don't-trust catch #2 on OC-8: rebase wiped entire opportunity-pipeline implementation — remote branch empty. Recovery instructed (reflog/reimplement).
 - Round-13 dispatched: OC-2 QWEN-064 dispatch-backoff proofs, OC-4 QWEN-065 personalization-token proofs.
 - OC-7 correcting #168 test expectations (classification string mismatches — test-side).
+
+## 2026-12-26 17:10 PST (corrected timezone — earlier entries were UTC mislabeled PST)
+- Deploy #8: #173 mobile drawer z-index fix (OC-6 audit → CTO fix → browser-verified hit-test proof). #170/#172 merged.
+- #168 root-caused: fixture .test domain fails live-DNS recipient_valid — exact fix handed to OC-7.
+- Card-writing error logged: QWEN-029 duplicated merged #109 — killed pre-merge, OC-8 redirected to integration analysis.
+- Round-14 on all 8 workers. Suite ~1100.
