@@ -4,7 +4,7 @@ import json, re, subprocess, sys
 
 pr = sys.argv[1]
 # resolve PR head branch via gh (one call), diff locally — immune to diff-fetch quota failures
-br = subprocess.run(["gh", "pr", "view", pr, "--json", "headRefName", "-q", ".headRefName"],
+br = sys.argv[2] if len(sys.argv) > 2 else subprocess.run(["gh", "pr", "view", pr, "--json", "headRefName", "-q", ".headRefName"],
                     capture_output=True, text=True).stdout.strip()
 if not br:
     print("LANE-A-ERROR: could not resolve PR head branch")
@@ -15,7 +15,7 @@ if not diff.strip():
     print("LANE-A-ERROR: empty diff — refusing to judge (scan must never pass on missing evidence)")
     sys.exit(2)
 files = sorted({ln[3:] for ln in (l[1:] for l in diff.splitlines() if l.startswith("+++ b/") or l.startswith("--- a/")) for ln in [ln] if not ln.endswith("/dev/null")} | set())
-files = [l[3:] for l in diff.splitlines() if l.startswith("+++ b/")]
+files = [l[len("+++ b/"):] for l in diff.splitlines() if l.startswith("+++ b/")]
 
 bad_scope = [f for f in files if not (f.startswith("tests/") or f.startswith("docs/"))]
 
