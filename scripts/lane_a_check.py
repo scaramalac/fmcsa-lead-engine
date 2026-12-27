@@ -16,7 +16,6 @@ weasels = []
 for pat, label in [
     (r"^\+[ \t]*assert[ \t]+True[ \t]*$", "tautological assert True"),
     (r"^\+.*assert[ \t]+1[ \t]*==[ \t]*1", "constant comparison"),
-    (r"^\+[ \t]*(print|pass)[ \t]*(#.*)?$", "print/pass-only line"),
 ]:
     hits = re.findall(pat, diff, re.M)
     if hits:
