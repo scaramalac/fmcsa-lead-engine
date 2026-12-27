@@ -1681,6 +1681,7 @@ async function loadSesReplies() {
           <button class="button secondary reply-classify${['positive'].includes(r.classification) ? ' cls-active-positive' : ''}" data-id="${r.id}" data-cls="positive">Positive${['positive'].includes(r.classification) ? ' ✓' : ''}</button>
           <button class="button secondary reply-classify${['negative','negative-auto'].includes(r.classification) ? ' cls-active-negative' : ''}" data-id="${r.id}" data-cls="negative">Negative${['negative','negative-auto'].includes(r.classification) ? ' ✓' : ''}</button>
           <button class="button secondary reply-classify${r.classification === 'not_interested' ? ' cls-active-notinterested' : ''}" data-id="${r.id}" data-cls="not_interested">Not interested${r.classification === 'not_interested' ? ' ✓' : ''}</button>
+          ${['positive'].includes(r.classification) ? `<button class="button secondary reply-convert-opp" data-id="${r.id}" data-dot="${esc(String(r.dot_number || ''))}" title="Convert this positive reply into a pipeline deal">→ Deal</button>` : ''}
           <button class="button secondary reply-compose" data-id="${r.id}">Reply ✎</button>
           <button class="button secondary reply-ai-draft" data-id="${r.id}">AI draft</button>
         </div>
@@ -1690,6 +1691,23 @@ async function loadSesReplies() {
           <div class="form-actions"><button class="button primary reply-send" data-id="${r.id}">Send reply</button><button class="button secondary reply-redraft" data-id="${r.id}" type="button">Regenerate ⟳</button><span class="reply-send-status muted"></span></div>
         </div>
       </div>`).join('');
+    els.sesReplies.querySelectorAll('.reply-convert-opp').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        try {
+          await postJson('/api/opportunities', {
+            workspace_id: currentWorkspaceId() ? Number(currentWorkspaceId()) : 1,
+            dot_number: btn.dataset.dot,
+            reply_id: Number(btn.dataset.id),
+          });
+          btn.textContent = 'Deal created ✓';
+          showToast('Deal created — see Pipeline board');
+        } catch (e) {
+          btn.disabled = false;
+          showToast((e && e.message) || 'Could not create deal (one may already exist)');
+        }
+      });
+    });
     els.sesReplies.querySelectorAll('.reply-expand').forEach(btn => {
       btn.addEventListener('click', () => {
         const full = btn.nextElementSibling;
@@ -2261,7 +2279,7 @@ function switchView(viewId, skipHash) {
     loadWarmupStrip().catch(() => {});
     loadSendHealth().catch(() => {});
   } else if (viewId === 'pipelineView') {
-    loadPipeline().catch(() => {});
+    loadPipeline().catch(() => {}); loadDeals().catch(() => {});
   } else if (viewId === 'calllistView') {
     loadCallList().catch(() => {});
   }
@@ -2603,6 +2621,59 @@ const KANBAN_STAGES = [
   ['signed', 'Signed', '#059669'],
   ['active', 'Active carriers', '#047857'],
 ];
+async function loadDeals() {
+  const board = $('dealsBoard');
+  if (!board) return;
+  try {
+    const ws = currentWorkspaceId() ? Number(currentWorkspaceId()) : 1;
+    const data = await fetchJson('/api/opportunities?workspace=' + ws);
+    const opps = data.opportunities || [];
+    const stages = data.stages || ['open', 'qualified', 'proposal', 'won', 'lost'];
+    if (!opps.length) {
+      board.innerHTML = '<div class="empty">No deals yet — convert a positive reply from the inbox with the → Deal button.</div>';
+      return;
+    }
+    const LABELS = {open: 'Open', qualified: 'Qualified', proposal: 'Proposal', won: 'Won', lost: 'Lost'};
+    const COLORS = {open: '#60a5fa', qualified: '#fbbf24', proposal: '#a78bfa', won: '#34d399', lost: '#6b7280'};
+    board.innerHTML = stages.map(stage => {
+      const rows = opps.filter(o => o.stage === stage);
+      return `<div class="kan-col" data-stage="${stage}">
+        <div class="kan-head" style="border-top-color:${COLORS[stage] || '#888'}">${LABELS[stage] || stage} <span class="kan-count">${rows.length}</span></div>
+        <div class="kan-cards">${rows.map(o => `
+          <div class="kan-card" data-opp="${o.id}">
+            <div class="kan-name">DOT ${esc(o.dot_number)}</div>
+            <div class="kan-sub">${o.value_cents ? '$' + (o.value_cents / 100).toLocaleString() : 'no value set'}${o.notes ? ' · ' + esc(o.notes.slice(0, 60)) : ''}</div>
+            ${!['won', 'lost'].includes(stage) ? `<div style="display:flex;gap:4px;margin-top:4px">
+              ${stages.filter(s => !['won', 'lost'].includes(s) && stages.indexOf(s) > stages.indexOf(stage)).map(s => `<button class="button secondary opp-move" data-id="${o.id}" data-to="${s}" style="font-size:11px;padding:2px 6px">→ ${LABELS[s]}</button>`).join('')}
+              <button class="button secondary opp-move" data-id="${o.id}" data-to="won" style="font-size:11px;padding:2px 6px">Won</button>
+              <button class="button secondary opp-move" data-id="${o.id}" data-to="lost" style="font-size:11px;padding:2px 6px;color:#f87171">Lost</button>
+            </div>` : `<div class="kan-sub muted">${o.close_reason ? esc(o.close_reason) : ''}</div>`}
+          </div>`).join('') || '<div class="kan-empty">empty</div>'}
+        </div>
+      </div>`;
+    }).join('');
+    board.querySelectorAll('.opp-move').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        try {
+          let reason = null;
+          if (['won', 'lost'].includes(btn.dataset.to)) {
+            reason = prompt((btn.dataset.to === 'won' ? 'Won' : 'Lost') + ' — close reason (optional):') || null;
+            if (reason === null && btn.dataset.to === 'lost') { btn.disabled = false; return; }
+          }
+          await postJson('/api/opportunities/' + btn.dataset.id + '/transition', {to_stage: btn.dataset.to, close_reason: reason});
+          loadDeals().catch(() => {});
+        } catch (e) {
+          showToast((e && e.message) || 'Transition rejected');
+          btn.disabled = false;
+        }
+      });
+    });
+  } catch (e) {
+    board.innerHTML = '<div class="empty">Deals unavailable — ' + esc((e && e.message) || 'error') + '</div>';
+  }
+}
+
 async function loadPipeline() {
   const board = $('kanbanBoard');
   if (!board) return;
@@ -2651,7 +2722,7 @@ async function loadPipeline() {
           try {
             await postJson('/api/outreach/leads/' + btn.dataset.dot, {status: stage});
             showToast('Moved to ' + stage.replace('_', ' '));
-            loadPipeline().catch(() => {});
+            loadPipeline().catch(() => {}); loadDeals().catch(() => {});
           } catch (err) { showError(err.message); }
         }));
         const closeMenu = (ev) => { if (!menu.contains(ev.target)) { menu.remove(); document.removeEventListener('click', closeMenu); } };
@@ -2678,7 +2749,7 @@ async function loadPipeline() {
         try {
           await postJson('/api/outreach/leads/' + dot, {status: stage});
           showToast('Moved to ' + stage.replace('_', ' '));
-          loadPipeline().catch(() => {});
+          loadPipeline().catch(() => {}); loadDeals().catch(() => {});
         } catch (err) { showError(err.message); }
       });
     });
@@ -3357,6 +3428,7 @@ window._wsDuplicateCampaign = async function(id) {
   $('replyFilter')?.addEventListener('change', () => loadSesReplies().catch(() => {}));
   $('dashPeriod')?.addEventListener('change', () => loadDashboard().catch(() => {}));
   $('reloadPipelineBtn')?.addEventListener('click', () => loadPipeline().catch(e => showToast(e.message)));
+  $('reloadDealsBtn')?.addEventListener('click', () => loadDeals().catch(e => showToast(e.message)));
   $('tagFilter')?.addEventListener('change', () => loadOutreachQueue().catch(() => {}));
   $('bulkContacted')?.addEventListener('click', () => bulkApply('contacted'));
   $('bulkNotInterested')?.addEventListener('click', () => bulkApply('not_interested'));

@@ -2076,3 +2076,117 @@ def import_leads(payload: dict):
         return {"ok": True, "added": added, "duplicates": dupes, "invalid": invalid, "blocked": blocked}
     finally:
         conn.close()
+
+
+# ---------- Opportunity pipeline (commercial deals — Option B) ----------
+# Deals are created ONLY by explicit human conversion. No scanner, reply
+# classifier, or enrollment logic ever writes here.
+
+def _opp_actor(request: Request) -> str:
+    try:
+        from app.google_auth import current_email
+        em = current_email(request) or ""
+    except Exception:
+        em = ""
+    return em.lower()
+
+
+def _opp_enforce(conn: sqlite3.Connection, workspace_id: int, email: str, minimum: str = "viewer") -> None:
+    from app.workspaces import require_workspace_role
+    try:
+        require_workspace_role(conn, workspace_id, email, minimum)
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="not authorized for this workspace")
+
+
+@router.post("/api/opportunities")
+def create_opportunity_endpoint(request: Request, payload: dict[str, Any]):
+    """Explicit human conversion — one open deal per carrier per workspace."""
+    from app.opportunities import create_opportunity, ensure_opportunities_schema
+    email = _opp_actor(request)
+    if not email:
+        raise HTTPException(status_code=401, detail="authentication required")
+    workspace_id = int(payload.get("workspace_id") or 1)
+    dot_number = str(payload.get("dot_number") or "").strip()
+    if not dot_number:
+        raise HTTPException(status_code=400, detail="dot_number required")
+    conn = connect()
+    try:
+        _opp_enforce(conn, workspace_id, email, "viewer")
+        ensure_opportunities_schema(conn)
+        try:
+            opp_id = create_opportunity(
+                conn,
+                workspace_id,
+                dot_number,
+                owner_email=email,
+                reply_id=int(payload["reply_id"]) if payload.get("reply_id") else None,
+                value_cents=int(payload["value_cents"]) if payload.get("value_cents") else None,
+                notes=(payload.get("notes") or "").strip()[:2000] or None,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        row = conn.execute("SELECT * FROM opportunities WHERE id=?", (opp_id,)).fetchone()
+        return dict(row)
+    finally:
+        conn.close()
+
+
+@router.get("/api/opportunities")
+def list_opportunities_endpoint(request: Request, workspace: int = Query(default=1), stage: str | None = Query(default=None)):
+    from app.opportunities import list_opportunities, pipeline_summary, STAGES
+    email = _opp_actor(request)
+    if not email:
+        raise HTTPException(status_code=401, detail="authentication required")
+    conn = connect()
+    try:
+        _opp_enforce(conn, workspace, email, "viewer")
+        opps = list_opportunities(conn, workspace, stage)
+        summary = pipeline_summary(opps, now_iso())
+        return {"opportunities": opps, "summary": summary, "stages": STAGES}
+    finally:
+        conn.close()
+
+
+@router.post("/api/opportunities/{opportunity_id}/transition")
+def transition_opportunity_endpoint(opportunity_id: int, request: Request, payload: dict[str, Any]):
+    from app.opportunities import transition_opportunity_db
+    email = _opp_actor(request)
+    if not email:
+        raise HTTPException(status_code=401, detail="authentication required")
+    to_stage = str(payload.get("to_stage") or "").strip()
+    conn = connect()
+    try:
+        row = conn.execute("SELECT workspace_id FROM opportunities WHERE id=?", (opportunity_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="opportunity not found")
+        _opp_enforce(conn, int(row[0]), email, "viewer")
+        try:
+            updated = transition_opportunity_db(conn, opportunity_id, to_stage, close_reason=(payload.get("close_reason") or "").strip()[:500] or None)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return updated
+    finally:
+        conn.close()
+
+
+@router.patch("/api/opportunities/{opportunity_id}")
+def update_opportunity_endpoint(opportunity_id: int, request: Request, payload: dict[str, Any]):
+    from app.opportunities import update_opportunity_fields
+    email = _opp_actor(request)
+    if not email:
+        raise HTTPException(status_code=401, detail="authentication required")
+    conn = connect()
+    try:
+        row = conn.execute("SELECT workspace_id FROM opportunities WHERE id=?", (opportunity_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="opportunity not found")
+        _opp_enforce(conn, int(row[0]), email, "viewer")
+        return update_opportunity_fields(
+            conn,
+            opportunity_id,
+            value_cents=int(payload["value_cents"]) if payload.get("value_cents") is not None else None,
+            notes=(payload.get("notes") or "").strip()[:2000] or None,
+        )
+    finally:
+        conn.close()
