@@ -191,3 +191,8 @@ per the directive "test before claiming automation":
 - Round-15 dispatched fleet-wide: OC-6 studio mobile audit, OC-7 dedup proofs, OC-3 step-attribution conservation, OC-4 warmup conformance, OC-5 adversarial review of #177/#178.
 - OC-8 on opportunity reconciliation design (three overlapping pipeline systems discovered — canonical-design input for CTO integration).
 - Git mess note: cards commit orphaned by branch confusion, recovered via reflog — care with branch discipline under speed.
+
+## 2026-12-27 08:45 PST
+- Deploy #12: overnight batch merged+deployed — #180 webhook proofs (44a), #181 warmup conformance (24a), #182 step-attribution conservation (25a), #183 dedup correctness (48a). Suite 1137+1s.
+- Reminder system failed to fire overnight (~10h collection gap, zero work lost — fleet autonomous). Extended + monitoring; fallback wake design if repeat.
+- Machine disconnected 00:25 — reconnection approval requested.
