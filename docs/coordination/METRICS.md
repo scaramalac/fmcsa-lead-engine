@@ -180,3 +180,8 @@ per the directive "test before claiming automation":
 - #168 root-caused: fixture .test domain fails live-DNS recipient_valid — exact fix handed to OC-7.
 - Card-writing error logged: QWEN-029 duplicated merged #109 — killed pre-merge, OC-8 redirected to integration analysis.
 - Round-14 on all 8 workers. Suite ~1100.
+
+## 2026-12-26 21:00 PST
+- Deploy #9: #168 (uncertain-state tests, CTO-root-caused fixture fix) + #174 (drawer mobile overflow, browser-verified zero-overflow exhaustive scan) + #175/#176 (throttle + weekly-summary proofs) merged+deployed. Suite 1118 passed.
+- OC-1/OC-2 iceman stalls failed over to nemotron fresh sessions; assignments reissued.
+- ~4h collection gap 17:10-20:48 — session slept despite reminders; investigating reminder reliability.
