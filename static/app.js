@@ -2268,6 +2268,7 @@ function switchView(viewId, skipHash) {
     loadSesAnalytics();
   } else if (viewId === 'inboxView') {
     loadInbox().catch(e => showError(e.message));
+    loadSesReplies().catch(() => {});
   } else if (viewId === 'tasksView') {
     loadTasksTab().catch(() => {});
   } else if (viewId === 'broadcastsView') {
