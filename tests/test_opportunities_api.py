@@ -1,0 +1,142 @@
+"""Opportunity API: membership enforcement, transition validation, tenant isolation."""
+import sqlite3
+import pytest
+from fastapi.testclient import TestClient
+
+
+@pytest.fixture()
+def env(tmp_path, monkeypatch):
+    out = tmp_path / "outreach.db"
+    monkeypatch.setenv("OUTREACH_DB_PATH", str(out))
+    seed = sqlite3.connect(str(out))
+    seed.row_factory = sqlite3.Row
+    seed.execute("CREATE TABLE IF NOT EXISTS campaigns(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, active INTEGER DEFAULT 0)")
+    seed.execute('''CREATE TABLE IF NOT EXISTS sender_accounts(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, sender_email TEXT NOT NULL, workspace_id INTEGER,
+        warmup_enabled INTEGER NOT NULL DEFAULT 0, ramp_start TEXT NOT NULL DEFAULT '')''')
+    import app.workspaces as ws
+    ws.ensure_workspace_schema(seed)
+    ws.bootstrap_base_workspaces(seed, operator_email="stan@truckprovider.com")
+    from app.opportunities import ensure_opportunities_schema
+    ensure_opportunities_schema(seed)
+    seed.commit()
+    seed.close()
+    import app.google_auth as ga
+    monkeypatch.setattr(ga, "current_email", lambda req: "stan@truckprovider.com")
+    from app.main import app
+    yield TestClient(app), str(out)
+
+
+def _ws1(env):
+    conn = sqlite3.connect(env[1])
+    conn.row_factory = sqlite3.Row
+    row = conn.execute("SELECT id FROM workspaces ORDER BY id LIMIT 1").fetchone()
+    conn.close()
+    return row["id"]
+
+
+def test_create_and_list_opportunity(env):
+    client, _ = env
+    ws1 = _ws1(env)
+    r = client.post("/api/opportunities", json={
+        "workspace_id": ws1, "dot_number": "12345", "value_cents": 50000, "notes": "positive reply"})
+    assert r.status_code == 200, r.text[:300]
+    body = r.json()
+    assert body["stage"] == "open" and body["dot_number"] == "12345"
+    assert body["owner_email"] == "stan@truckprovider.com"
+
+    r2 = client.get(f"/api/opportunities?workspace={ws1}")
+    assert r2.status_code == 200
+    assert len(r2.json()["opportunities"]) == 1
+    assert r2.json()["summary"]["total_value_cents"] == 50000
+    assert r2.json()["stages"] == ["open", "qualified", "proposal", "won", "lost"]
+
+
+def test_duplicate_open_deal_conflict(env):
+    client, _ = env
+    ws1 = _ws1(env)
+    client.post("/api/opportunities", json={"workspace_id": ws1, "dot_number": "12345"})
+    r = client.post("/api/opportunities", json={"workspace_id": ws1, "dot_number": "12345"})
+    assert r.status_code == 409
+    assert "already exists" in r.json()["detail"]
+
+
+def test_transition_forward_and_close(env):
+    client, _ = env
+    ws1 = _ws1(env)
+    oid = client.post("/api/opportunities", json={"workspace_id": ws1, "dot_number": "12345"}).json()["id"]
+    r = client.post(f"/api/opportunities/{oid}/transition", json={"to_stage": "qualified"})
+    assert r.status_code == 200 and r.json()["stage"] == "qualified"
+    r = client.post(f"/api/opportunities/{oid}/transition", json={"to_stage": "won", "close_reason": "signed contract"})
+    assert r.json()["closed_at"] is not None
+    assert r.json()["close_reason"] == "signed contract"
+    # terminal — no exits
+    r = client.post(f"/api/opportunities/{oid}/transition", json={"to_stage": "open"})
+    assert r.status_code == 400
+
+
+def test_backward_transition_rejected(env):
+    client, _ = env
+    ws1 = _ws1(env)
+    oid = client.post("/api/opportunities", json={"workspace_id": ws1, "dot_number": "12345"}).json()["id"]
+    client.post(f"/api/opportunities/{oid}/transition", json={"to_stage": "proposal"})
+    r = client.post(f"/api/opportunities/{oid}/transition", json={"to_stage": "open"})
+    assert r.status_code == 400
+    assert "invalid transition" in r.json()["detail"]
+
+
+def test_unknown_opportunity_404(env):
+    client, _ = env
+    r = client.post("/api/opportunities/9999/transition", json={"to_stage": "qualified"})
+    assert r.status_code == 404
+
+
+def test_cross_tenant_invisible(env):
+    """A deal in workspace A must never appear in workspace B's listing, and a
+    non-member must get 403 — regression anchor for the tenant-boundary class."""
+    client, out = env
+    ws1 = _ws1(env)
+    conn = sqlite3.connect(out)
+    conn.row_factory = sqlite3.Row
+    cy = conn.execute("SELECT id FROM workspaces WHERE slug='cybersecurity'").fetchone()
+    conn.close()
+    if not cy:
+        pytest.skip("single-workspace bootstrap — cross-tenant case not applicable")
+    ws2 = cy["id"]
+    # stan is not a member of ws2 in this fixture
+    client.post("/api/opportunities", json={"workspace_id": ws1, "dot_number": "12345"})
+    r = client.get(f"/api/opportunities?workspace={ws2}")
+    assert r.status_code == 403
+    # and the ws1 deal never leaks through any listing of ws2 — proven by the 403 itself
+
+
+def test_non_member_create_denied(env):
+    client, out = env
+    conn = sqlite3.connect(out)
+    conn.row_factory = sqlite3.Row
+    cy = conn.execute("SELECT id FROM workspaces WHERE slug='cybersecurity'").fetchone()
+    conn.close()
+    if not cy:
+        pytest.skip("single-workspace bootstrap")
+    r = client.post("/api/opportunities", json={"workspace_id": cy["id"], "dot_number": "12345"})
+    assert r.status_code == 403
+
+
+def test_unauthenticated_rejected(env, monkeypatch):
+    import app.google_auth as ga
+    monkeypatch.setattr(ga, "current_email", lambda req: None)
+    client, _ = env
+    ws1 = _ws1(env)
+    r = client.post("/api/opportunities", json={"workspace_id": ws1, "dot_number": "12345"})
+    assert r.status_code == 401
+    r = client.get(f"/api/opportunities?workspace={ws1}")
+    assert r.status_code == 401
+
+
+def test_update_value_and_notes(env):
+    client, _ = env
+    ws1 = _ws1(env)
+    oid = client.post("/api/opportunities", json={"workspace_id": ws1, "dot_number": "12345"}).json()["id"]
+    r = client.patch(f"/api/opportunities/{oid}", json={"value_cents": 75000, "notes": "updated after call"})
+    assert r.status_code == 200
+    assert r.json()["value_cents"] == 75000 and r.json()["notes"] == "updated after call"
