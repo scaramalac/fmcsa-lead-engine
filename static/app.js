@@ -1003,7 +1003,7 @@ function renderSpamLint() {
 
 async function saveTemplate() {
   try {
-    await postJson('/api/templates', {
+    const saved = await postJson('/api/templates', {
       id: els.templateId.value ? Number(els.templateId.value) : undefined,
       channel: els.templateChannel.value,
       name: els.templateName.value,
@@ -1013,8 +1013,12 @@ async function saveTemplate() {
       workspace_id: currentWorkspaceId() ? Number(currentWorkspaceId()) : undefined,
     });
     await ensureCrmMeta(true);
-    renderTemplateList();
+    if (!els.templateId.value && saved && saved.id) {
+      els.templateId.value = String(saved.id);
+    }
+    renderTemplateList(els.templateId.value || null);
     renderSequenceList();
+    _markTemplateClean();
     showToast('Template saved');
   } catch (e) { showError(e.message); }
 }
