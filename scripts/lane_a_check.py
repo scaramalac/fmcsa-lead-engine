@@ -14,9 +14,9 @@ removed_asserts = len(re.findall(r"^-[^-].*\bassert\b", diff, re.M)) - len(re.fi
 added_asserts = len(re.findall(r"^\+[^+].*\bassert\b", diff, re.M))
 weasels = []
 for pat, label in [
-    (r"^\+\s*assert\s+True\s*$", "tautological assert True"),
-    (r"^\+.*assert\s+1\s*==\s*1", "constant comparison"),
-    (r"^\+\s*(print|pass)\s*(#.*)?$", "print/pass-only line"),
+    (r"^\+[ \t]*assert[ \t]+True[ \t]*$", "tautological assert True"),
+    (r"^\+.*assert[ \t]+1[ \t]*==[ \t]*1", "constant comparison"),
+    (r"^\+[ \t]*(print|pass)[ \t]*(#.*)?$", "print/pass-only line"),
 ]:
     hits = re.findall(pat, diff, re.M)
     if hits:
