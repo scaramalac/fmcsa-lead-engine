@@ -1155,3 +1155,24 @@ html.dark .settings-ro-notice{background:linear-gradient(90deg,rgba(217,119,6,.1
   #wsCampaignsPanel .crm-card > div[style*="display:flex"] > span.muted { flex: 1 1 100%; width: auto !important; }
   #wsCampaignsPanel .crm-card > div[style*="display:flex"] > .button { min-height: 30px; max-width: 100%; white-space: normal; }
 }
+
+/* QWEN-066: lead drawer mobile overflow fixes (from QWEN-063 audit) */
+@media (max-width: 768px) {
+  .task-add { flex-wrap: wrap; }
+  .task-add input { min-width: 0; max-width: 100%; flex: 1 1 140px; }
+  .task-add input[type="date"] { flex: 1 1 140px; }
+  .task-add .button { flex: 0 0 auto; min-height: 30px; }
+  #onboardBlock > div { flex-wrap: wrap; }
+  #onboardBlock input { min-width: 0; max-width: 100%; }
+  #obSignedDate { flex: 1 1 160px; }
+  #obRevenue { flex: 0 1 100px; }
+  #obSaveBtn { flex: 0 0 auto; min-height: 30px; }
+  #obFileInput { max-width: 100%; width: 100%; }
+}
+
+@media (max-width: 480px) {
+  .detail-content { padding: 0 14px 20px; }
+  .kv { grid-template-columns: 1fr; gap: 2px 0; }
+  .kv .k { margin-top: 4px; }
+  .kv .v { min-width: 0; }
+}
