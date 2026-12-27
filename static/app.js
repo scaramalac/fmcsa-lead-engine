@@ -1013,8 +1013,13 @@ async function saveTemplate() {
       workspace_id: currentWorkspaceId() ? Number(currentWorkspaceId()) : undefined,
     });
     await ensureCrmMeta(true);
-    renderTemplateList();
+    if (!els.templateId.value) {
+      const match = (crmMeta.templates || []).filter(t => t.name === els.templateName.value).pop();
+      if (match) els.templateId.value = String(match.id);
+    }
+    renderTemplateList(els.templateId.value || null);
     renderSequenceList();
+    _markTemplateClean();
     showToast('Template saved');
   } catch (e) { showError(e.message); }
 }
