@@ -1562,14 +1562,63 @@ def list_tags():
         conn.close()
 
 
+def ensure_tasks_workspace(conn) -> None:
+    """Additive: tasks gain workspace ownership (legacy rows honestly default to
+    workspace 1 — they were all created in the single-tenant era) + completion time."""
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()]
+    if "workspace_id" not in cols:
+        conn.execute("ALTER TABLE tasks ADD COLUMN workspace_id INTEGER NOT NULL DEFAULT 1")
+    if "completed_at" not in cols:
+        conn.execute("ALTER TABLE tasks ADD COLUMN completed_at TEXT")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_ws ON tasks(workspace_id, done, due_date)")
+    conn.commit()
+
+
+def _tasks_actor(request: Request | None) -> str:
+    if request is None:
+        return ""
+    try:
+        from app.google_auth import current_email
+        em = current_email(request) or ""
+    except Exception:
+        em = ""
+    return em.lower()
+
+
+def _tasks_visible_workspace(conn, workspace_id: int, email: str) -> bool:
+    """Workspace 1 is the legacy single-tenant surface — readable as before.
+    Any other workspace requires verified membership (hard tenant boundary)."""
+    if workspace_id == 1:
+        return True
+    if not email:
+        return False
+    try:
+        from app.workspaces import user_role
+        return user_role(conn, workspace_id, email) is not None
+    except Exception:
+        return False
+
+
 @router.get("/api/outreach/tasks")
-def list_tasks(dot_number: str | None = None, open_only: bool = True, workspace: str = ""):
+def list_tasks(request: Request, dot_number: str | None = None, open_only: bool = True, workspace: str = ""):
     conn = connect()
     try:
-        if workspace.strip() and workspace.strip() not in ("all", "1"):
-            return {"rows": []}
+        ensure_tasks_workspace(conn)
+        email = _tasks_actor(request)
+        ws_filter = None
+        wts = workspace.strip()
+        if wts and wts != "all":
+            try:
+                ws_filter = int(wts)
+            except ValueError:
+                ws_filter = 1
+            if not _tasks_visible_workspace(conn, ws_filter, email):
+                raise HTTPException(status_code=403, detail="not authorized for this workspace")
         where = ["1=1"]
         params: list[Any] = []
+        if ws_filter is not None:
+            where.append("t.workspace_id=?")
+            params.append(ws_filter)
         if dot_number:
             where.append("t.dot_number=?")
             params.append(dot_number)
@@ -1612,7 +1661,7 @@ def idempotent_create(conn, endpoint: str, request_id: str, insert_fn):
 
 
 @router.post("/api/outreach/tasks")
-def create_task(payload: dict[str, Any]):
+def create_task(request: Request, payload: dict[str, Any]):
     dot = str(payload.get("dot_number") or "").strip()
     due = str(payload.get("due_date") or "").strip()[:10]
     note = str(payload.get("note") or "").strip()[:500]
@@ -1621,8 +1670,13 @@ def create_task(payload: dict[str, Any]):
     request_id = str(payload.get("request_id") or "").strip()[:80]
     conn = connect()
     try:
+        ensure_tasks_workspace(conn)
+        ws_id = int(payload.get("workspace_id") or 1)
+        email = _tasks_actor(request)
+        if not _tasks_visible_workspace(conn, ws_id, email):
+            raise HTTPException(status_code=403, detail="not authorized for this workspace")
         def _insert():
-            cur = conn.execute("INSERT INTO tasks(dot_number,due_date,note,created_at) VALUES(?,?,?,?)", (dot, due, note, now_iso()))
+            cur = conn.execute("INSERT INTO tasks(dot_number,due_date,note,created_at,workspace_id) VALUES(?,?,?,?,?)", (dot, due, note, now_iso(), ws_id))
             return {"ok": True, "id": cur.lastrowid}
         result = idempotent_create(conn, "create_task", request_id, _insert)
         conn.commit()
@@ -1632,9 +1686,13 @@ def create_task(payload: dict[str, Any]):
 
 
 @router.delete("/api/outreach/tasks/{task_id}")
-def delete_task(task_id: int):
+def delete_task(task_id: int, request: Request):
     conn = connect()
     try:
+        ensure_tasks_workspace(conn)
+        row = conn.execute("SELECT workspace_id FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if row and not _tasks_visible_workspace(conn, int(row[0]), _tasks_actor(request)):
+            raise HTTPException(status_code=403, detail="not authorized for this workspace")
         conn.execute("DELETE FROM tasks WHERE id=?", (task_id,))
         conn.commit()
         return {"ok": True}
@@ -1643,10 +1701,36 @@ def delete_task(task_id: int):
 
 
 @router.post("/api/outreach/tasks/{task_id}/done")
-def complete_task(task_id: int):
+def complete_task(task_id: int, request: Request):
     conn = connect()
     try:
-        conn.execute("UPDATE tasks SET done=1 WHERE id=?", (task_id,))
+        ensure_tasks_workspace(conn)
+        row = conn.execute("SELECT workspace_id FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if row and not _tasks_visible_workspace(conn, int(row[0]), _tasks_actor(request)):
+            raise HTTPException(status_code=403, detail="not authorized for this workspace")
+        conn.execute("UPDATE tasks SET done=1, completed_at=? WHERE id=?", (now_iso(), task_id))
+        conn.commit()
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+@router.patch("/api/outreach/tasks/{task_id}")
+def reschedule_task(task_id: int, request: Request, payload: dict[str, Any]):
+    conn = connect()
+    try:
+        ensure_tasks_workspace(conn)
+        row = conn.execute("SELECT workspace_id FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="task not found")
+        if not _tasks_visible_workspace(conn, int(row[0]), _tasks_actor(request)):
+            raise HTTPException(status_code=403, detail="not authorized for this workspace")
+        due = str(payload.get("due_date") or "").strip()[:10]
+        note = str(payload.get("note") or "").strip()[:500]
+        if due:
+            conn.execute("UPDATE tasks SET due_date=? WHERE id=?", (due, task_id))
+        if note:
+            conn.execute("UPDATE tasks SET note=? WHERE id=?", (note, task_id))
         conn.commit()
         return {"ok": True}
     finally:

@@ -773,7 +773,7 @@ function wireDetailCrm(lead) {
     if (btn._busy) return;
     btn._busy = true;
     try {
-      await postJson('/api/outreach/tasks', {dot_number: dot, note, due_date: $('taskDue')?.value || ''});
+      await postJson('/api/outreach/tasks', {dot_number: dot, note, due_date: $('taskDue')?.value || '', workspace_id: currentWorkspaceId() ? Number(currentWorkspaceId()) : 1});
       $('taskNote').value = '';
       showToast('Task added');
       loadLeadTasks(dot);
@@ -3817,7 +3817,7 @@ async function selectInboxThread(id, skipListRefresh) {
     const note = prompt('Task note:', 'Follow up on reply');
     if (!note) return;
     try {
-      await postJson('/api/outreach/tasks', {dot_number: r.dot_number, note, due_date: new Date().toISOString().slice(0, 10)});
+      await postJson('/api/outreach/tasks', {dot_number: r.dot_number, note, due_date: new Date().toISOString().slice(0, 10), workspace_id: currentWorkspaceId() ? Number(currentWorkspaceId()) : 1});
       showToast('Task added');
     } catch (e) { showError(e.message); }
   });
@@ -3913,7 +3913,8 @@ function appConfirm(message) {
 async function loadTasksTab() {
   const body = $('tasksBody');
   if (!body) return;
-  const data = await fetchJson('/api/outreach/tasks');
+  const wsQ = currentWorkspaceId() ? '?workspace=' + currentWorkspaceId() : '';
+  const data = await fetchJson('/api/outreach/tasks' + wsQ);
   const rows = data.rows || [];
   const today0 = new Date().toISOString().slice(0, 10);
   tasksDueCount = rows.filter(t => t.due_date && t.due_date <= today0).length;
@@ -3923,12 +3924,17 @@ async function loadTasksTab() {
     return;
   }
   const today = new Date().toISOString().slice(0, 10);
-  body.innerHTML = rows.map(t => `<tr class="${t.due_date && t.due_date < today ? 'task-row-overdue' : ''}">
+  const renderRow = t => `<tr class="${t.due_date && t.due_date < today ? 'task-row-overdue' : ''}">
     <td>${esc(t.note)}</td>
     <td><a href="#" class="task-lead-link" data-dot="${esc(t.dot_number)}">${esc(t.company || t.legal_name || t.dot_number)}</a></td>
     <td>${esc(t.due_date || '—')}</td>
-    <td><button class="button secondary small task-done-btn" data-id="${t.id}" type="button">Done</button> <button class="button ghost small task-del-btn" data-id="${t.id}" type="button">Delete</button></td>
-  </tr>`).join('');
+    <td><button class="button secondary small task-done-btn" data-id="${t.id}" type="button">Done</button> <button class="button secondary small task-resched-btn" data-id="${t.id}" data-due="${esc(t.due_date || '')}" type="button">Reschedule</button> <button class="button ghost small task-del-btn" data-id="${t.id}" type="button">Delete</button></td>
+  </tr>`;
+  const overdue = rows.filter(t => t.due_date && t.due_date < today);
+  const dueToday = rows.filter(t => t.due_date === today);
+  const upcoming = rows.filter(t => !t.due_date || t.due_date > today);
+  const section = (label, list, cls) => list.length ? `<tr class="task-agenda-head ${cls}"><td colspan="4"><strong>${label}</strong> (${list.length})</td></tr>` + list.map(renderRow).join('') : '';
+  body.innerHTML = section('Overdue', overdue, 'task-head-overdue') + section('Today', dueToday, '') + section('Upcoming', upcoming, '') || '<tr><td colspan="4" class="empty">No open tasks.</td></tr>';
   body.querySelectorAll('.task-done-btn').forEach(btn => btn.addEventListener('click', async () => {
     try {
       await postJson('/api/outreach/tasks/' + btn.dataset.id + '/done', {});
@@ -3939,6 +3945,16 @@ async function loadTasksTab() {
   body.querySelectorAll('.task-del-btn').forEach(btn => btn.addEventListener('click', async () => {
     try {
       await fetchJson('/api/outreach/tasks/' + btn.dataset.id, {method: 'DELETE'});
+      loadTasksTab();
+    } catch (e) { showError(e.message); }
+  }));
+  body.querySelectorAll('.task-resched-btn').forEach(btn => btn.addEventListener('click', async () => {
+    const due = prompt('New due date (YYYY-MM-DD):', btn.dataset.due || '');
+    if (!due) return;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(due.trim())) { showToast('Use YYYY-MM-DD format'); return; }
+    try {
+      await fetchJson('/api/outreach/tasks/' + btn.dataset.id, {method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({due_date: due.trim()})});
+      showToast('Rescheduled');
       loadTasksTab();
     } catch (e) { showError(e.message); }
   }));
@@ -4296,7 +4312,7 @@ function wireTasks() {
     if (btn._busy) return;
     btn._busy = true;
     try {
-      await postJson('/api/outreach/tasks', {dot_number: dot, note, due_date: dt || new Date().toISOString().slice(0, 10)});
+      await postJson('/api/outreach/tasks', {dot_number: dot, note, due_date: dt || new Date().toISOString().slice(0, 10), workspace_id: currentWorkspaceId() ? Number(currentWorkspaceId()) : 1});
       $('newTaskNote').value = '';
       showToast('Task added');
       loadTasksTab();
