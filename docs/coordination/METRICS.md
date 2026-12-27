@@ -196,3 +196,10 @@ per the directive "test before claiming automation":
 - Deploy #12: overnight batch merged+deployed — #180 webhook proofs (44a), #181 warmup conformance (24a), #182 step-attribution conservation (25a), #183 dedup correctness (48a). Suite 1137+1s.
 - Reminder system failed to fire overnight (~10h collection gap, zero work lost — fleet autonomous). Extended + monitoring; fallback wake design if repeat.
 - Machine disconnected 00:25 — reconnection approval requested.
+
+## 2026-12-27 morning PST
+- 09:15 fleet expanded to 15 workers (OC-9..15), then 17 with reviewers OC-16/17. Lanes: 10 implementers + 5 adversarial reviewers + 2 senior original reviewers.
+- 09:30 Stan approved Lane-A auto-merge: test-only PRs merge on green CI + reviewer pass + scripted scope/scan verification (scripts/lane_a_check.py) — no CTO line-read. Governance in AUTOMERGE_PIPELINE.md.
+- 09:35 PRODUCTION INCIDENT: 100% disk (58GB, 0 free) — 14x 950MB uncompressed deploy backups. Live db moments from write failure. Resolved: 2 oldest redundant backups removed, rest gzip'd (11GB recovered). Permanent fix: scripts/deploy_production.sh with rotation.
+- 10:20 opportunity pipeline Option B LIVE (deploy #15, PR #186): human-conversion-only deals, workspace-scoped, forward-only transitions, inbox deal conversion, deals board. Browser-verified 7/7. Suite 1146.
+- Model routing lesson: fleet-wide deepseek re-pin caused 15-way rate-limit collision wedge. Correct spread: iceman x7, deepseek x2, hy4 x3, muse x2, nemotron/mimo/flint x1. Failover chain deepseek -> hy4 -> muse -> others requires provider diversity under concurrency.
