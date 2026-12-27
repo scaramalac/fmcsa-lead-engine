@@ -1161,6 +1161,16 @@ html.dark .settings-ro-notice{background:linear-gradient(90deg,rgba(217,119,6,.1
   .template-grid .item-list,
   .template-grid .template-preview { max-width: 100%; overflow-x: auto; }
 }
+@media (max-width: 640px) {
+  /* QWEN-087: sequence step rows - keep selects usable (avoid 0-min-width collapse) */
+  .template-grid .step-row { gap: 6px; }
+  .template-grid .step-row .step-template,
+  .template-grid .step-row .step-template-b { flex: 1 1 100%; width: 100%; max-width: 100%; min-width: 0; }
+  .template-grid .step-row .step-delay { width: 64px; flex: 0 0 64px; }
+  .template-grid .step-row .step-up,
+  .template-grid .step-row .step-down,
+  .template-grid .step-row .step-remove { min-height: 30px; min-width: 30px; }
+}
 
 /* QWEN-018: workspace campaign action rows wrap on mobile */
 @media (max-width: 768px) {
