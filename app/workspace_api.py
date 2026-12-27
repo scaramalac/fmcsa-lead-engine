@@ -876,11 +876,24 @@ def outbox_api(request: Request, workspace: int = 0, limit: int = 100):
             sent_today = int(r["c"] or 0)
         except Exception:
             sent_today = 0
+        uncertain = conn.execute(
+            """SELECT sq.id, sq.dot_number, sq.recipient, sq.subject, sq.status, sq.scheduled_at, sq.attempts,
+                      sq.step_order, sq.campaign_id, sq.error, sq.updated_at,
+                      c.name AS campaign_name
+               FROM send_queue sq
+               LEFT JOIN campaign_workspace_link l ON l.campaign_id = sq.campaign_id
+               LEFT JOIN campaigns c ON c.id = sq.campaign_id
+               WHERE sq.status = 'uncertain'
+                 AND (l.workspace_id = ? OR (sq.campaign_id IS NULL AND ? = ?))
+               ORDER BY sq.updated_at ASC LIMIT 50""",
+            (wid, wid, legacy_wid),
+        ).fetchall()
         return {
             "workspace_id": wid,
             "sent_today": sent_today,
             "counts": {r["status"]: int(r["c"]) for r in counts},
             "upcoming": [dict(r) for r in rows],
+            "uncertain": [dict(r) for r in uncertain],
         }
     finally:
         conn.close()
