@@ -48,19 +48,19 @@ def test_unknown_defaults_retryable():
 
 
 def test_exponential_backoff_in_queue_processor():
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     assert "2 ** max(0, attempts - 1)" in src
     assert "min(240," in src
 
 
 def test_permanent_failure_suppresses_recipient():
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     i = src.find('if err_class == "permanent_recipient"')
     assert i > 0
     assert "suppress_email" in src[i:i + 400]
 
 def test_bug3_worker_errors_recorded():
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     assert "def record_worker_error" in src
     assert "worker_errors" in src
     i = src.find("def staggered_sender_loop")

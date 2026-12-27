@@ -8,14 +8,14 @@ from tests.test_status_autoqueue import env  # noqa: F401 — behavioral fixture
 
 def test_bug1_no_sqlite_row_get_in_queue_processing():
     """sqlite3.Row has no .get — the exception handler crash that orphaned sends."""
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     assert 'claim.get("id")' not in src
     assert 'claim.get("recipient")' not in src
 
 
 def test_automation_never_writes_operator_targeting():
     """enforce_status_health must write status_hold_, never send_status_ (operator intent)."""
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     i = src.find("def enforce_status_health")
     body = src[i:i + 4000]
     assert '"send_status_" + key' not in body, "automation still overwrites operator targeting"
@@ -23,7 +23,7 @@ def test_automation_never_writes_operator_targeting():
 
 
 def test_eligibility_requires_operator_pref_and_no_hold():
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     assert "def status_targeting_enabled" in src
     i = src.find("def status_targeting_enabled")
     body = src[i:i + 900]
@@ -34,7 +34,7 @@ def test_eligibility_requires_operator_pref_and_no_hold():
 
 def test_redistribution_normalizes_across_enabled_only():
     """total_share must be computed over enabled share keys, not all configured shares."""
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     assert "enabled_share_keys" in src
     assert "total_share = sum(shares.get(k, 0) for k in enabled_share_keys) or 1" in src
 
@@ -72,7 +72,7 @@ def test_fill_pass_redistributes_unspent_inventory(env):
 
 def test_sequence_completion_parks_leads():
     """Starvation fix: leads with no further steps must leave the due queue durably."""
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     i = src.find("def enqueue_due_funnel_steps")
     body = src[i:i + 9000]
     assert "sequence_completed" in body
@@ -97,7 +97,7 @@ def test_bug4_no_global_queue_reschedule():
     at the audit's explicit instruction. the business assertion is preserved and strengthened:
     only the single claimed item defers and the batch breaks — no batch-wide pending-row
     reschedule may exist in the capacity branch at all."""
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     i = src.find("sender accounts at capacity")
     assert i > 0
     seg = src[max(0, i - 1500):i + 1500]
@@ -111,7 +111,7 @@ def test_bug4_no_global_queue_reschedule():
 
 
 def test_bug5_orphan_recovery_exists_and_wired():
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     assert "def recover_orphaned_processing" in src
     assert "recover_orphaned_processing" in src.split("def recover_orphaned_processing")[1]
     # spec 02.2: ONE lease policy — 30 minutes — replacing the competing startup reset and 2h rule
@@ -156,7 +156,7 @@ def test_orphan_recovery_behavioral(tmp_path, monkeypatch):
 
 def test_health_monitor_regime_aware():
     """After an operator clears a hold, only post-clear sends count toward re-pausing."""
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     assert "status_hold_cleared_" in src
     i = src.find("def enforce_status_health")
     body = src[i:i + 4500]
@@ -169,7 +169,7 @@ def test_health_monitor_regime_aware():
 
 
 def test_clearing_hold_stamps_regime_floor():
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     i = src.find("def save_settings")
     body = src[i:i + 1800]
     assert 'key.startswith("status_hold_")' in body

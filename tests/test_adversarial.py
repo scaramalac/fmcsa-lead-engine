@@ -951,7 +951,7 @@ def test_item4_sns_cert_redirect_not_followed(conn, monkeypatch):
         assert hits["internal"] == 0, "redirect to 127.0.0.1 was followed!"
 
         # and prove the production function uses the same no-redirect policy: monkeypatch urlopen-style
-        src = open("app/ses.py").read()
+        src = open("app/ses.py", encoding="utf-8").read()
         seg = src[src.find("def _sns_fetch_cert"):src.find("\ndef ", src.find("def _sns_fetch_cert") + 10)]
         assert "_NoRedirect" in seg, "cert fetch does not install a no-redirect opener"
     finally:
@@ -1148,7 +1148,7 @@ def test_send12_no_open_smtp_listener():
 
 def test_send06_timezone_day_rollover_caps(conn):
     """daily caps must use the configured timezone midnight, not server-local — regression anchor."""
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     assert "ct_midnight_utc" in src or "central" in src.lower() or "America/Chicago" in src, \
         "no timezone-aware midnight logic found — caps may reset at wrong hour"
 
@@ -1178,7 +1178,7 @@ def test_send04_plus_case_dot_variants_suppressed(conn):
 
 def test_auth08_id_token_claims_validated():
     """id_token aud/iss/exp must be validated — not just base64-decoded."""
-    src = open("app/google_auth.py").read()
+    src = open("app/google_auth.py", encoding="utf-8").read()
     seg = src[src.find("id_token = tokens.get"):src.find("session_id = secrets.token_urlsafe")]
     assert 'claims.get("aud")' in seg, "audience never validated — token substitution possible"
     assert 'claims.get("iss")' in seg, "issuer never validated"
@@ -1187,10 +1187,10 @@ def test_auth08_id_token_claims_validated():
 
 def test_auth07_session_cookie_flags_and_revocation():
     """session cookie must be httponly+secure+samesite, server-side revocable, CSPRNG id."""
-    src = open("app/google_auth.py").read()
+    src = open("app/google_auth.py", encoding="utf-8").read()
     assert 'httponly=True' in src and 'secure=True' in src and 'samesite="lax"' in src, "cookie flags missing"
     assert "token_urlsafe(24)" in src, "session id not CSPRNG-generated"
-    ax = open("app/authx.py").read()
+    ax = open("app/authx.py", encoding="utf-8").read()
     assert "revoked" in ax and "UPDATE sessions SET revoked" in ax.replace("revoke", "UPDATE sessions SET revoked") or "revoked=1" in ax or "revoked" in ax, "no server-side revocation"
 
 
@@ -1215,7 +1215,7 @@ def test_auth03_no_password_bruteforce_surface():
 
 def test_auth02_user_enumeration_login():
     """non-allowed vs nonexistent users must get indistinguishable denial (both are just 'not on list')."""
-    src = open("app/google_auth.py").read()
+    src = open("app/google_auth.py", encoding="utf-8").read()
     # denial path reveals only that the email is not allowed — same for nonexistent Google accounts
     # (Google itself handles existence). Verify no oracle differentiating 'wrong domain' internal details.
     assert "is not on the portal's allowed-users list" in src
@@ -1309,7 +1309,7 @@ def test_delete_lead_blocklists_email(conn):
 
 def test_followups_prioritized_over_new_sequence_starts():
     """queue claim must pick in-flight follow-up steps before new first touches (Stan's rule)."""
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     # the claim ordering policy lives in next_claimable_id (extracted for fair tenant
     # scheduling); both its legacy fallback and the fair path must prioritize follow-ups.
     i = src.find("def next_claimable_id")
@@ -1321,7 +1321,7 @@ def test_followups_prioritized_over_new_sequence_starts():
 
 def test_no_public_resubscribe_path():
     """I-6: nothing unsubscribes-proof: no unauthenticated endpoint can re-subscribe or un-suppress a contact."""
-    src = open("app/outreach.py").read() + open("app/main.py").read()
+    src = open("app/outreach.py", encoding="utf-8").read() + open("app/main.py", encoding="utf-8").read()
     # operator-only overrides are legitimate; check there is no route that clears suppression based on user input alone
     suspicious = [ln for ln in src.splitlines() if "unsuppress" in ln.lower() or ("resubscribe" in ln.lower())]
     assert not suspicious, f"possible resubscribe path: {suspicious}"
@@ -1347,7 +1347,7 @@ def test_deleted_suppressed_lead_cannot_reenter_via_api():
 
 def test_ramp_cap_enforced_at_send_not_just_enqueue():
     """I-5: warmup/daily caps enforced when claiming, not only when enqueueing — direct inserts cannot bypass."""
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     i = src.find("def process_send_queue")
     body = src[i:i + 6000]
     assert "warmup" in body or "daily_limit" in body or "ramp" in body, "no cap check inside the send worker — API-inserted rows would bypass limits"
@@ -1355,7 +1355,7 @@ def test_ramp_cap_enforced_at_send_not_just_enqueue():
 
 def test_negative_or_extreme_quantities_rejected():
     """I-4/business logic: campaign/queue row counts can't be negative-inflated via crafted input."""
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     assert "max(" in src or "clamp" in src.lower() or "MIN(" in src or "limit" in src.lower()
 
 
@@ -1433,7 +1433,7 @@ def test_fuzz_csv_injection_in_lead_fields_harmless():
 
 def test_tracking_writes_retry_on_lock():
     """track_open/track_click must retry on sqlite lock contention instead of dropping events."""
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     assert "def db_write_retry" in src
     assert src.count("db_write_retry(_write_open)") == 1
     assert src.count("db_write_retry(_write_click)") == 1
@@ -1468,7 +1468,7 @@ def test_double_attach_does_not_raise():
 
 
 def test_all_fmcsa_attaches_guarded():
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     import re
     bare = [ln for ln in src.splitlines() if 'conn.execute("ATTACH DATABASE ? AS fmcsa"' in ln and "def ensure_fmcsa_attached" not in ln]
     # only the one inside the helper itself may remain
@@ -1476,7 +1476,7 @@ def test_all_fmcsa_attaches_guarded():
 
 
 def test_artex_shield_hostile_uas_blocked():
-    src = open("app/main.py").read()
+    src = open("app/main.py", encoding="utf-8").read()
     assert "artex" in src and "sqlmap" in src and "nuclei" in src
     import importlib, app.main as _m1
     importlib.reload(_m1)
@@ -1488,7 +1488,7 @@ def test_artex_shield_hostile_uas_blocked():
 
 
 def test_artex_shield_recon_paths_blocked():
-    src = open("app/main.py").read()
+    src = open("app/main.py", encoding="utf-8").read()
     import app.main as _m2
     pattern = _m2._SH_RECON_PATH
     for p in ["/.env", "/.git/config", "/wp-login.php", "/xmlrpc.php", "/phpmyadmin/", "/server-status", "/cgi-bin/x"]:
@@ -1498,7 +1498,7 @@ def test_artex_shield_recon_paths_blocked():
 
 
 def test_artex_shield_ban_logic():
-    src = open("app/main.py").read()
+    src = open("app/main.py", encoding="utf-8").read()
     assert "_sh_bans[ip]" in src and "SH_BAN_SECONDS" in src and "SH_STRIKE_LIMIT" in src
     assert "security_events" in src, "no audit trail for shield events"
 import re  # noqa: E402  (used by shield tests above)
@@ -1506,7 +1506,7 @@ import re  # noqa: E402  (used by shield tests above)
 
 def test_html_part_has_linked_unsubscribe_not_raw_url():
     """the HTML mime part must render 'Unsubscribe' as a link, without the raw URL line."""
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     assert "body_for_html" in src
     assert '<a href="{link}">Unsubscribe</a>' in src
     # simulate the transform
@@ -1518,7 +1518,7 @@ def test_html_part_has_linked_unsubscribe_not_raw_url():
 
 def test_manual_queue_add_dedupes():
     """send-now must skip: repeated dots in input, recipients already queued, recent same-template sends."""
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     i = src.find('def send_now(')
     body = src[i:i + 12000]
     assert "_seen_dots" in body, "input dots not deduped"
@@ -1529,7 +1529,7 @@ def test_manual_queue_add_dedupes():
 
 
 def test_positive_reply_triggers_instant_notification():
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     i = src.find('fire_webhook(settings, "reply_received"')
     seg = src[i:i + 900]
     assert 'send_notification(' in seg and "HOT REPLY" in seg, "no instant notification on positive replies — speed-to-lead lost"
@@ -1538,7 +1538,7 @@ def test_positive_reply_triggers_instant_notification():
 
 def test_positive_automation_on_both_ingest_paths():
     """positive replies must trigger hot-lead automation regardless of ingest path (IMAP vs S3/SES)."""
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     assert "def handle_positive_reply" in src
     # S3/SES path must call it
     i = src.find("def record_inbound_message")
@@ -1577,7 +1577,7 @@ def test_gmail_style_quote_stripped():
 
 def test_hot_reply_sms_and_phone_extraction():
     import app.ses as ses
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     assert "send_sms" in src.split("def record_inbound_message")[0].split("def handle_positive_reply")[1]
     assert ses.extract_phone_from_text("call me at (555) 123-4567 anytime") == "(555) 123-4567"
     assert ses.extract_phone_from_text("my cell: 555-123-4567") == "555-123-4567"
@@ -1588,18 +1588,18 @@ def test_hot_reply_sms_and_phone_extraction():
 
 def test_analytics_pipeline_attribution():
     """funnel must expose pipeline-end stages and per-template conversion attribution."""
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     i = src.find("def ses_analytics")
     seg = src[i:i + 30000]
     assert '"negotiating"' in seg and '"signed"' in seg and '"weekly_gross"' in seg
     assert "positives" in seg and "conversions" in seg and "first_at" in seg
-    ui = open("static/app.js").read()
+    ui = open("static/app.js", encoding="utf-8").read()
     assert "Negotiating" in ui and "Signed / active" in ui and "Converting" in ui
 
 
 def test_mx_validation_failopen_and_structure():
     """MX check: dead domains suppressed, errors fail OPEN (never suppress on DNS hiccup)."""
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     assert "def domain_dead_no_mx" in src
     assert "dead domain (no MX or A record)" in src
     # fail-open: bare except returns False
@@ -1628,20 +1628,20 @@ def test_soft_bounce_not_suppressed_hard_bounce_suppressed():
     assert not ses.BOUNCE_PERMANENT_RE.search("452 4.2.2 try again later")
     # gmail-style hard bounce text
     assert ses.BOUNCE_PERMANENT_RE.search("550-5.1.1 The email account that you tried to reach does not exist".replace("550-5", "550 5"))
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     assert "NOT suppressed (transient failure)" in src
     assert "mark_bounce(conn, candidate.lower(), payload_text)" in src
 
 
 def test_imap_positive_path_sends_sms():
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     i = src.find("def imap_poll_once")
     seg = src[i:i + 16000]
     assert "send_sms" in seg, "imap positive path missing SMS hot alert"
 
 
 def test_positive_escalation_structure():
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     assert "def escalate_unworked_positive_replies" in src
     i = src.find("def escalate_unworked_positive_replies")
     seg = src[i:i + 2800]
@@ -1660,14 +1660,14 @@ def test_positive_escalation_structure():
 
 
 def test_inbound_application_sends_sms():
-    src = open("app/outreach.py").read()
+    src = open("app/outreach.py", encoding="utf-8").read()
     i = src.find("def create_inbound_lead")
     seg = src[i:i + 4200]
     assert "send_sms" in seg and "INBOUND APPLICATION" in seg
 
 
 def test_placement_probe_structure():
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     assert "def send_placement_probe" in src and "def check_placement_probes" in src
     assert "placement_probes" in src
     i = src.find("def check_placement_probes")
@@ -1687,7 +1687,7 @@ def test_placement_probe_structure():
 
 
 def test_engagement_timing_followups():
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     i = src.find("def enqueue_due_funnel_steps")
     # adaptation: measure the full function body (to the next top-level def) rather than a fixed
     # 12000-char window — behavioral assertion (modal_hour targeting present) preserved.
@@ -1702,7 +1702,7 @@ def test_engagement_timing_followups():
 def test_state_engagement_targeting():
     import app.ses as ses
     assert hasattr(ses, "state_engagement_scores")
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     i = src.find("def state_engagement_scores")
     seg = src[i:i + 2200]
     # shrinkage present — small samples must not dominate
@@ -1721,7 +1721,7 @@ def test_throttle_backoff_protection():
     assert ses.THROTTLE_ERROR_RE.search("550 5.4.5 Daily user sending quota exceeded")
     assert ses.THROTTLE_ERROR_RE.search("rate limit exceeded")
     assert not ses.THROTTLE_ERROR_RE.search("550 5.1.1 user unknown")
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     assert "account_throttled(conn, int(account[\"id\"]))" in src, "picker must skip throttled"
     assert "record_throttle" in src
     i = src.find("def record_throttle")
@@ -1754,7 +1754,7 @@ def test_typo_domain_suppression():
     import app.ses as ses
     assert "gmial.com" in ses.TYPO_DOMAINS and "gamil.com" in ses.TYPO_DOMAINS
     assert "gmail.com" not in ses.TYPO_DOMAINS and "yahoo.com" not in ses.TYPO_DOMAINS
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     assert "typo domain (invalid contact data" in src
     i = src.find("def recipient_is_suppressed")
     seg = src[i:i + 2600]
@@ -1775,7 +1775,7 @@ def test_email_syntax_validation():
     assert f("normal+tag@gmail.com") == ""
     assert f("first.last@company.co.uk") == ""
     assert "icould.com" in ses.TYPO_DOMAINS
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     i = src.find("def recipient_is_suppressed")
     assert "email_syntax_invalid" in src[i:i + 1200]
 
@@ -1783,7 +1783,7 @@ def test_email_syntax_validation():
 def test_verification_structure():
     import app.ses as ses
     assert hasattr(ses, "verify_mailbox")
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     i = src.find("def verify_mailbox")
     seg = src[i:i + 4600]
     # catch-all detection before trusting a 250
@@ -1819,7 +1819,7 @@ def test_verification_live_behavior():
 
 
 def test_lead_sms_structure():
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     # never cold: auto-triggers exist only in positive-reply handling
     i = src.find("def send_lead_sms")
     seg = src[i:i + 2600]
@@ -1838,7 +1838,7 @@ def test_lead_sms_structure():
 
 def test_lead_sms_never_cold():
     """auto sms triggers must only fire on positive replies / inbound applications, never cold."""
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     assert 'trigger_kind != "manual"' in src
     # auto trigger is inside handle_positive_reply only
     i = src.find("def handle_positive_reply")
@@ -1850,6 +1850,6 @@ def test_lead_sms_never_cold():
     cold = src[j:j + 4000] + src[k:k + 4000]
     assert "send_lead_sms" not in cold
     # inbound application text fires in outreach.py inbound path
-    osrc = open("app/outreach.py").read()
+    osrc = open("app/outreach.py", encoding="utf-8").read()
     assert '"inbound_application"' in osrc
     assert "/api/sms/send" in osrc

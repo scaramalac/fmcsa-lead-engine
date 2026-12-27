@@ -155,3 +155,9 @@ per the directive "test before claiming automation":
 - Round-9 worker PRs all merged: #148 personalization, #149 unsaved-guard component, #150 DST transitions (boundary-exact 23-hour-day proofs), #151 bot-click filtering, #152 weekly/state aggregation.
 - Velocity milestone: 5 round-9 PRs delivered+reviewed+merged+deployed in ~75 minutes.
 - OC-8 failover validated: completed QWEN-029 opportunity pipeline on nemotron — but claimed-push missing on remote; verification discipline caught it, re-push instructed.
+
+## 2026-12-26 21:30 PST — sixth deploy, security round 2
+- OC-5 adversarial review of #147 caught residual leaks in the fix itself (content keyed by dot_number unscoped; garbage workspace param bypass). Both fixed in #160 with regression proofs; deployed. Suite 1060 passed.
+- Activation-gate defect fixed (#159): empty/whitespace sender emails no longer satisfy the activation sender requirement (OC-1 proof).
+- Round-10 all merged: #154 minute-pacing pinned, #155 inbox filter-bar component, #157 placement probes, #158 campaign drill-down.
+- Review-loop cadence proven: worker proves defect → xfail strict → CTO fix + marker removal in same PR → adversarial re-review → hardening round 2. Three real tenant/activation defects closed this way today.
