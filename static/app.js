@@ -861,10 +861,38 @@ function renderTemplateList(selectedId=null) {
   }).join('') || '<div class="empty">No templates yet.</div>';
   document.querySelectorAll('[data-template-id]').forEach(row => row.addEventListener('click', () => {
     const t = templates.find(x => Number(x.id) === Number(row.dataset.templateId));
-    if (t) selectTemplate(t);
+    if (t) _guardedTemplateAction(() => selectTemplate(t));
   }));
   if (!selectedId && templates.length && !els.templateId.value) selectTemplate(templates[0]);
 }
+let _templateGuard = null;
+let _templateCleanSnapshot = '';
+function _templateEditorSnapshot() {
+  return [els.templateId.value, els.templateChannel.value, els.templateName.value, els.templateSubject.value, els.templateBody.value].join('');
+}
+function _markTemplateClean() { _templateCleanSnapshot = _templateEditorSnapshot(); }
+function _templateEditorDirty() {
+  if (!$('templatesView') || $('templatesView').classList.contains('hidden')) return false;
+  return _templateEditorSnapshot() !== _templateCleanSnapshot;
+}
+function _getTemplateGuard() {
+  if (_templateGuard || typeof createUnsavedGuard !== 'function') return _templateGuard;
+  _templateGuard = createUnsavedGuard({
+    isDirty: _templateEditorDirty,
+    beforeUnloadEnabled: true,
+    message: 'You have unsaved template changes. Leave anyway?',
+  });
+  return _templateGuard;
+}
+function _guardedTemplateAction(action) {
+  const g = _getTemplateGuard();
+  if (g && _templateEditorDirty()) {
+    g.requestNavigation(() => { _markTemplateClean(); action(); });
+    return;
+  }
+  action();
+}
+
 function selectTemplate(t) {
   setTimeout(runSpamCheck, 50);
   els.templateId.value = t.id;
@@ -875,6 +903,7 @@ function selectTemplate(t) {
   renderTemplateList(t.id);
   renderDesignBlocks();
   loadVersionHistory(t.id);
+  _markTemplateClean();
 }
 async function loadVersionHistory(templateId) {
   const mount = document.getElementById('versionHistory');
@@ -918,6 +947,7 @@ function newTemplate() {
   renderTemplateList(-1);
   renderDesignBlocks();
   loadVersionHistory('');
+  _markTemplateClean();
 }
 async function deleteTemplate() {
   const id = els.templateId.value;
@@ -2127,6 +2157,10 @@ function openSection(sec) {
 }
 let lastViewActivation = { view: null, at: 0 };
 function switchView(viewId, skipHash) {
+  if (viewId !== 'templatesView' && _templateEditorDirty()) {
+    const g = _getTemplateGuard();
+    if (g) { g.requestNavigation(() => { _markTemplateClean(); switchView(viewId, skipHash); }); return; }
+  }
   const nowMs = Date.now();
   const alreadyVisible = !document.getElementById(viewId)?.classList.contains('hidden');
   if (alreadyVisible && lastViewActivation.view === viewId && nowMs - lastViewActivation.at < 400) return;
@@ -3309,7 +3343,7 @@ window._wsDuplicateCampaign = async function(id) {
   if (els.testSpintaxBtn) els.testSpintaxBtn.addEventListener('click', testSpintax);
   if (els.deleteTemplateBtn) els.deleteTemplateBtn.addEventListener('click', deleteTemplate);
   if (els.deleteSequenceBtn) els.deleteSequenceBtn.addEventListener('click', deleteSequence);
-  els.newTemplateBtn.addEventListener('click', newTemplate);
+  els.newTemplateBtn.addEventListener('click', () => _guardedTemplateAction(newTemplate));
   els.saveSequenceBtn.addEventListener('click', saveSequence);
   els.newSequenceBtn.addEventListener('click', newSequence);
   if (els.addBlocklistBtn) els.addBlocklistBtn.addEventListener('click', async () => {
