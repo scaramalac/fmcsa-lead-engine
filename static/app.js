@@ -957,6 +957,7 @@ async function deleteTemplate() {
   els.templateId.value = '';
   await ensureCrmMeta(true);
   renderTemplateList();
+  _markTemplateClean();
 }
 async function deleteSequence() {
   const id = els.sequenceId.value;
