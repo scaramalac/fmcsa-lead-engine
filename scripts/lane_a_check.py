@@ -3,13 +3,9 @@ Exit 0 = eligible scope/scan-wise (CI + reviewer verdict checked separately)."""
 import json, re, subprocess, sys
 
 pr = sys.argv[1]
-files = json.loads(subprocess.run(
-    ["gh", "pr", "view", pr, "--json", "files", "-q", ".files[].path"],
-    capture_output=True, text=True).stdout or "[]")
-if not files:
-    out = subprocess.run(["gh", "api", f"repos/{{owner}}/{{repo}}/pulls/{pr}/files", "--jq", ".[].filename"],
-                         capture_output=True, text=True).stdout
-    files = out.strip().splitlines()
+out = subprocess.run(["gh", "api", f"repos/scaramalac/fmcsa-lead-engine/pulls/{pr}/files", "--jq", ".[].filename"],
+                     capture_output=True, text=True).stdout
+files = [f for f in out.strip().splitlines() if f]
 
 bad_scope = [f for f in files if not (f.startswith("tests/") or f.startswith("docs/"))]
 diff = subprocess.run(["gh", "pr", "diff", pr], capture_output=True, text=True).stdout
