@@ -2642,7 +2642,8 @@ async function loadDeals() {
         <div class="kan-head" style="border-top-color:${COLORS[stage] || '#888'}">${LABELS[stage] || stage} <span class="kan-count">${rows.length}</span></div>
         <div class="kan-cards">${rows.map(o => `
           <div class="kan-card" data-opp="${o.id}">
-            <div class="kan-name">DOT ${esc(o.dot_number)}</div>
+            <div class="kan-name">${esc(o.company_name || ('DOT ' + o.dot_number))}</div>
+            <div class="kan-sub muted">${o.company_name ? 'DOT ' + esc(o.dot_number) : ''}${o.state ? ' · ' + esc(o.state) : ''}${o.power_units ? ' · ' + o.power_units + ' trucks' : ''}</div>
             <div class="kan-sub">${o.value_cents ? '$' + (o.value_cents / 100).toLocaleString() : 'no value set'}${o.notes ? ' · ' + esc(o.notes.slice(0, 60)) : ''}</div>
             ${!['won', 'lost'].includes(stage) ? `<div style="display:flex;gap:4px;margin-top:4px">
               ${stages.filter(s => !['won', 'lost'].includes(s) && stages.indexOf(s) > stages.indexOf(stage)).map(s => `<button class="button secondary opp-move" data-id="${o.id}" data-to="${s}" style="font-size:11px;padding:2px 6px">→ ${LABELS[s]}</button>`).join('')}
