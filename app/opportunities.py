@@ -79,6 +79,11 @@ def ensure_opportunities_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_opportunities_dot ON opportunities(dot_number)"
     )
+    # hard guard against the TOCTOU race: at most one non-terminal deal per
+    # carrier per workspace, enforced by the database itself
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_opportunities_one_open ON opportunities(workspace_id, dot_number) WHERE stage IN ('open','qualified','proposal')"
+    )
     conn.commit()
 
 
@@ -105,13 +110,17 @@ def create_opportunity(
     if existing:
         raise ValueError(f"open opportunity already exists for {dot_number} (id {existing[0]})")
     ts = _now_iso()
-    cur = conn.execute(
-        """INSERT INTO opportunities(workspace_id, dot_number, reply_id, stage, value_cents,
-           owner_email, notes, opened_at, created_at, updated_at)
-           VALUES(?,?,?,?,?,?,?,?,?,?)""",
-        (workspace_id, dot_number, reply_id, "open", value_cents, owner_email, notes, ts, ts, ts),
-    )
-    conn.commit()
+    try:
+        cur = conn.execute(
+            """INSERT INTO opportunities(workspace_id, dot_number, reply_id, stage, value_cents,
+               owner_email, notes, opened_at, created_at, updated_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?)""",
+            (workspace_id, dot_number, reply_id, "open", value_cents, owner_email, notes, ts, ts, ts),
+        )
+        conn.commit()
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        raise ValueError(f"open opportunity already exists for {dot_number}")
     return int(cur.lastrowid)
 
 

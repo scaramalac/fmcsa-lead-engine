@@ -140,3 +140,46 @@ def test_update_value_and_notes(env):
     r = client.patch(f"/api/opportunities/{oid}", json={"value_cents": 75000, "notes": "updated after call"})
     assert r.status_code == 200
     assert r.json()["value_cents"] == 75000 and r.json()["notes"] == "updated after call"
+
+
+def test_negative_value_cents_rejected(env):
+    client, _ = env
+    ws1 = _ws1(env)
+    r = client.post("/api/opportunities", json={"workspace_id": ws1, "dot_number": "1", "value_cents": -500})
+    assert r.status_code == 400
+
+
+def test_nonnumeric_value_cents_not_500(env):
+    client, _ = env
+    ws1 = _ws1(env)
+    r = client.post("/api/opportunities", json={"workspace_id": ws1, "dot_number": "1", "value_cents": "abc"})
+    assert r.status_code == 400
+    r = client.post("/api/opportunities", json={"workspace_id": ws1, "dot_number": "1", "reply_id": "xyz"})
+    assert r.status_code == 400
+
+
+def test_zero_value_cents_preserved(env):
+    """0 is a real value (unknown-but-zero deal), distinct from unset."""
+    client, _ = env
+    ws1 = _ws1(env)
+    r = client.post("/api/opportunities", json={"workspace_id": ws1, "dot_number": "1", "value_cents": 0})
+    assert r.status_code == 200
+    assert r.json()["value_cents"] == 0
+
+
+def test_db_level_uniqueness_backstop():
+    """Even if the pre-check is bypassed (race), the unique partial index rejects
+    the second open deal at the database layer."""
+    import sqlite3 as s3
+    from app.opportunities import ensure_opportunities_schema
+    conn = s3.connect(":memory:")
+    conn.row_factory = s3.Row
+    ensure_opportunities_schema(conn)
+    ts = "2026-01-01T00:00:00+00:00"
+    conn.execute("INSERT INTO opportunities(workspace_id,dot_number,stage,opened_at,created_at,updated_at) VALUES(1,'5','open',?,?,?)", (ts,ts,ts))
+    import pytest as _pt
+    with _pt.raises(s3.IntegrityError):
+        conn.execute("INSERT INTO opportunities(workspace_id,dot_number,stage,opened_at,created_at,updated_at) VALUES(1,'5','qualified',?,?,?)", (ts,ts,ts))
+    # terminal stages don't collide — a lost deal plus a new open one is fine
+    conn.execute("INSERT INTO opportunities(workspace_id,dot_number,stage,opened_at,created_at,updated_at) VALUES(1,'7','lost',?,?,?)", (ts,ts,ts))
+    conn.execute("INSERT INTO opportunities(workspace_id,dot_number,stage,opened_at,created_at,updated_at) VALUES(1,'7','open',?,?,?)", (ts,ts,ts))
