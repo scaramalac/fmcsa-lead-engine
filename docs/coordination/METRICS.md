@@ -167,3 +167,10 @@ per the directive "test before claiming automation":
 - Suite: 1082 passed, 1 skipped. No deploy needed (test/component-only batch).
 - OC-7 blocked correctly on QWEN-047 contract mismatch — uncertain-row resolution is deliberate read-only design; card narrowed to provable contract. Product gap logged: operator resolution workflow for uncertain rows (3 in prod).
 - Round-12 assigned. Note: marginal value of additive test coverage declining — next phase shifts to integration work (mounting delivered components) and feature development.
+
+## 2026-12-26 23:25 PST
+- Deploy #7 live: #167/#169 merged (business-hours + auth-alignment tests), #171 unsaved-guard integration merged+deployed (browser-verified 7/7 incl. critical no-loop regression). Production active, 0 errors.
+- Suite ~1085. Integration decisions log: inbox filter-bar component NOT mounted (duplicates existing bar — card-writing lesson logged).
+- Verify-don't-trust catch #2 on OC-8: rebase wiped entire opportunity-pipeline implementation — remote branch empty. Recovery instructed (reflog/reimplement).
+- Round-13 dispatched: OC-2 QWEN-064 dispatch-backoff proofs, OC-4 QWEN-065 personalization-token proofs.
+- OC-7 correcting #168 test expectations (classification string mismatches — test-side).
