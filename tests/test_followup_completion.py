@@ -3,7 +3,7 @@ conversations finish. The send-time gate may cancel only under automated reputat
 
 
 def test_sendtime_gate_keys_off_holds_not_switches():
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     # architecture after spec 01: the worker's per-claim gate delegates to the unified
     # dispatch_decision, whose authority rule consults status_hold_ only — operator intake
     # switches must never cancel follow-ups (behavioral proof: test_review.py hold cases)
@@ -16,7 +16,7 @@ def test_sendtime_gate_keys_off_holds_not_switches():
 
 
 def test_intake_still_uses_full_eligibility():
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     j = src.find("def auto_queue_leads")
     assert j > 0
     seg = src[j:j + 9000]

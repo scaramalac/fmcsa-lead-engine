@@ -29,7 +29,7 @@ def test_policy_configurable():
 
 
 def test_policy_used_in_enqueue_not_hardcoded_weekend():
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     i = src.find("def enqueue_due_funnel_steps")
     body = src[i:i + 9000]
     assert "sending_policy(conn)" in body
@@ -39,6 +39,6 @@ def test_policy_used_in_enqueue_not_hardcoded_weekend():
 
 
 def test_policy_keys_whitelisted():
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     for k in ["sched_we_first_touch", "sched_we_followup", "sched_wd_first_touch", "sched_wd_followup"]:
         assert '"%s"' % k in src, k
