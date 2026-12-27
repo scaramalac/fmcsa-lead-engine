@@ -1086,6 +1086,29 @@ function renderStepRows() {
       renderStepRows();
     });
   });
+  renderStepPreviewPanel();
+}
+const STEP_PREVIEW_SAMPLE = {
+  company_name: 'North Star Freight Logistics LLC',
+  officer_first_name: 'Dana',
+  state: 'TX',
+  sender_name: 'Alex',
+  sender_postal_address: '123 Example Ave, Austin TX 78701',
+  unsubscribe_url: 'https://preview.invalid/unsubscribe/sample',
+};
+function renderStepPreviewPanel() {
+  const mount = $('stepPreviewMount');
+  if (!mount || typeof renderStepPreview !== 'function') return;
+  const steps = readStepsJson().map((step, i) => {
+    const t = (crmMeta.templates || []).find(x => Number(x.id) === Number(step.template_id));
+    return {
+      name: (t && t.name) || ('Step ' + (i + 1)),
+      delay_days: Number(step.delay_days) || 0,
+      subject: (t && t.subject) || '',
+      body: (t && t.body) || '',
+    };
+  });
+  renderStepPreview(mount, { steps, sample_lead: STEP_PREVIEW_SAMPLE });
 }
 function syncStepsFromRows() {
   const existing = readStepsJson();
@@ -1105,6 +1128,7 @@ function syncStepsFromRows() {
     steps.push(step);
   });
   els.sequenceSteps.value = JSON.stringify(steps, null, 2);
+  renderStepPreviewPanel();
 }
 function addStepRow() {
   const steps = readStepsJson();
