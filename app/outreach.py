@@ -2142,6 +2142,23 @@ def list_opportunities_endpoint(request: Request, workspace: int = Query(default
     try:
         _opp_enforce(conn, workspace, email, "viewer")
         opps = list_opportunities(conn, workspace, stage)
+        # enrich with carrier identity from the fmcsa registry (read-only join by dot_number)
+        if opps:
+            try:
+                fconn = sqlite3.connect(fmcsa_db_path())
+                fconn.row_factory = sqlite3.Row
+                for o in opps:
+                    row = fconn.execute(
+                        "SELECT legal_name, phy_state, power_units FROM leads WHERE dot_number=?",
+                        (str(o["dot_number"]),),
+                    ).fetchone()
+                    if row:
+                        o["company_name"] = row["legal_name"]
+                        o["state"] = row["phy_state"]
+                        o["power_units"] = row["power_units"]
+                fconn.close()
+            except Exception:
+                pass  # enrichment is best-effort — deals remain correct without it
         summary = pipeline_summary(opps, now_iso())
         return {"opportunities": opps, "summary": summary, "stages": STAGES}
     finally:
