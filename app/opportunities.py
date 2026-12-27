@@ -66,6 +66,7 @@ def stage_entry_timestamp(at: datetime | str, tz_name: str) -> datetime:
 
     Naive `at` is treated as UTC (project convention), then converted to tz_name.
     """
+    # Validate tz up front.
     ZoneInfo(tz_name)
     return _as_tz(at, tz_name)
 
@@ -158,6 +159,7 @@ def aggregate_pipeline(
     Unknown stages raise ValueError. Pure; no mutation.
     """
     as_of_dt = stage_entry_timestamp(as_of, tz_name) if as_of is not None else None
+    # Validate tz even when as_of is None.
     ZoneInfo(tz_name)
 
     buckets: dict[str, dict[str, Any]] = {}
@@ -184,6 +186,7 @@ def aggregate_pipeline(
         b = buckets[stage]
         count = b["count"]
         b["avg_probability"] = (b["probability_sum"] / count) if count else 0.0
+        # Round for stable JSON-ish numbers without losing meaning.
         b["value_sum"] = float(b["value_sum"])
         b["weighted_value_sum"] = float(b["weighted_value_sum"])
         b["probability_sum"] = float(b["probability_sum"])
@@ -208,7 +211,7 @@ def aggregate_pipeline(
     }
 
 
-# --- QWEN-029: opportunity record CRUD helpers ---
+# --- QWEN-029: opportunity record CRUD helpers (synthetic in-memory) ---
 
 _INITIALIZED: bool = False
 _OPPORTUNITIES: dict[str, dict[str, Any]] = {}  # dot_number -> opportunity record
@@ -306,6 +309,7 @@ def get_contact(dot_number: str) -> dict[str, Any] | None:
     }
 
 
+# Aliars for backward compatibility / shorthand
 __all__ = [
     "STAGES",
     "TERMINAL_STAGES",
