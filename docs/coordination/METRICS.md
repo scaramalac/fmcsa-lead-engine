@@ -161,3 +161,9 @@ per the directive "test before claiming automation":
 - Activation-gate defect fixed (#159): empty/whitespace sender emails no longer satisfy the activation sender requirement (OC-1 proof).
 - Round-10 all merged: #154 minute-pacing pinned, #155 inbox filter-bar component, #157 placement probes, #158 campaign drill-down.
 - Review-loop cadence proven: worker proves defect → xfail strict → CTO fix + marker removal in same PR → adversarial re-review → hardening round 2. Three real tenant/activation defects closed this way today.
+
+## 2026-12-26 22:00 PST — round 11 complete, harness hardened
+- Merged: #161 suppression durability, #162 step-preview component, #163 funnel consistency, #164 domain health, #165 step timing, #166 utf-8 test-harness fix (Windows cp1252 false-failure pollution eliminated — worker validation evidence now clean).
+- Suite: 1082 passed, 1 skipped. No deploy needed (test/component-only batch).
+- OC-7 blocked correctly on QWEN-047 contract mismatch — uncertain-row resolution is deliberate read-only design; card narrowed to provable contract. Product gap logged: operator resolution workflow for uncertain rows (3 in prod).
+- Round-12 assigned. Note: marginal value of additive test coverage declining — next phase shifts to integration work (mounting delivered components) and feature development.
