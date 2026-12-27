@@ -1,0 +1,4 @@
+# QWEN-073 — migration integrity + schema conformance proofs
+worker: OC-9 — branch qwen/qwen-073-migration-integrity-tests — base 97cf7a90c9ffdcc66c7459b9ea264a693a386447
+allowed: tests/test_migration_integrity.py ONLY
+Read the schema creation/migration paths in app/ses.py + workspace_api.py; pin ACTUAL behavior: (1) every migration is idempotent — bootstrapping twice against the same db never errors or double-applies; (2) fresh-db bootstrap produces every table the test suite depends on (enumerate from code, not guesses); (3) additive-column migrations on a populated legacy db preserve existing rows exactly; (4) the enrollment_id migration path applies cleanly on a pre-migration schema copy; (5) migrations never drop/rename columns destructively. Synthetic fixtures, full suite green, draft PR, real output.
