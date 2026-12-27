@@ -1,0 +1,4 @@
+# QWEN-071 — per-step funnel attribution conservation proofs
+worker: OC-3 — branch qwen/qwen-071-step-attribution-tests — base e6dfbd711d6c027c545424cce1a2f648a727202d
+allowed: tests/test_step_attribution.py ONLY
+Per-step funnel analytics must conserve: (1) sum of per-step sends equals total campaign sends for the same window — no row lost or double-counted; (2) a send is attributed to exactly the step_order that produced it even when templates are edited AFTER the send (historical integrity — pin actual behavior); (3) A/B variant splits attribute to the correct step not the variant template id; (4) reply attribution joins to the step that actually preceded the reply; (5) workspace scoping on every aggregate. Synthetic only, pin actual behavior from code, full suite green, draft PR, real output.

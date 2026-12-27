@@ -1,0 +1,4 @@
+# QWEN-072 — sender warmup schedule vs policy conformance proofs
+worker: OC-4 — branch qwen/qwen-072-warmup-conformance-tests — base e6dfbd711d6c027c545424cce1a2f648a727202d
+allowed: tests/test_warmup_conformance.py ONLY
+Read the sender warmup ramp logic + sending_policy interplay in app/ses.py; pin ACTUAL behavior: (1) daily caps per sender age follow the actual ramp schedule exactly (derive the schedule from code — table it in the test comments); (2) warmup cap never exceeds the hard daily ceiling even at ramp end; (3) new sender day-1 allowance is the documented minimum — never zero, never full; (4) warmup and frequency-guard compose: the tighter one wins; (5) weekend/holiday policy applies ON TOP of warmup caps (no bypass through ramp logic). Synthetic, exact behavior, full suite green, draft PR, real output.
