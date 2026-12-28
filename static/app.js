@@ -2054,7 +2054,7 @@ function renderCallListActive() {
       <div class="cl-card-head">
         <div>
           <div class="cl-company">${esc(r.company_name || '')}</div>
-          <div class="cl-meta">DOT ${esc(r.dot_number)}${r.state ? ' · ' + esc(r.state) : ''}${r.power_units ? ' · ' + r.power_units + ' trucks' : ''}${officer ? ' · ' + esc(officer) : ''}</div>
+          <div class="cl-meta">DOT ${esc(r.dot_number)}${r.state ? ' · ' + esc(r.state) : ''}${r.power_units ? ' · ' + esc(String(r.power_units)) + ' trucks' : ''}${officer ? ' · ' + esc(officer) : ''}</div>
         </div>
         <div class="cl-score">score ${r.score}</div>
       </div>
@@ -2643,7 +2643,7 @@ async function loadDeals() {
         <div class="kan-cards">${rows.map(o => `
           <div class="kan-card" data-opp="${o.id}">
             <div class="kan-name">${esc(o.company_name || ('DOT ' + o.dot_number))}</div>
-            <div class="kan-sub muted">${o.company_name ? 'DOT ' + esc(o.dot_number) : ''}${o.state ? ' · ' + esc(o.state) : ''}${o.power_units ? ' · ' + o.power_units + ' trucks' : ''}</div>
+            <div class="kan-sub muted">${o.company_name ? 'DOT ' + esc(o.dot_number) : ''}${o.state ? ' · ' + esc(o.state) : ''}${o.power_units ? ' · ' + esc(String(o.power_units)) + ' trucks' : ''}</div>
             <div class="kan-sub">${o.value_cents ? '$' + (o.value_cents / 100).toLocaleString() : 'no value set'}${o.notes ? ' · ' + esc(o.notes.slice(0, 60)) : ''}</div>
             ${!['won', 'lost'].includes(stage) ? `<div style="display:flex;gap:4px;margin-top:4px">
               ${stages.filter(s => !['won', 'lost'].includes(s) && stages.indexOf(s) > stages.indexOf(stage)).map(s => `<button class="button secondary opp-move" data-id="${o.id}" data-to="${s}" style="font-size:11px;padding:2px 6px">→ ${LABELS[s]}</button>`).join('')}
@@ -2698,7 +2698,7 @@ async function openDealDrawer(oppId) {
     const isTerminal = ['won', 'lost'].includes(d.stage);
     els.detailContent.innerHTML = `
       <h2 class="detail-title">${esc(d.company_name || ('DOT ' + d.dot_number))}</h2>
-      <div class="muted" style="margin-bottom:10px">${esc(LABELS[d.stage] || d.stage)} deal${d.state ? ' · ' + esc(d.state) : ''}${d.power_units ? ' · ' + d.power_units + ' trucks' : ''}${d.authority_status ? ' · ' + esc(d.authority_status) : ''}</div>
+      <div class="muted" style="margin-bottom:10px">${esc(LABELS[d.stage] || d.stage)} deal${d.state ? ' · ' + esc(d.state) : ''}${d.power_units ? ' · ' + esc(String(d.power_units)) + ' trucks' : ''}${d.authority_status ? ' · ' + esc(d.authority_status) : ''}</div>
       <div class="kv-grid">
         ${kv('DOT', d.dot_number)}
         ${kv('Email', d.carrier_email, true)}

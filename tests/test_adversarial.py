@@ -1853,3 +1853,12 @@ def test_lead_sms_never_cold():
     osrc = open("app/outreach.py", encoding="utf-8").read()
     assert '"inbound_application"' in osrc
     assert "/api/sms/send" in osrc
+
+
+def test_power_units_never_interpolated_raw():
+    """OC-5 finding: power_units is external FMCSA data — every render must pass
+    through esc(). Regression anchor for the XSS-sink class in deal/board/inbox UI."""
+    import pathlib, re
+    src = (pathlib.Path(__file__).parent.parent / "static" / "app.js").read_text(encoding="utf-8").replace("\r\n", "\n")
+    raw_patterns = re.findall(r"\+?\s*[a-z]\.power_units\s*\+\s*'[^']*trucks", src)
+    assert raw_patterns == [], f"raw power_units interpolation sinks: {raw_patterns}"

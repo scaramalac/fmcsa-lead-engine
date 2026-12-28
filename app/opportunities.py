@@ -144,6 +144,9 @@ def create_opportunity(
     except sqlite3.IntegrityError:
         conn.rollback()
         raise ValueError(f"open opportunity already exists for {dot_number}")
+    except sqlite3.Error:
+        conn.rollback()
+        raise
     return opp_id
 
 
