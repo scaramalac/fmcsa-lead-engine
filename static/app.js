@@ -2284,6 +2284,9 @@ function switchView(viewId, skipHash) {
   }
   const sg = $('statsGrid');
   if (sg) sg.style.display = '';
+  if (viewId === 'cyberView') {
+    loadCyberPanel().catch(e => showToast(e.message));
+  }
   if (viewId === 'inboundView') {
     loadInboundLeads().catch(e => showToast(e.message));
   }
@@ -5667,4 +5670,127 @@ window._wsSendingToggle = async function(campaignId, enable) {
   } catch (e) { showToast(e.message); }
 };
 
+
+async function loadCyberPanel() {
+  const r = await fetch('/api/cyber2027/panel');
+  if (!r.ok) {
+    const errEl = $('cyberBreakdown');
+    if (errEl) errEl.innerHTML = `<div class="muted">program panel unavailable (${r.status}) — the cybersecurity workspace may not be provisioned yet</div>`;
+    return;
+  }
+  const p = await r.json();
+  if ($('cyberFleetRule')) $('cyberFleetRule').textContent = p.fleet_rule || '';
+
+  const bl = $('cyberBlockers');
+  if (bl) {
+    const rows = [];
+    if (!p.postal_address_present) rows.push('BLOCKER: sender postal address missing — all live delivery holds (never prints placeholders)');
+    if (!p.senders || !p.senders.length || !p.senders.some(s => s.enabled)) rows.push('BLOCKER: no enabled sender account in the cybersecurity workspace — nothing can dispatch');
+    Object.entries(p.release_blockers || {}).forEach(([cid, arr]) => arr.forEach(b => rows.push(b)));
+    if (p.program_paused) rows.push('Program is PAUSED by operator');
+    bl.innerHTML = rows.map(x => `<div class="cyber-blocker">${esc(x)}</div>`).join('');
+  }
+
+  const bd = $('cyberBreakdown');
+  if (bd) {
+    const br = p.exclusion_breakdown || {};
+    const total = {};
+    let html = '';
+    for (const bucket of ['eligible', 'excluded', 'held']) {
+      const entries = Object.entries(br[bucket] || {});
+      const sum = entries.reduce((a, [, n]) => a + n, 0);
+      html += `<div class="bd-row"><strong>${bucket}</strong><strong>${sum}</strong></div>`;
+      entries.slice(0, 8).forEach(([reason, n]) => {
+        html += `<div class="bd-row"><span class="muted" style="font-size:12px">${esc(reason)}</span><span>${n}</span></div>`;
+      });
+    }
+    bd.innerHTML = html || '<div class="muted">no audience records yet</div>';
+  }
+
+  const ph = $('cyberPhases');
+  if (ph) {
+    const ph2 = p.series_phases || {};
+    ph.innerHTML = Object.entries(ph2).map(([k, n]) => `<div class="bd-row"><span>${esc(k)}</span><strong>${n}</strong></div>`).join('') || '<div class="muted">no active series</div>';
+  }
+  const sd = $('cyberSenders');
+  if (sd) {
+    sd.innerHTML = (p.senders || []).map(s => `<div class="bd-row"><span>${esc(s.sender_email)}</span><span>${s.enabled ? 'enabled' : 'disabled'} · cap ${s.daily_limit ?? '?'}</span></div>`).join('');
+  }
+
+  const up = $('cyberUpcoming');
+  if (up) {
+    const rows = (p.upcoming || []).map(u => `<tr><td>${esc(u.legal_name || u.dot_number)}</td><td>${esc(u.arm)}</td><td>${esc(u.kind)} ${u.step_or_issue}</td><td>${esc(u.content_id)}</td><td class="${u.overdue_days > 0 ? 'overdue' : ''}">${esc(u.due)}${u.overdue_days > 0 ? ` (+${u.overdue_days}d)` : ''}</td></tr>`).join('');
+    up.innerHTML = rows ? `<table><tr><th>Business</th><th>Arm</th><th>Message</th><th>Content</th><th>Due</th></tr>${rows}</table>` : '<div class="muted">nothing due</div>';
+  }
+
+  const kp = $('cyberKpis');
+  if (kp) {
+    const k = p.kpis_by_arm || {};
+    const metrics = ['assigned_businesses', 'accepted_sends', 'interested_replies', 'score_requests', 'meetings', 'proposals', 'customers', 'bounces', 'complaints', 'optouts'];
+    let html = '<div class="kpi-row"><strong>metric</strong><strong>A</strong><strong>B</strong></div>';
+    metrics.forEach(m => {
+      const fmt = v => (v === null || v === undefined) ? '—' : v;
+      html += `<div class="kpi-row"><span>${m.replace(/_/g, ' ')}</span><span>${fmt((k.A || {})[m])}</span><span>${fmt((k.B || {})[m])}</span></div>`;
+    });
+    kp.innerHTML = html;
+  }
+
+  const ap = $('cyberApprovals');
+  if (ap) {
+    const labels = { c2a_forecast_verified: 'C2A: 2027 vendor forecast verified', c3_pricing_confirmed: 'C3A/B: illustrative pricing confirmed', c4_targets_confirmed: 'C4A: critical-incident targets confirmed' };
+    ap.innerHTML = Object.entries(labels).map(([key, label]) => {
+      const on = (p.content_approvals || {})[key];
+      return `<label style="display:block;padding:4px 0"><input type="checkbox" data-cyber-approval="${key}" ${on ? 'checked' : ''}> ${esc(label)}</label>`;
+    }).join('');
+    ap.querySelectorAll('[data-cyber-approval]').forEach(cb => cb.addEventListener('change', async () => {
+      await postJson('/api/cyber2027/approvals', { [cb.dataset.cyberApproval]: cb.checked });
+      showToast(cb.checked ? 'approval recorded — content unblocked' : 'approval withdrawn — content holds');
+      loadCyberPanel().catch(() => {});
+    }));
+  }
+
+  const pauseBtn = $('cyberPauseBtn');
+  if (pauseBtn && !pauseBtn._wired) {
+    pauseBtn._wired = true;
+    pauseBtn.addEventListener('click', async () => {
+      const cur = pauseBtn.dataset.paused === '1';
+      await postJson('/api/cyber2027/pause', { paused: !cur });
+      showToast(!cur ? 'program paused' : 'program resumed');
+      loadCyberPanel().catch(() => {});
+    });
+  }
+  if (pauseBtn) {
+    pauseBtn.dataset.paused = p.program_paused ? '1' : '0';
+    pauseBtn.textContent = p.program_paused ? 'Resume program' : 'Pause program';
+  }
+  const recBtn = $('cyberReconcileBtn');
+  if (recBtn && !recBtn._wired) {
+    recBtn._wired = true;
+    recBtn.addEventListener('click', async () => {
+      const res = await postJson('/api/cyber2027/reconcile', {});
+      showToast(`reconcile: ${res.series_processed} series processed`);
+      loadCyberPanel().catch(() => {});
+    });
+  }
+  const dryBtn = $('cyberDryRunBtn');
+  if (dryBtn && !dryBtn._wired) {
+    dryBtn._wired = true;
+    dryBtn.addEventListener('click', async () => {
+      const dots = ($('cyberDryRunInput').value || '').split(/\s+/).filter(Boolean);
+      const out = $('cyberDryRunOut');
+      if (!dots.length) { out.innerHTML = '<div class="muted">enter at least one DOT number</div>'; return; }
+      try {
+        const res = await postJson('/api/cyber2027/preview', { dot_numbers: dots });
+        const counts = res.counts || {};
+        let html = `<div class="bd-row"><strong>eligible ${counts.eligible || 0}</strong><strong>excluded ${counts.excluded || 0}</strong><strong>held ${counts.held || 0}</strong></div>`;
+        ['eligible', 'excluded', 'held'].forEach(bucket => {
+          (res[bucket] || []).slice(0, 20).forEach(x => {
+            html += `<div class="bd-row"><span>${esc(String(x.dot_number))} ${esc((x.legal_name || '').slice(0, 30))}${x.arm ? ' · arm ' + x.arm : ''}${x.fleet ? ' · ' + x.fleet + ' trucks' : ''}</span><span class="muted" style="font-size:12px">${esc((x.reasons || [bucket])[0] || '')}</span></div>`;
+          });
+        });
+        out.innerHTML = html;
+      } catch (e) { out.innerHTML = `<div class="muted">${esc(e.message)}</div>`; }
+    });
+  }
+}
 

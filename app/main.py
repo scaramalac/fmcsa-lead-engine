@@ -103,6 +103,11 @@ try:
     app.include_router(workspace_router)
 except Exception as _ws_exc:
     print("workspace api load error:", _ws_exc, flush=True)
+try:
+    from app.cyber2027_api import router as cyber2027_router
+    app.include_router(cyber2027_router)
+except Exception as _c27_exc:
+    print("cyber2027 api load error:", _c27_exc, flush=True)
 
 
 def enforce_secret_policy():
