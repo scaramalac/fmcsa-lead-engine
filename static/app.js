@@ -4058,12 +4058,36 @@ function appConfirm(message) {
 }
 
 // ── Tasks tab ──
+function wireTasksCalendarToggle() {
+  const btn = $('tasksCalToggle');
+  if (!btn || btn._wired) return;
+  btn._wired = true;
+  btn.onclick = () => {
+    const box = $('tasksCalBox');
+    const wrap = document.querySelector('#tasksView .table-wrap');
+    if (!box) return;
+    const showing = box.style.display !== 'none';
+    box.style.display = showing ? 'none' : 'block';
+    if (wrap) wrap.style.display = showing ? '' : 'none';
+    btn.textContent = showing ? 'Calendar' : 'Agenda';
+    if (!showing) loadTasksTab().catch(() => {});
+  };
+}
+
 async function loadTasksTab() {
   const body = $('tasksBody');
   if (!body) return;
   const wsQ = currentWorkspaceId() ? '?workspace=' + currentWorkspaceId() : '';
   const data = await fetchJson('/api/outreach/tasks' + wsQ);
   const rows = data.rows || [];
+  wireTasksCalendarToggle();
+  const calBox = $('tasksCalBox');
+  if (calBox && calBox.style.display !== 'none' && typeof renderCalendarView === 'function') {
+    calBox.innerHTML = '';
+    renderCalendarView(calBox, rows, {
+      onTaskClick: (t) => { if (t && t.dot_number) openDetail(t.dot_number); },
+    });
+  }
   const today0 = new Date().toISOString().slice(0, 10);
   tasksDueCount = rows.filter(t => t.due_date && t.due_date <= today0).length;
   setTabCount('tasksView', rows.length || 0);
