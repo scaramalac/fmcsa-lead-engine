@@ -864,7 +864,58 @@ function renderTemplateList(selectedId=null) {
     if (t) _guardedTemplateAction(() => selectTemplate(t));
   }));
   if (!selectedId && templates.length && !els.templateId.value) selectTemplate(templates[0]);
+  wireAbCompare();
 }
+// ── A/B head-to-head comparison (P24 surface — consumes /api/ses/ab-test) ──
+async function renderAbCompare() {
+  const panel = $('abComparePanel');
+  if (!panel) return;
+  const templates = (crmMeta.templates || []).filter(t => t.channel === 'email');
+  if (templates.length < 2) {
+    panel.innerHTML = '<div class="empty">Need at least two email templates to compare.</div>';
+    return;
+  }
+  const opts = templates.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
+  panel.innerHTML = `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    <select id="abSelA" aria-label="Variant A">${opts}</select>
+    <span class="muted">vs</span>
+    <select id="abSelB" aria-label="Variant B">${opts}</select>
+    <button id="abRunBtn" class="button secondary" type="button">Compare</button>
+    <span id="abStatus" class="muted" style="font-size:12px"></span></div>
+    <div id="abResult" style="margin-top:8px"></div>`;
+  if (templates[1]) $('abSelB').value = String(templates[1].id);
+  $('abRunBtn').onclick = async () => {
+    const a = Number($('abSelA').value), b = Number($('abSelB').value);
+    if (a === b) { $('abStatus').textContent = 'pick two different templates'; return; }
+    $('abStatus').textContent = 'comparing…';
+    try {
+      const r = await fetchJson(`/api/ses/ab-test?a=${a}&b=${b}`);
+      const name = (id) => esc((templates.find(t => Number(t.id) === id) || {}).name || id);
+      const VERDICTS = { a_wins: ['A wins', '#34d399'], b_wins: ['B wins', '#34d399'], inconclusive: ['inconclusive — keep gathering data', '#fbbf24'], insufficient_data: ['insufficient data (need 10+ sends each)', '#94a3b8'] };
+      const [vt, vc] = VERDICTS[r.verdict] || [r.verdict, '#94a3b8'];
+      const prob = r.prob_b_beats_a != null ? ` · P(B beats A) = ${(r.prob_b_beats_a * 100).toFixed(1)}%` : '';
+      const row = (label, val, color) => `<div style="display:flex;justify-content:space-between;gap:12px;padding:3px 0;font-size:13px;flex-wrap:wrap"><span class="muted">${label}</span><strong${color ? ` style="color:${color}"` : ''}>${val}</strong></div>`;
+      $('abResult').innerHTML = `<div style="margin-top:6px">
+        ${row('A — ' + name(r.a.template_id), `${r.a.sent} sent · ${r.a.replies} replies · ${r.a.rate}%`)}
+        ${row('B — ' + name(r.b.template_id), `${r.b.sent} sent · ${r.b.replies} replies · ${r.b.rate}%`)}
+        ${row('verdict', vt + prob, vc)}</div>`;
+      $('abStatus').textContent = '';
+    } catch (e) { $('abStatus').textContent = 'compare failed: ' + (e && e.message ? e.message : e); }
+  };
+}
+function wireAbCompare() {
+  const btn = $('abCompareBtn');
+  if (!btn || btn._wired) return;
+  btn._wired = true;
+  btn.onclick = () => {
+    const panel = $('abComparePanel');
+    if (!panel) return;
+    const open = panel.style.display !== 'none';
+    panel.style.display = open ? 'none' : 'block';
+    if (!open) renderAbCompare();
+  };
+}
+
 let _templateGuard = null;
 let _templateCleanSnapshot = '';
 function _templateEditorSnapshot() {

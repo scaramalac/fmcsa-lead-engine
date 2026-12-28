@@ -445,8 +445,9 @@
         <div class="crm-card">
           <div class="card-heading">
             <h3>Templates</h3>
-            <button id="newTemplateBtn" class="button secondary">New template</button>
+            <div><button id="abCompareBtn" class="button secondary" type="button">A/B compare</button> <button id="newTemplateBtn" class="button secondary">New template</button></div>
           </div>
+          <div id="abComparePanel" style="display:none;margin-bottom:10px"></div>
           <div id="templateList" class="item-list"></div>
           <div class="editor-form">
             <input type="hidden" id="templateId" aria-label="Template id" />
@@ -819,7 +820,7 @@
   <script src="/static/version_history.js?v=1"></script>
   <script src="/static/unsaved_guard.js?v=1"></script>
   <script src="/static/step_preview.js?v=1"></script><script src="/static/mobile_preview.js?v=2"></script><script src="/static/design_blocks.js?v=1"></script><script src="/static/audience_filter_panel.js?v=1"></script>
-  <script src="/static/app.js?v=112"></script>
+  <script src="/static/app.js?v=113"></script>
 
 </body>
 </html>
