@@ -2428,6 +2428,12 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "CREATE TABLE IF NOT EXISTS campaigns(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, objective TEXT, statuses_include TEXT, statuses_exclude TEXT, min_fit TEXT, sequence_id INTEGER, enrollment_limit INTEGER, send_schedule TEXT, owner TEXT, active INTEGER DEFAULT 1, version INTEGER DEFAULT 1, created_at TEXT, updated_at TEXT)",
         "ALTER TABLE outreach_leads ADD COLUMN campaign_id INTEGER",
         "ALTER TABLE replies ADD COLUMN responded_at TEXT",
+        "ALTER TABLE replies ADD COLUMN drafted_reply TEXT",
+        "ALTER TABLE replies ADD COLUMN resolved_at TEXT",
+        "ALTER TABLE replies ADD COLUMN resolved_by TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE replies ADD COLUMN resolution_type TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE replies ADD COLUMN resolution_note TEXT NOT NULL DEFAULT ''",
+        "CREATE INDEX IF NOT EXISTS idx_replies_resolved_at ON replies(resolved_at)",
                 "ALTER TABLE replies ADD COLUMN worked_at TEXT",
         "ALTER TABLE outreach_leads ADD COLUMN duplicate_of TEXT",
         "ALTER TABLE sent_messages ADD COLUMN ooo_at TEXT",
@@ -8964,6 +8970,7 @@ def classify_reply(payload: dict[str, Any]):
         raise HTTPException(status_code=400, detail="classification must be positive, negative, not_interested, or wrong_person")
     conn = connect()
     try:
+        _ensure_schema(conn)
         ensure_fmcsa_attached(conn)
         reply = conn.execute("SELECT * FROM replies WHERE id=?", (reply_id,)).fetchone()
         if not reply:
@@ -8973,6 +8980,13 @@ def classify_reply(payload: dict[str, Any]):
         # classification flip invalidates any existing AI draft — a draft written for
         # 'not interested' is wrong-and-dangerous prefilled under 'positive' (nancy dec 23).
         conn.execute("UPDATE replies SET classification=?, drafted_reply=NULL WHERE id=?", (classification, reply_id))
+        # narrow auto-resolve: terminal disinterest classifications close the thread
+        # (first-resolution-wins — never overwrite an existing resolution timestamp)
+        if classification in ("not_interested", "wrong_person"):
+            conn.execute(
+                "UPDATE replies SET resolved_at=coalesce(resolved_at,?), resolved_by=CASE WHEN resolved_at IS NULL THEN ? ELSE resolved_by END, resolution_type=CASE WHEN resolved_at IS NULL THEN ? ELSE resolution_type END WHERE id=?",
+                (ts, "operator", classification, reply_id),
+            )
         lead = conn.execute("SELECT * FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
         enrolled = None
         branch_name = ""
@@ -9047,6 +9061,74 @@ def classify_reply(payload: dict[str, Any]):
                 pass
         conn.commit()
         return {"ok": True, "classification": classification, "enrolled_sequence_id": enrolled, "enrolled_sequence_name": branch_name}
+    finally:
+        conn.close()
+
+
+_RESOLUTION_TYPES = {"resolved", "no_action", "dnc", "not_interested", "wrong_person"}
+
+
+def _resolve_actor(request) -> str:
+    try:
+        from app.google_auth import current_email
+        return (current_email(request) or "").lower()
+    except Exception:
+        return ""
+
+
+@router.post("/api/ses/replies/{reply_id}/resolve")
+def resolve_reply(reply_id: int, request: Request, payload: dict[str, Any]):
+    """Explicit operator resolution — the thread-closing event. First resolution
+    wins: repeated resolves never move the original timestamp (SLA truth)."""
+    email = _resolve_actor(request)
+    if not email:
+        raise HTTPException(status_code=401, detail="authentication required")
+    resolution = (payload.get("resolution") or "resolved").strip().lower()
+    if resolution not in _RESOLUTION_TYPES:
+        raise HTTPException(status_code=400, detail=f"resolution must be one of {sorted(_RESOLUTION_TYPES)}")
+    note = (payload.get("note") or "").strip()[:500]
+    conn = connect()
+    _ensure_schema(conn)
+    try:
+        reply = conn.execute("SELECT id, resolved_at FROM replies WHERE id=?", (reply_id,)).fetchone()
+        if not reply:
+            raise HTTPException(status_code=404, detail="Reply not found")
+        ts = now_iso()
+        conn.execute(
+            """UPDATE replies SET
+               resolved_at=coalesce(resolved_at,?),
+               resolved_by=CASE WHEN resolved_at IS NULL THEN ? ELSE resolved_by END,
+               resolution_type=CASE WHEN resolved_at IS NULL THEN ? ELSE resolution_type END,
+               resolution_note=CASE WHEN resolved_at IS NULL THEN ? ELSE resolution_note END
+               WHERE id=?""",
+            (ts, email, resolution, note, reply_id),
+        )
+        conn.commit()
+        row = conn.execute("SELECT id, resolved_at, resolved_by, resolution_type, resolution_note FROM replies WHERE id=?", (reply_id,)).fetchone()
+        return dict(row)
+    finally:
+        conn.close()
+
+
+@router.post("/api/ses/replies/{reply_id}/reopen")
+def reopen_reply(reply_id: int, request: Request):
+    """Reopen a resolved thread — clears the resolution markers. The original
+    resolved_at is not preserved per design (reopen means the resolution was wrong)."""
+    email = _resolve_actor(request)
+    if not email:
+        raise HTTPException(status_code=401, detail="authentication required")
+    conn = connect()
+    _ensure_schema(conn)
+    try:
+        reply = conn.execute("SELECT id, resolved_at FROM replies WHERE id=?", (reply_id,)).fetchone()
+        if not reply:
+            raise HTTPException(status_code=404, detail="Reply not found")
+        conn.execute(
+            "UPDATE replies SET resolved_at=NULL, resolved_by='', resolution_type='', resolution_note='' WHERE id=?",
+            (reply_id,),
+        )
+        conn.commit()
+        return {"ok": True, "id": reply_id, "resolved_at": None}
     finally:
         conn.close()
 
@@ -9943,6 +10025,42 @@ def operations_overview(workspace: str = ""):
                 if deltas:
                     deltas.sort()
                     kpi["positive_median_response_hours"] = round(deltas[len(deltas) // 2], 1)
+        except Exception:
+            pass
+        # resolution SLA (P22): resolution is the thread-closing event, distinct from
+        # first response. unresolved = no resolved_at; aging measured from inbound created_at.
+        try:
+            unresolved = conn.execute(
+                "SELECT count(*) c, min(created_at) oldest FROM replies WHERE resolved_at IS NULL OR resolved_at=''"
+            ).fetchone()
+            kpi["unresolved_replies"] = int(unresolved["c"] or 0)
+            pos_unresolved = conn.execute(
+                "SELECT count(*) c FROM replies WHERE classification LIKE 'positive%' AND (resolved_at IS NULL OR resolved_at='')"
+            ).fetchone()
+            kpi["positive_unresolved"] = int(pos_unresolved["c"] or 0)
+            if unresolved["oldest"]:
+                try:
+                    from datetime import datetime as _dt
+                    oldest_dt = _dt.fromisoformat(unresolved["oldest"].replace("Z", "").split("+")[0])
+                    kpi["oldest_unresolved_hours"] = round((datetime.utcnow() - oldest_dt).total_seconds() / 3600, 1)
+                except Exception:
+                    pass
+            rows_res = conn.execute(
+                "SELECT created_at, resolved_at FROM replies WHERE resolved_at IS NOT NULL AND resolved_at != ''"
+            ).fetchall()
+            if rows_res:
+                deltas = []
+                for r in rows_res:
+                    try:
+                        from datetime import datetime as _dt
+                        c = _dt.fromisoformat((r["created_at"] or "").replace("Z", "").split("+")[0])
+                        w = _dt.fromisoformat((r["resolved_at"] or "").replace("Z", "").split("+")[0])
+                        deltas.append((w - c).total_seconds() / 3600)
+                    except Exception:
+                        pass
+                if deltas:
+                    deltas.sort()
+                    kpi["median_resolution_hours"] = round(deltas[len(deltas) // 2], 1)
         except Exception:
             pass
         # unit economics (spec phase 14): cost per funnel outcome. cost basis is operator-editable

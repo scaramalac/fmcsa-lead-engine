@@ -3334,6 +3334,20 @@ window._wsDuplicateCampaign = async function(id) {
           + (med != null ? ' · <span style="color:var(--text-secondary,#888)">median response ' + med + 'h</span>' : '')
           + '</div>';
       }
+      if (k.unresolved_replies != null) {
+        const ur = k.unresolved_replies || 0;
+        const pur = k.positive_unresolved || 0;
+        const ouh = k.oldest_unresolved_hours;
+        const mrh = k.median_resolution_hours;
+        const urColor = pur > 0 ? 'var(--danger,#c62828)' : 'var(--text-secondary,#888)';
+        slaHtml += '<div style="font-size:12px;margin-top:4px">'
+          + '<span style="font-weight:600">resolution:</span> '
+          + '<span style="color:' + urColor + ';font-weight:600">' + ur + ' unresolved</span>'
+          + (pur > 0 ? ' <span style="color:var(--danger,#c62828)">(' + pur + ' positive)</span>' : '')
+          + (ur > 0 && ouh != null ? ' <span style="color:var(--text-secondary,#888)">oldest open ' + ouh + 'h</span>' : '')
+          + (mrh != null ? ' · <span style="color:var(--text-secondary,#888)">median resolution ' + mrh + 'h</span>' : '')
+          + '</div>';
+      }
       if (k.bounce_reasons_30d && Object.keys(k.bounce_reasons_30d).length) {
         const parts = Object.entries(k.bounce_reasons_30d).sort((a,b) => b[1]-a[1]).map(([r, n]) => r + ' ×' + n);
         slaHtml += '<div style="font-size:12px;margin-top:4px"><span style="font-weight:600">bounce reasons (30d):</span> <span style="color:var(--text-secondary,#888)">' + parts.join(' · ') + '</span></div>';
@@ -3731,7 +3745,7 @@ async function renderInboxList() {
     return `<div class="inbox-item${inboxSelected === r.id ? ' sel' : ''}" data-id="${r.id}">
       <div class="inbox-item-top"><strong>${esc(r.company_name || r.sender)}</strong>${r.positive_unworked ? '<span class="inbox-hot">HOT</span>' : ''}${ageTxt}</div>
       <div class="inbox-item-sub">${esc((r.snippet || '').slice(0, 70))}</div>
-      <div class="inbox-item-meta">${esc(fmtCT(r.created_at, true))} ${clsBadge} ${slaBadge}</div>
+      <div class="inbox-item-meta">${esc(fmtCT(r.created_at, true))} ${clsBadge} ${slaBadge}${r.resolved_at ? ' <span class="inbox-cls" style="background:#1f2937;color:#9ca3af" title="Thread resolved">resolved</span>' : ''}</div>
     </div>`;
   }).join('');
   list.querySelectorAll('.inbox-item').forEach(el => el.addEventListener('click', () => selectInboxThread(Number(el.dataset.id))));
@@ -3763,7 +3777,8 @@ async function selectInboxThread(id, skipListRefresh) {
   const oooBar = isOoo ? `<div class="ooo-bar">Out of office — funnel paused${r.paused_until ? ' until <strong>' + esc(String(r.paused_until).slice(0, 10)) + '</strong>' : ''}. <button class="button secondary small" id="oooResumeBtn" type="button">Resume now</button> <button class="button secondary small danger" id="oooStopBtn" type="button">Stop funnel</button></div>` : '';
 
   thread.innerHTML = `<button class="inbox-back" onclick="document.body.classList.remove('inbox-thread-open')">&larr; Back to inbox</button>
-    <div class="thread-head"><strong>${esc(r.subject || '(no subject)')}</strong><div class="muted">${esc(r.sender)}${r.company_name ? ' · ' + esc(r.company_name) : ''}</div></div>
+    <div class="thread-head"><strong>${esc(r.subject || '(no subject)')}</strong><div class="muted">${esc(r.sender)}${r.company_name ? ' · ' + esc(r.company_name) : ''}</div>
+    <div class="muted" style="font-size:12px;margin-top:2px">${r.resolved_at ? '<span style="color:#34d399">Resolved</span> ' + esc((r.resolution_type || '').replace(/_/g, ' ')) + ' · ' + esc(fmtCT(r.resolved_at, true) || '') + (r.resolved_by ? ' · ' + esc(r.resolved_by) : '') : (r.responded_at ? '<span style="color:#60a5fa">Replied</span> · open' : '<span style="color:#fbbf24">Unreplied</span> · open')} · received ${esc(fmtCT(r.created_at, true) || '')}</div></div>
     ${oooBar}
     <div class="thread-scroll">${convoHtml}</div>
     <div class="thread-actions">
@@ -3771,6 +3786,7 @@ async function selectInboxThread(id, skipListRefresh) {
       <button class="button secondary inbox-cls-btn" data-cls="negative">Negative</button>
       <button class="button secondary inbox-cls-btn" data-cls="not_interested">Not interested</button>
       <button class="button secondary inbox-cls-btn" data-cls="wrong_person">Wrong person</button>
+      ${r.resolved_at ? '<button class="button secondary" id="threadReopenBtn" type="button">Reopen</button>' : '<button class="button secondary" id="threadResolveBtn" type="button" style="color:#34d399">Resolve</button>'}
       <button class="button secondary" id="threadDraftBtn" type="button">AI draft</button>
       ${r.dot_number ? `<button class="button secondary" id="threadTaskBtn" type="button">+ Task</button>` : ''}
       ${r.dot_number ? `<button class="button secondary" id="threadOpenLeadBtn" type="button">Open lead</button>` : ''}
@@ -3846,6 +3862,24 @@ async function selectInboxThread(id, skipListRefresh) {
     });
   }
 
+  $('threadResolveBtn')?.addEventListener('click', async () => {
+    $('threadResolveBtn').disabled = true;
+    try {
+      await postJson(`/api/ses/replies/${id}/resolve`, {resolution: 'resolved'});
+      showToast('Thread resolved');
+      await loadInbox();
+      selectInboxThread(id, true).catch(() => {});
+    } catch (e) { showError(e.message); $('threadResolveBtn').disabled = false; }
+  });
+  $('threadReopenBtn')?.addEventListener('click', async () => {
+    $('threadReopenBtn').disabled = true;
+    try {
+      await postJson(`/api/ses/replies/${id}/reopen`, {});
+      showToast('Thread reopened');
+      await loadInbox();
+      selectInboxThread(id, true).catch(() => {});
+    } catch (e) { showError(e.message); $('threadReopenBtn').disabled = false; }
+  });
   thread.querySelectorAll('.inbox-cls-btn').forEach(btn => btn.addEventListener('click', async () => {
     btn.disabled = true;
     try {
