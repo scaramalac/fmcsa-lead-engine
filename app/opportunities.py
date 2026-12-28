@@ -207,6 +207,9 @@ def update_opportunity_fields(
     value_cents: int | None = None,
     notes: str | None = None,
 ) -> dict[str, Any]:
+    row = conn.execute("SELECT stage FROM opportunities WHERE id=?", (opportunity_id,)).fetchone()
+    if row and row[0] in ("won", "lost"):
+        raise ValueError("terminal deals are immutable")
     conn.execute(
         "UPDATE opportunities SET value_cents=COALESCE(?, value_cents), notes=COALESCE(?, notes), updated_at=? WHERE id=?",
         (value_cents, notes, _now_iso(), opportunity_id),
