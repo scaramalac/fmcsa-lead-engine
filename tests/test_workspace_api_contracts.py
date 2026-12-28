@@ -156,10 +156,11 @@ def test_outbox_envelope_stable(env):
     r = client.get(f"/api/outbox?workspace={tp}")
     assert r.status_code == 200
     body = r.json()
-    assert set(body.keys()) == {"workspace_id", "sent_today", "counts", "upcoming"}
+    assert set(body.keys()) == {"workspace_id", "sent_today", "counts", "upcoming", "uncertain"}
     assert body["workspace_id"] == tp
     assert isinstance(body["sent_today"], int)
     assert body["counts"].get("pending") == 1
+    assert isinstance(body["uncertain"], list)
     row = body["upcoming"][0]
     for key in ("id", "dot_number", "recipient", "subject", "status", "scheduled_at", "attempts", "step_order", "campaign_id", "error", "campaign_name", "lifecycle"):
         assert key in row
