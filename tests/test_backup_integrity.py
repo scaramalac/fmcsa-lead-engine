@@ -71,8 +71,6 @@ def test_backup_roundtrip_preserves_row_counts_all_tables(tmp_path, monkeypatch)
     backup_dir = tmp_path / "backups"
     monkeypatch.setattr(backup_mod, "DATA", src_path)
     monkeypatch.setattr(backup_mod, "BKDIR", backup_dir)
-    monkeypatch.setattr(backup_mod, "DOCS_DIR", tmp_path / "lead_documents")
-    monkeypatch.setattr(backup_mod, "LEADS_DB", tmp_path / "fmcsa_leads.db")
     monkeypatch.setattr(backup_mod, "BUCKET", "test-bucket")
     # force S3 path to fail fast but local backup is already written
     monkeypatch.setitem(sys.modules, "boto3", None)
@@ -145,8 +143,6 @@ def test_backup_during_uncommitted_wal_captures_consistent_state(tmp_path, monke
     backup_dir = tmp_path / "backups"
     monkeypatch.setattr(backup_mod, "DATA", src_path)
     monkeypatch.setattr(backup_mod, "BKDIR", backup_dir)
-    monkeypatch.setattr(backup_mod, "DOCS_DIR", tmp_path / "lead_documents")
-    monkeypatch.setattr(backup_mod, "LEADS_DB", tmp_path / "fmcsa_leads.db")
     monkeypatch.setattr(backup_mod, "BUCKET", "test-bucket")
     monkeypatch.setitem(sys.modules, "boto3", None)
 
