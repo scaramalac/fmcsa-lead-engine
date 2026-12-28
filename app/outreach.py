@@ -2221,7 +2221,7 @@ def create_opportunity_endpoint(request: Request, payload: dict[str, Any]):
         raise HTTPException(status_code=400, detail="dot_number required")
     conn = connect()
     try:
-        _opp_enforce(conn, workspace_id, email, "viewer")
+        _opp_enforce(conn, workspace_id, email, "recruiter")
         ensure_opportunities_schema(conn)
         try:
             opp_id = create_opportunity(
@@ -2286,7 +2286,7 @@ def transition_opportunity_endpoint(opportunity_id: int, request: Request, paylo
         row = conn.execute("SELECT workspace_id FROM opportunities WHERE id=?", (opportunity_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="opportunity not found")
-        _opp_enforce(conn, int(row[0]), email, "viewer")
+        _opp_enforce(conn, int(row[0]), email, "recruiter")
         try:
             updated = transition_opportunity_db(conn, opportunity_id, to_stage, close_reason=(payload.get("close_reason") or "").strip()[:500] or None, actor_email=email)
         except ValueError as exc:
@@ -2345,7 +2345,7 @@ def update_opportunity_endpoint(opportunity_id: int, request: Request, payload: 
         row = conn.execute("SELECT workspace_id FROM opportunities WHERE id=?", (opportunity_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="opportunity not found")
-        _opp_enforce(conn, int(row[0]), email, "viewer")
+        _opp_enforce(conn, int(row[0]), email, "recruiter")
         try:
             return update_opportunity_fields(
                 conn,
