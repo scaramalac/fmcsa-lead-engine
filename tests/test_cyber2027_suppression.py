@@ -46,6 +46,7 @@ def conn():
         id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT, reason TEXT, active INTEGER DEFAULT 1, created_at TEXT)""")
     db.execute("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '', updated_at TEXT)")
     db.execute("INSERT INTO settings(key,value) VALUES('postal_address','123 Test Ave, Dallas TX 75001')")
+    db.execute("INSERT INTO settings(key,value) VALUES('public_base_url','https://portal.example.org')")
     db.execute("INSERT INTO settings(key,value) VALUES('cyber2027_content_approvals','{\"c2a_forecast_verified\":true,\"c3_pricing_confirmed\":true,\"c4_targets_confirmed\":true}')")
     c27.ensure_cyber2027_schema(db)
     yield db
@@ -69,7 +70,7 @@ def _lead(**kw):
         "docket_number": "MC123",
         "carrier_operation": "Interstate common carrier",
         "authority_status": "A",
-        "classdef": "A",
+        "classdef": "AUTHORIZED FOR HIRE - PROPERTY",
         "mcs150_date": "2025-01-15",
         "mcs150_mileage": "500000",
         "safety_rating": "Satisfactory",
