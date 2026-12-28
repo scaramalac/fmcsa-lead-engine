@@ -249,3 +249,33 @@ def test_terminal_deal_immutable_server_side(env):
     r = client.patch(f"/api/opportunities/{opp2}", json={"value_cents": 20000})
     assert r.status_code == 200, r.text
     assert client.get(f"/api/opportunities/{opp2}").json()["value_cents"] == 20000
+
+
+def test_viewer_cannot_mutate_but_can_read(env, monkeypatch):
+    """OC-5 deferred finding: mutating opportunity endpoints enforced only viewer role.
+    Create/transition/patch now require recruiter; reads stay viewer-accessible."""
+    import sqlite3 as sql
+    client, db = env
+    ws1 = _ws1(env)
+    conn = sql.connect(db)
+    conn.execute(
+        "INSERT OR IGNORE INTO workspace_memberships(workspace_id,user_email,role,created_at) VALUES(?,?,?,?)",
+        (ws1, "viewer@example.com", "viewer", "2026-01-01T00:00:00"))
+    conn.commit()
+    conn.close()
+    # owner seeds a deal first
+    r = client.post("/api/opportunities", json={"workspace_id": ws1, "dot_number": "77701", "value_cents": 5000})
+    assert r.status_code == 200
+    opp_id = r.json()["id"]
+    # switch actor to viewer
+    import app.google_auth as ga
+    monkeypatch.setattr(ga, "current_email", lambda req: "viewer@example.com")
+    r = client.post("/api/opportunities", json={"workspace_id": ws1, "dot_number": "77702"})
+    assert r.status_code == 403, r.text
+    r = client.post(f"/api/opportunities/{opp_id}/transition", json={"to_stage": "qualified"})
+    assert r.status_code == 403, r.text
+    r = client.patch(f"/api/opportunities/{opp_id}", json={"value_cents": 1})
+    assert r.status_code == 403, r.text
+    # reads still work for viewer
+    assert client.get(f"/api/opportunities/{opp_id}").status_code == 200
+    assert client.get(f"/api/opportunities?workspace_id={ws1}").status_code == 200
