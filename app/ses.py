@@ -3940,6 +3940,14 @@ def dispatch_decision(conn, recipient: str = "", dot_number: str = "", is_first_
     and immediately before provider handoff. Returns allow/rule/reason/next_eligible."""
     recipient = (recipient or "").strip().lower()
     settings = ses_settings(conn)
+    if when is None:
+        # policy time comes from the clock abstraction, not a raw datetime.now — production
+        # behavior identical (real clock), but tests can pin determinism at one source
+        try:
+            from app.clock import now_utc as _clock_now
+            when = _clock_now()
+        except Exception:
+            when = None
     # 1. global emergency stop — no marketing submissions from any entry point
     if (settings.get("sending_paused") or "0") in ("1", "true", "yes", "on"):
         return {"allow": False, "rule": "global_pause", "reason": "global sending pause is active", "next_eligible": None}
