@@ -97,3 +97,69 @@ def test_preview_requires_dots(env):
     client, _ = env
     r = client.post("/api/cyber2027/preview", json={"dot_numbers": []})
     assert r.status_code == 422
+
+
+def _registry(tmp_path, monkeypatch, rows):
+    """Synthetic fmcsa registry with controlled fleet evidence."""
+    reg_path = str(tmp_path / "fmcsa.db")
+    reg = sqlite3.connect(reg_path)
+    reg.execute(
+        "CREATE TABLE leads (dot_number TEXT, legal_name TEXT, email_address TEXT, truck_units INTEGER,"
+        " power_units INTEGER, usdot_status TEXT, carrier_operation TEXT, authority_status TEXT,"
+        " authority_type TEXT, cargo_types TEXT, mcs150_date TEXT, phy_state TEXT, phy_country TEXT, classdef TEXT)"
+    )
+    for r in rows:
+        reg.execute("INSERT INTO leads VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", r)
+    reg.commit()
+    reg.close()
+    monkeypatch.setenv("FMCSA_DB_PATH", reg_path)
+
+
+def test_direct_api_cannot_lower_the_50(env, tmp_path, monkeypatch):
+    """Spec proof: a direct API caller supplying doctored fleet numbers in the payload
+    cannot enroll a sub-50 carrier — eligibility reads registry evidence only."""
+    client, _ = env
+    _registry(tmp_path, monkeypatch, [
+        ("555001", "Small Carrier LLC", "small@example.org", 20, 20, "active", "interstate",
+         "active", "common", "general freight", "2026-06-01", "IL", "US", "AUTHORIZED FOR HIRE - PROPERTY"),
+    ])
+    r = client.post("/api/cyber2027/enroll", json={
+        "dot_number": "555001",
+        "permission_evidence": "signed engagement letter 2026-12-27",
+        "truck_units": 99, "power_units": 99, "fleet_override": 99, "force": True,
+    })
+    assert r.status_code == 200, r.text[:300]
+    body = r.json()
+    assert body.get("outcome") in ("excluded", "held"), body
+    assert "series_id" not in body or body.get("series_id") is None
+
+
+def test_eligible_50_truck_carrier_enrolls_with_evidence(env, tmp_path, monkeypatch):
+    """Positive control: a genuinely eligible carrier WITH documented permission enrolls."""
+    client, _ = env
+    _registry(tmp_path, monkeypatch, [
+        ("555002", "Big Carrier LLC", "big@example.org", 55, 60, "active", "interstate",
+         "active", "common", "general freight", "2026-06-01", "IL", "US", "AUTHORIZED FOR HIRE - PROPERTY"),
+    ])
+    r = client.post("/api/cyber2027/enroll", json={
+        "dot_number": "555002",
+        "permission_evidence": "signed engagement letter 2026-12-27",
+    })
+    assert r.status_code == 200, r.text[:300]
+    assert r.json().get("outcome") == "enrolled", r.json()
+
+
+def test_enroll_without_permission_evidence_refused(env, tmp_path, monkeypatch):
+    """Never create permission from silence: even an eligible carrier cannot enroll
+    without documented explicit permission evidence."""
+    client, _ = env
+    _registry(tmp_path, monkeypatch, [
+        ("555003", "Big Carrier 2 LLC", "big2@example.org", 55, 60, "active", "interstate",
+         "active", "common", "general freight", "2026-06-01", "IL", "US", "AUTHORIZED FOR HIRE - PROPERTY"),
+    ])
+    for evidence in ("", "   ", None):
+        payload = {"dot_number": "555003", "permission_evidence": evidence}
+        r = client.post("/api/cyber2027/enroll", json=payload)
+        body = r.json()
+        assert r.status_code in (200, 422), r.text[:200]
+        assert body.get("outcome") != "enrolled", f"enrolled with evidence={evidence!r}: {body}"

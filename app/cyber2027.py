@@ -252,18 +252,29 @@ def evaluate_eligibility(lead: dict[str, Any], on_date: date | None = None) -> d
     elif usdot_status not in ("active", "a"):
         reasons.append(f"excluded: USDOT status {usdot_status} (inactive/pending/revoked/suspended)")
 
+    # Operation evidence: classdef is the FMCSA carrier classification string
+    # ("AUTHORIZED FOR HIRE - PROPERTY", "PRIVATE - PASSENGER", ...). carrier_operation
+    # is the interstate/intrastate field — never freight/passenger proof by itself.
+    classdef = (lead.get("classdef") or "").strip().lower()
     carrier_op = (lead.get("carrier_operation") or "").strip().lower()
+    cargo = (lead.get("cargo_types") or "").strip().lower()
+    evidence["classdef"] = classdef or None
     evidence["carrier_operation"] = carrier_op or None
-    passenger_only = bool(carrier_op) and "passenger" in carrier_op and "property" not in carrier_op and "cargo" not in carrier_op
-    if passenger_only:
+    op_text = " ".join(p for p in (classdef, carrier_op) if p)
+    freight_words = ("property", "cargo", "freight", "intermodal", "household goods", "general freight")
+    has_freight = any(k in op_text for k in freight_words) or any(
+        k in cargo for k in ("general freight", "property", "flatbed", "reefer", "dry van", "intermodal")
+    )
+    has_passenger = "passenger" in op_text or "passengers" in cargo
+    brokerage_only = ("broker" in op_text or "forwarder" in op_text) and not has_freight
+    if brokerage_only:
+        reasons.append("excluded: brokerage/forwarding-only — no carrier operation")
+    elif has_passenger and not has_freight:
         reasons.append("excluded: passenger-only operation")
-    elif carrier_op and not any(k in carrier_op for k in ("property", "cargo", "freight", "intermodal", "carrier")):
-        if "broker" in carrier_op or "forwarder" in carrier_op:
-            reasons.append(f"excluded: {carrier_op}-only — no carrier operation")
-        else:
-            reasons.append(f"held: carrier operation type unclear ({carrier_op})")
-    elif not carrier_op:
+    elif not op_text and not cargo:
         reasons.append("held: carrier operation type unknown")
+    elif not has_freight:
+        reasons.append(f"held: freight operation unverifiable (classdef={classdef or '—'})")
 
     auth_status = (lead.get("authority_status") or "").strip().lower()
     auth_type = (lead.get("authority_type") or "").strip().lower()
