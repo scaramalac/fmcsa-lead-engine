@@ -285,3 +285,61 @@ def test_corrupted_series_evidence_holds_that_series_without_killing_pass(conn):
                                eligibility_lookup=lambda c, d: _lead(dot_number=d))
     assert len(traces) == 1
     assert any("corrupted" in a or "HELD" in a for a in traces[0]["actions"]), traces
+
+
+def test_anchor_table_exhaustive_29_30_31_never_skips_month():
+    """Adversarial: anchors on the 29th/30th/31st across all 12 months of 2027-2028 —
+    clamping must never skip a month or land in the wrong one."""
+    for month in range(1, 13):
+        for day in (29, 30, 31):
+            try:
+                anchor = date(2027, month, day)
+            except ValueError:
+                continue
+            prev = anchor
+            for issue in range(2, 13):
+                due = c27.newsletter_due_date(anchor, issue)
+                # month advances exactly one per issue
+                expected_month = (anchor.month - 1 + (issue - 1)) % 12 + 1
+                expected_year = 2027 + (anchor.month - 1 + (issue - 1)) // 12
+                assert (due.year, due.month) == (expected_year, expected_month), \
+                    f"anchor {anchor} issue {issue}: {(due.year, due.month)} != {(expected_year, expected_month)}"
+                assert due > prev or (due.month != prev.month), f"anchor {anchor} issue {issue} did not advance"
+                # never lands beyond the month's real length
+                import calendar
+                assert 1 <= due.day <= calendar.monthrange(due.year, due.month)[1]
+                prev = due
+
+
+def test_reconcile_twice_after_fourth_acceptance_never_double_enqueues_nl1(conn):
+    """Continuation atomicity: reconcile twice in a row after the 4th acceptance —
+    exactly one NL1 queue row may ever exist."""
+    bid = _enroll_active(conn)
+    for step, day in [(1, 5), (2, 10), (3, 17), (4, 26)]:
+        lid = c27.logical_id_for(bid, "i", step)
+        _accept(conn, lid, datetime(2027, 1, day, 15, tzinfo=UTC))
+    # run reconcile repeatedly at and after the NL1 due moment (14 days after 4th acceptance)
+    nl1_lid = c27.logical_id_for(bid, "n", 1)
+    for hour in (0, 1, 2, 5, 30):
+        _run(conn, bid, datetime(2027, 2, 9, 15, tzinfo=UTC) + timedelta(hours=hour))
+    c = conn.execute("SELECT count(*) c FROM send_queue WHERE logical_id=?", (nl1_lid,)).fetchone()["c"]
+    assert c == 1, f"NL1 enqueued {c} times — continuation not atomic"
+
+
+def test_out_of_order_acceptance_evidence_halts_series(conn):
+    """Evidence corruption: step-4 acceptance timestamped BEFORE step-3 must hold the
+    series for manual review — never silently advance on corrupted evidence."""
+    bid = _enroll_active(conn)
+    _accept(conn, c27.logical_id_for(bid, "i", 1), datetime(2027, 1, 5, 15, tzinfo=UTC))
+    _accept(conn, c27.logical_id_for(bid, "i", 2), datetime(2027, 1, 10, 15, tzinfo=UTC))
+    # corruption: 4 accepted BEFORE 3
+    _accept(conn, c27.logical_id_for(bid, "i", 4), datetime(2027, 1, 20, 15, tzinfo=UTC))
+    _accept(conn, c27.logical_id_for(bid, "i", 3), datetime(2027, 1, 25, 15, tzinfo=UTC))
+    traces = _run(conn, bid, datetime(2027, 1, 26, 15, tzinfo=UTC))
+    s = _series(conn, bid)
+    assert s["phase"] == "stopped" and "out of order" in (s["stopped_reason"] or ""), dict(s)
+    # and nothing further is ever enqueued
+    before = conn.execute("SELECT count(*) c FROM send_queue").fetchone()["c"]
+    _run(conn, bid, datetime(2027, 3, 1, 15, tzinfo=UTC))
+    after = conn.execute("SELECT count(*) c FROM send_queue").fetchone()["c"]
+    assert after == before, "corrupted series kept enqueuing"
