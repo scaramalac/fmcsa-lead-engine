@@ -16,6 +16,17 @@ from app.outreach import render_text, spintax, connect, init_outreach_db, now_is
 from app import ses as ses_mod
 
 
+def _read_repo_text(*relpath):
+    """Read a repo file for scanning: UTF-8 decode and newlines normalized to \\n.
+
+    Windows checkouts are CRLF (core.autocrlf) and the locale codec is cp1252;
+    neither may change what an adversarial scan sees, so scans read every source
+    file through this helper instead of a bare open()."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, *relpath), encoding="utf-8", newline="") as fh:
+        return fh.read().replace("\r\n", "\n").replace("\r", "\n")
+
+
 @pytest.fixture()
 def conn(tmp_path, monkeypatch):
     dbp = tmp_path / "outreach.db"
@@ -504,7 +515,7 @@ def test_click_whitespace_control_prefixes_blocked():
 # ---------- Item 5: reply-viewer XSS ----------
 
 def test_reply_rendering_uses_escaping_everywhere():
-    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static", "app.js")).read()
+    src = _read_repo_text("static", "app.js")
     # the esc() helper must exist and escape the five critical chars
     i = src.find("function esc(")
     seg = src[i:i + 300]
@@ -526,7 +537,7 @@ def test_reply_rendering_uses_escaping_everywhere():
 
 
 def test_no_innerhtml_of_raw_reply_anywhere():
-    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static", "app.js")).read()
+    src = _read_repo_text("static", "app.js")
     import re as _re
     # find any innerHTML interpolation embedding r.body / m.body raw
     bad = []
@@ -750,7 +761,7 @@ def test_item1_inbound_lead_no_send_until_operator_enrolls(conn, monkeypatch):
     ox._inbound_rate.clear()
     req = FakeReq({"name": "Test Driver", "phone": "555-0100", "email": "brandnew@example.com",
                    "equipment": "flatbed", "authority": "own", "message": "", "website": ""})
-    resp = asyncio.get_event_loop().run_until_complete(ox.create_inbound_lead(req))
+    resp = asyncio.run(ox.create_inbound_lead(req))
     assert resp.get("ok") is True
     lead_id = resp["id"]
 
@@ -762,7 +773,7 @@ def test_item1_inbound_lead_no_send_until_operator_enrolls(conn, monkeypatch):
     # honeypot empty variant — second fresh submission also must not send
     ox._inbound_rate.clear()
     req2 = FakeReq({"name": "Driver Two", "phone": "555-0101", "email": "brandnew2@example.com", "website": ""})
-    resp2 = asyncio.get_event_loop().run_until_complete(ox.create_inbound_lead(req2))
+    resp2 = asyncio.run(ox.create_inbound_lead(req2))
     assert resp2.get("ok") is True
     assert sent_calls == []
 
