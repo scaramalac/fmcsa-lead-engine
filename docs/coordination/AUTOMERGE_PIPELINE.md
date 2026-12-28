@@ -19,3 +19,8 @@ Sending logic/limits, auth/permissions/tenant isolation, consent/unsubscribe/sup
 
 ## Failure response
 If a Lane-A merge is later found defective: the responsible reviewer's verdicts are weighted down, the defect class is added to the scripted scan, and the fix ships with a regression test.
+
+
+## Amendment 2026-12-27 (Stan-approved)
+
+Lane-A reviewer-verdict requirement DROPPED for test-only PRs. Evidence: 2+ hours, zero verdicts from 4 free-model reviewers despite failover/time-boxing — orientation overhead and wedge-prone long chains. Merge gate is now: mechanical scope check (tests/docs only) + weasel scan + assertion count + green CI. Risk accepted: occasional worthless test file, zero production impact, reversible.
