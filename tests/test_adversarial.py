@@ -1319,15 +1319,19 @@ def test_delete_lead_blocklists_email(conn):
 
 
 def test_followups_prioritized_over_new_sequence_starts():
-    """queue claim must pick in-flight follow-up steps before new first touches (Stan's rule)."""
+    """queue claim must not let either class starve the other — the dec-28 operator-approved
+    first_touch_share mechanism supersedes the older absolute follow-up-first rule (which
+    produced the opposite starvation in production: 865 follow-ups, zero first-touches in a
+    ramp-capped day). behavioral proofs live in tests/test_first_touch_priority.py; this scan
+    pins that the share mechanism and the tie-break ordering both exist."""
     src = open("app/ses.py", encoding="utf-8").read()
-    # the claim ordering policy lives in next_claimable_id (extracted for fair tenant
-    # scheduling); both its legacy fallback and the fair path must prioritize follow-ups.
     i = src.find("def next_claimable_id")
-    assert i > 0, "claim ordering helper missing — follow-up prioritization unverifiable"
-    seg = src[i:i + 2200]
-    assert "status='pending'" in seg and "step_order DESC" in seg, "claim does not prioritize follow-up steps — new starts can starve in-flight sequences"
-    assert src.count("step_order DESC") >= 2, "both the legacy fallback AND the fair path must carry the follow-up-first ordering"
+    assert i > 0, "claim ordering helper missing — starvation protection unverifiable"
+    j = src.find("def first_touch_share")
+    assert j > 0, "first-touch share mechanism missing — follow-ups can again monopolize a ramp-capped day"
+    seg = src[i:i + 4000]
+    assert "first_touch_share" in seg or "_claim_ordered" in seg, "claim path does not consult the first-touch share — the guarantee is not wired"
+    assert "step_order DESC" in src, "tie-break ordering missing — within-class ordering regressed"
 
 
 def test_no_public_resubscribe_path():

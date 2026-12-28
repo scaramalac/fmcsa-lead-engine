@@ -109,6 +109,7 @@ SETTING_KEYS = {
     "status_hold_cleared_suspended",
     "status_hold_cleared_none",
     "status_hold_cleared_other",
+    "first_touch_share",
     "sched_we_first_touch",
     "sched_we_followup",
     "sched_wd_first_touch",
@@ -4107,32 +4108,34 @@ def message_preflight(subject: str, body: str, settings: dict | None = None, is_
     return findings
 
 
-def next_claimable_id(conn, ts_now: str) -> int | None:
-    """Fair tenant scheduling: when several workspaces (or the legacy funnel — null-campaign
-    rows form a tenant of their own) have due rows, the LEAST-SERVED tenant goes first, so no
-    single workspace's backlog may starve the others. per-tenant sent-today counts come from
-    send_queue itself; ties fall through to the original step_order/scheduled_at ordering, so
-    single-tenant behavior is byte-identical to before."""
-    day_start, day_end = business_day_bounds_utc()
-    # fairness requires the workspace schema; legacy single-business databases (and any
-    # pre-migration environment) fall back to the original ordering — correctness first:
-    # fairness is only meaningful when tenants exist.
-    has_link = conn.execute(
-        "SELECT count(*) c FROM sqlite_master WHERE type='table' AND name='campaign_workspace_link'"
-    ).fetchone()["c"]
+def first_touch_share(conn) -> float:
+    """Guaranteed minimum share of the day's sends reserved for first-touch (step_order=1)
+    rows when capacity is scarce — follow-ups may not monopolize a ramp-capped day.
+    Configurable via first_touch_share setting (0 disables, 1 = first-touch always first).
+    Default 0.5: half the day's capacity is guaranteed available to new-contact acquisition."""
+    try:
+        raw = get_setting(conn, "first_touch_share", "0.5")
+        share = float(raw if raw not in (None, "") else "0.5")
+    except Exception:
+        share = 0.5
+    return max(0.0, min(1.0, share))
+
+
+def _claim_ordered(conn, ts_now: str, day_start: str, day_end: str, has_link: bool, first_touch_only: bool) -> int | None:
+    ft_filter = "AND step_order=1" if first_touch_only else ""
     if not has_link:
         row = conn.execute(
-            """SELECT id FROM send_queue
-               WHERE status='pending' AND scheduled_at<=?
+            f"""SELECT id FROM send_queue
+               WHERE status='pending' AND scheduled_at<=? {ft_filter}
                ORDER BY step_order DESC, scheduled_at ASC LIMIT 1""",
             (ts_now,),
         ).fetchone()
         return int(row["id"]) if row else None
     row = conn.execute(
-        """
+        f"""
         SELECT sq.id FROM send_queue sq
         LEFT JOIN campaign_workspace_link l ON l.campaign_id = sq.campaign_id
-        WHERE sq.status='pending' AND sq.scheduled_at<=?
+        WHERE sq.status='pending' AND sq.scheduled_at<=? {ft_filter.replace('AND', 'AND sq.')}
         ORDER BY
           COALESCE((SELECT count(*) FROM send_queue s2
                     LEFT JOIN campaign_workspace_link l2 ON l2.campaign_id = s2.campaign_id
@@ -4144,6 +4147,45 @@ def next_claimable_id(conn, ts_now: str) -> int | None:
         (ts_now, day_start, day_end),
     ).fetchone()
     return int(row["id"]) if row else None
+
+
+def next_claimable_id(conn, ts_now: str) -> int | None:
+    """Fair tenant scheduling: when several workspaces (or the legacy funnel — null-campaign
+    rows form a tenant of their own) have due rows, the LEAST-SERVED tenant goes first, so no
+    single workspace's backlog may starve the others. per-tenant sent-today counts come from
+    send_queue itself; ties fall through to the original step_order/scheduled_at ordering, so
+    single-tenant behavior is byte-identical to before.
+
+    First-touch guarantee (dec 28, operator-approved): while the day's first-touch share of
+    sends is below first_touch_share (default 0.5) and a first-touch row is due, the first-touch
+    row is claimed first — otherwise step_order DESC ordering means step-1 rows are claimed
+    dead last and a follow-up wave can consume the entire ramp-capped day (observed in
+    production dec 28: 865 follow-ups, zero first-touches)."""
+    day_start, day_end = business_day_bounds_utc()
+    # fairness requires the workspace schema; legacy single-business databases (and any
+    # pre-migration environment) fall back to the original ordering — correctness first:
+    # fairness is only meaningful when tenants exist.
+    has_link = conn.execute(
+        "SELECT count(*) c FROM sqlite_master WHERE type='table' AND name='campaign_workspace_link'"
+    ).fetchone()["c"]
+    share = first_touch_share(conn)
+    if share > 0:
+        stat = conn.execute(
+            "SELECT count(*) total, sum(case when step_order=1 then 1 else 0 end) ft FROM send_queue WHERE status='sent' AND updated_at>=? AND updated_at<?",
+            (day_start, day_end),
+        ).fetchone()
+        total = int((stat["total"] if stat else 0) or 0)
+        ft = int((stat["ft"] if stat else 0) or 0)
+        # zero sends yet: legacy ordering applies — the share mechanism engages from the
+        # first send of the day (a follow-up first send makes the ratio 0, so first-touch
+        # is preferred from send two onward). this preserves the documented byte-identical
+        # ordering contract for the day-start edge while losing at most one send of priority.
+        deficit = total > 0 and (ft / total) < share
+        if deficit:
+            cid = _claim_ordered(conn, ts_now, day_start, day_end, bool(has_link), first_touch_only=True)
+            if cid is not None:
+                return cid
+    return _claim_ordered(conn, ts_now, day_start, day_end, bool(has_link), first_touch_only=False)
 
 
 def process_send_queue(max_items: int = 1) -> dict[str, Any]:
