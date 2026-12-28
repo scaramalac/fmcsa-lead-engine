@@ -1105,6 +1105,26 @@ function readStepsJson() {
   try { const parsed = JSON.parse(els.sequenceSteps.value || '[]'); return Array.isArray(parsed) ? parsed : []; }
   catch { return []; }
 }
+if (!window.__sqcToggleWired) {
+  window.__sqcToggleWired = true;
+  document.addEventListener('click', (ev) => {
+    const btn = ev.target.closest && ev.target.closest('#canvasToggleBtn');
+    if (!btn) return;
+    const mount = $('sequenceCanvasMount');
+    if (!mount) return;
+    const open = mount.style.display !== 'none';
+    mount.style.display = open ? 'none' : '';
+    btn.setAttribute('aria-expanded', open ? 'false' : 'true');
+    btn.textContent = open ? 'Show funnel canvas' : 'Hide funnel canvas';
+    if (!open) renderSequenceCanvasPanel();
+  });
+  document.addEventListener('change', (ev) => {
+    if (ev.target && (ev.target.id === 'seqPositiveBranch' || ev.target.id === 'seqNegativeBranch')) {
+      const mount = $('sequenceCanvasMount');
+      if (mount && mount.style.display !== 'none') renderSequenceCanvasPanel();
+    }
+  });
+}
 function renderStepRows() {
   if (!els.stepRows) return;
   const steps = readStepsJson();
@@ -1143,6 +1163,31 @@ function renderStepRows() {
     });
   });
   renderStepPreviewPanel();
+  renderSequenceCanvasPanel();
+}
+function renderSequenceCanvasPanel() {
+  const mount = $('sequenceCanvasMount');
+  if (!mount || typeof renderSequenceCanvas !== 'function') return;
+  const steps = readStepsJson();
+  const seqs = crmMeta.sequences || [];
+  const posId = els.seqPositiveBranch && els.seqPositiveBranch.value ? Number(els.seqPositiveBranch.value) : null;
+  const negId = els.seqNegativeBranch && els.seqNegativeBranch.value ? Number(els.seqNegativeBranch.value) : null;
+  const seqName = (id) => { const s = seqs.find(x => Number(x.id) === Number(id)); return s ? s.name : null; };
+  renderSequenceCanvas(mount, {
+    steps,
+    templates: crmMeta.templates || [],
+    positiveName: posId ? seqName(posId) : null,
+    negativeName: negId ? seqName(negId) : null,
+    onSelectStep: (idx) => {
+      if (!els.stepRows) return;
+      els.stepRows.querySelectorAll('.step-row').forEach(r => r.classList.remove('sqc-step-highlight'));
+      const row = els.stepRows.querySelector('.step-row[data-step-index="' + idx + '"]');
+      if (row) {
+        row.classList.add('sqc-step-highlight');
+        row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+    },
+  });
 }
 const STEP_PREVIEW_SAMPLE = {
   company_name: 'North Star Freight Logistics LLC',
