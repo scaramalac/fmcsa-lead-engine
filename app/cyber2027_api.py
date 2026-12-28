@@ -1,0 +1,411 @@
+"""Operator API + live integration for the cyber2027 program.
+Wires the pure engine into the shared submission path with tenant enforcement."""
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, HTTPException, Request
+
+from app import cyber2027 as c27
+
+router = APIRouter()
+UTC = ZoneInfo("UTC")
+
+
+def _conn():
+    from app.outreach import connect
+    conn = connect()
+    return conn
+
+
+def _enforce(conn, request, minimum="recruiter"):
+    from app.google_auth import current_email
+    from app.workspaces import require_workspace_role
+    email = current_email(request)
+    if not email:
+        raise HTTPException(status_code=401, detail="authentication required")
+    wsid = cyber_workspace_id(conn)
+    try:
+        require_workspace_role(conn, wsid, email, minimum)
+    except PermissionError:
+        raise HTTPException(status_code=403, detail=f"{minimum} role required in the cybersecurity workspace")
+    return email, wsid
+
+
+def cyber_workspace_id(conn) -> int:
+    """Resolve through the tenant mapping — never hardcoded. Fail closed on ambiguity."""
+    rows = conn.execute("SELECT id FROM workspaces WHERE slug='cybersecurity'").fetchall()
+    if len(rows) != 1:
+        rows = conn.execute("SELECT id FROM workspaces WHERE lower(name) LIKE '%cyber%'").fetchall()
+    if len(rows) != 1:
+        raise HTTPException(status_code=503, detail="cybersecurity workspace unresolvable or ambiguous — failing closed")
+    return int(rows[0]["id"] if isinstance(rows[0], sqlite3.Row) else rows[0][0])
+
+
+def eligibility_lookup(conn, dot: str) -> dict[str, Any] | None:
+    """Registry evidence for a dot. Fail closed: an unresolvable registry means the
+    lead is unverifiable — never crash, never treat as eligible."""
+    try:
+        from app.ses import ensure_fmcsa_attached
+        if not ensure_fmcsa_attached(conn):
+            return None
+    except Exception:
+        return None
+    try:
+        row = conn.execute("SELECT * FROM fmcsa.leads WHERE dot_number=?", (str(dot),)).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    return dict(row) if row else None
+
+
+def opt_out_check(conn, biz) -> bool:
+    """Stop automation: individual opt-out, domain suppression, human reply conversation,
+    or an active deal. Human contact means a person, not a sequence, takes over."""
+    email = (biz["email"] or "").strip().lower()
+    dot = biz["dot_number"]
+    try:
+        lead = conn.execute("SELECT status FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
+        if lead and lead["status"] in ("do_not_contact", "not_interested", "unsubscribed"):
+            return True
+    except Exception:
+        pass
+    try:
+        from app.ses import is_blocked
+        if is_blocked(conn, email):
+            return True
+    except Exception:
+        pass
+    try:
+        rep = conn.execute(
+            "SELECT count(*) c FROM replies WHERE dot_number=? AND coalesce(classification,'') NOT IN ('auto','oo','')",
+            (dot,),
+        ).fetchone()
+        if rep and int(rep["c"] or 0) > 0:
+            return True  # human reply — automation yields to the conversation
+    except Exception:
+        pass
+    try:
+        deal = conn.execute(
+            "SELECT count(*) c FROM opportunities WHERE dot_number=? AND stage NOT IN ('won','lost')", (dot,)
+        ).fetchone()
+        if deal and int(deal["c"] or 0) > 0:
+            return True  # active deal — human sales motion owns the relationship
+    except Exception:
+        pass
+    return False
+
+
+def real_enqueue(conn, row: dict[str, Any]) -> bool:
+    """Insert into the shared send_queue — the single authorized submission mechanism.
+    Pinned to the cybersecurity workspace's sender account, idempotent on logical id,
+    carrying the series reference for the send-time recheck hook."""
+    wsid = int(row["workspace_id"])
+    acct = conn.execute(
+        "SELECT id FROM sender_accounts WHERE workspace_id=? AND enabled=1 ORDER BY id LIMIT 1", (wsid,)
+    ).fetchone()
+    if not acct:
+        return False  # no verified sender for this workspace — hold everything
+    ts = datetime.now(UTC).isoformat()
+    cur = conn.execute(
+        """INSERT INTO send_queue(dot_number,recipient,subject,body,status,scheduled_at,attempts,error,created_at,updated_at,logical_id,sender_account_id,cyber2027_series_id)
+           SELECT ?,?,?,?,'pending',?,0,'',?,?,?,?,?
+           WHERE NOT EXISTS (SELECT 1 FROM send_queue sq WHERE sq.logical_id=? AND sq.status IN ('pending','processing','uncertain','sent'))
+             AND NOT EXISTS (SELECT 1 FROM send_attempts sa WHERE sa.logical_id=? AND sa.outcome='accepted')""",
+        (row["dot_number"], row["recipient"], row["subject"], row["body"], ts, ts, ts, row["logical_id"],
+         int(acct["id"] if isinstance(acct, sqlite3.Row) else acct[0]), row["series_id"], row["logical_id"], row["logical_id"]),
+    )
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def run_reconcile(conn, limit: int = 200, workspace_id: int | None = None) -> list[dict[str, Any]]:
+    c27.ensure_cyber2027_schema(conn)
+    try:
+        row = conn.execute("SELECT value FROM settings WHERE key='cyber2027_paused'").fetchone()
+        if row and row["value"] in ("1", "true"):
+            return [{"actions": ["program paused by operator — no reconcile passes"]}]
+    except Exception:
+        pass
+    return c27.reconcile_all(conn, datetime.now(UTC), enqueue_fn=real_enqueue,
+                             eligibility_lookup=eligibility_lookup, opt_out_check=opt_out_check, limit=limit,
+                             workspace_id=workspace_id)
+
+
+# ---------------------------------------------------------------------------
+# endpoints — all tenant-enforced at the cybersecurity workspace boundary
+# ---------------------------------------------------------------------------
+
+@router.post("/api/cyber2027/import")
+def import_endpoint(payload: dict[str, Any], request: Request):
+    conn = _conn()
+    try:
+        c27.ensure_cyber2027_schema(conn)
+        email, wsid = _enforce(conn, request, "campaign_manager")
+        manifest = payload.get("manifest")
+        manifest_text = payload.get("manifest_text") or ""
+        if not isinstance(manifest, dict):
+            raise HTTPException(status_code=422, detail="manifest object required")
+        if not manifest_text:
+            manifest_text = json.dumps(manifest, ensure_ascii=False)
+        result = c27.import_manifest(conn, wsid, manifest, manifest_text, email, datetime.now(UTC).isoformat())
+        return result
+    finally:
+        conn.close()
+
+
+@router.post("/api/cyber2027/approvals")
+def approvals_endpoint(payload: dict[str, Any], request: Request):
+    """Operator records content release approvals (c2a forecast verified, c3 pricing
+    confirmed, c4 targets confirmed). Without these the affected steps hold forever."""
+    conn = _conn()
+    try:
+        email, wsid = _enforce(conn, request, "campaign_manager")
+        allowed = {"c2a_forecast_verified", "c3_pricing_confirmed", "c4_targets_confirmed"}
+        row = conn.execute("SELECT value FROM settings WHERE key='cyber2027_content_approvals'").fetchone()
+        current = json.loads(row["value"]) if row else {}
+        for k, v in (payload or {}).items():
+            if k in allowed:
+                current[k] = bool(v)
+        conn.execute(
+            "INSERT INTO settings(key,value,updated_at) VALUES('cyber2027_content_approvals',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            (json.dumps(current), datetime.now(UTC).isoformat()),
+        )
+        conn.commit()
+        return {"ok": True, "approvals": current, "recorded_by": email}
+    finally:
+        conn.close()
+
+
+@router.get("/api/cyber2027/status")
+def status_endpoint(request: Request):
+    conn = _conn()
+    try:
+        c27.ensure_cyber2027_schema(conn)
+        _, wsid = _enforce(conn, request, "viewer")
+        counts = {}
+        for row in conn.execute("SELECT status, count(*) c FROM cyber2027_business WHERE workspace_id=? GROUP BY status", (wsid,)).fetchall():
+            counts[row["status"]] = int(row["c"])
+        series = {}
+        for row in conn.execute(
+            "SELECT s.phase, count(*) c FROM cyber2027_series s JOIN cyber2027_business b ON b.id=s.business_id WHERE b.workspace_id=? GROUP BY s.phase", (wsid,)
+        ).fetchall():
+            series[row["phase"]] = int(row["c"])
+        content_n = conn.execute("SELECT count(*) c FROM cyber2027_content WHERE program_key=?", (c27.PROGRAM_KEY,)).fetchone()["c"]
+        imported = conn.execute("SELECT sha256, imported_at, actor FROM cyber2027_import ORDER BY id DESC LIMIT 1").fetchone()
+        pending = conn.execute(
+            """SELECT count(*) c FROM send_queue q JOIN cyber2027_series s ON s.id=q.cyber2027_series_id
+               JOIN cyber2027_business b ON b.id=s.business_id
+               WHERE q.cyber2027_series_id IS NOT NULL AND q.status='pending' AND b.workspace_id=?""", (wsid,)
+        ).fetchone()["c"]
+        return {
+            "program_key": c27.PROGRAM_KEY, "business_counts": counts, "series_phases": series,
+            "content_records": int(content_n), "content_complete": int(content_n) == 35,
+            "last_import": dict(imported) if imported else None, "pending_queue_rows": int(pending),
+        }
+    finally:
+        conn.close()
+
+
+@router.post("/api/cyber2027/preview")
+def preview_endpoint(payload: dict[str, Any], request: Request):
+    """Dry-run audience preview: evaluates eligibility for candidate dots and returns
+    the allowed/excluded/held breakdown with reasons. Never enrolls, never queues."""
+    conn = _conn()
+    try:
+        c27.ensure_cyber2027_schema(conn)
+        _enforce(conn, request, "analyst")
+        dots = payload.get("dot_numbers") or []
+        if not dots or len(dots) > 500:
+            raise HTTPException(status_code=422, detail="1-500 dot_numbers required")
+        from datetime import date as _date
+        out = {"eligible": [], "excluded": [], "held": []}
+        for dot in dots:
+            lead = eligibility_lookup(conn, str(dot).strip())
+            if lead is None:
+                out["held"].append({"dot_number": dot, "reasons": ["held: no registry record"]})
+                continue
+            decision = c27.evaluate_eligibility(lead, datetime.now(c27.BUSINESS_TZ).date())
+            bucket = out["eligible"] if decision["verdict"] == "eligible" else (out["excluded"] if decision["verdict"] == "excluded" else out["held"])
+            entry = {"dot_number": dot, "legal_name": lead.get("legal_name"), "fleet": decision["evidence"].get("fleet")}
+            if decision["reasons"]:
+                entry["reasons"] = decision["reasons"]
+            if decision["verdict"] == "eligible":
+                key = c27.canonical_business_key(lead.get("legal_name") or "", lead.get("phy_street") or "", lead.get("phy_city") or "", lead.get("phy_state") or "")
+                entry["arm"] = c27.assign_arm(key)
+            bucket.append(entry)
+        out["counts"] = {"eligible": len(out["eligible"]), "excluded": len(out["excluded"]), "held": len(out["held"])}
+        return out
+    finally:
+        conn.close()
+
+
+@router.post("/api/cyber2027/enroll")
+def enroll_endpoint(payload: dict[str, Any], request: Request):
+    """Manual enrollment of one verified business. Direct API calls cannot lower the
+    50-truck minimum or bypass the policy — the same evaluate_eligibility decides here."""
+    conn = _conn()
+    try:
+        c27.ensure_cyber2027_schema(conn)
+        email, wsid = _enforce(conn, request, "recruiter")
+        dot = str(payload.get("dot_number") or "").strip()
+        evidence = (payload.get("permission_evidence") or "").strip()
+        if not dot:
+            raise HTTPException(status_code=422, detail="dot_number required")
+        lead = eligibility_lookup(conn, dot)
+        if lead is None:
+            raise HTTPException(status_code=404, detail="no registry record for this DOT")
+        result = c27.enroll_business(conn, wsid, lead, evidence, f"manual:{email}",
+                                     datetime.now(UTC).isoformat(), on_date=datetime.now(c27.BUSINESS_TZ).date())
+        return result
+    finally:
+        conn.close()
+
+
+@router.post("/api/cyber2027/reconcile")
+def reconcile_endpoint(request: Request):
+    """Operator-triggered reconcile pass (also runs automatically with queue processing)."""
+    conn = _conn()
+    try:
+        _, wsid = _enforce(conn, request, "campaign_manager")
+        traces = run_reconcile(conn, workspace_id=wsid)
+        return {"ok": True, "series_processed": len(traces), "traces": traces[:50]}
+    finally:
+        conn.close()
+
+
+@router.get("/api/cyber2027/panel")
+def panel_endpoint(request: Request):
+    """The operator surface data: exclusion breakdown with reasons, series pipeline,
+    next-send preview with issue numbers, content-approval status, sender checks and
+    per-arm KPIs. Unknown values stay unavailable — never fabricated."""
+    conn = _conn()
+    try:
+        c27.ensure_cyber2027_schema(conn)
+        _enforce(conn, request, "viewer")
+        wsid = cyber_workspace_id(conn)
+
+        # exclusion breakdown with reasons aggregated
+        breakdown: dict[str, dict[str, int]] = {"eligible": {}, "excluded": {}, "held": {}}
+        for row in conn.execute("SELECT status, eligibility_json FROM cyber2027_business WHERE workspace_id=?", (wsid,)).fetchall():
+            try:
+                dec = json.loads(row["eligibility_json"] or "{}")
+            except Exception:
+                dec = {}
+            status = row["status"] if row["status"] in ("active", "eligible") else row["status"]
+            bucket = "eligible" if status in ("active", "eligible") else (status if status in breakdown else "held")
+            for reason in dec.get("reasons") or ["(no reasons recorded)"]:
+                key = reason.split(":")[0] + ": " + reason.split(": ")[-1][:60] if ":" in reason else reason[:60]
+                breakdown.setdefault(bucket, {}).setdefault(key, 0)
+                breakdown[bucket][key] += 1
+
+        # pipeline: per-phase counts + next-send preview
+        series_rows = conn.execute(
+            """SELECT s.*, b.dot_number, b.legal_name, b.arm, b.email FROM cyber2027_series s
+               JOIN cyber2027_business b ON b.id=s.business_id WHERE b.workspace_id=?""", (wsid,)
+        ).fetchall()
+        from datetime import date as _date
+        today = datetime.now(c27.BUSINESS_TZ).date()
+        upcoming = []
+        phases: dict[str, int] = {}
+        for r in series_rows:
+            state = c27.series_state(r)
+            phases[state["phase"]] = phases.get(state["phase"], 0) + 1
+            action = c27.next_action(state, today)
+            if action and action.get("due"):
+                if state["phase"] == "intro":
+                    cid = c27.intro_content_id(action["n"], r["arm"], max(today, action["due"]))
+                else:
+                    cid = c27.newsletter_content_id(action["n"], r["arm"])
+                upcoming.append({
+                    "dot_number": r["dot_number"], "legal_name": r["legal_name"], "arm": r["arm"],
+                    "kind": action["kind"], "step_or_issue": action["n"], "content_id": cid,
+                    "due": action["due"].isoformat(),
+                    "overdue_days": max(0, (today - action["due"]).days),
+                })
+        upcoming.sort(key=lambda x: x["due"])
+
+        # content approvals + release blockers
+        row = conn.execute("SELECT value FROM settings WHERE key='cyber2027_content_approvals'").fetchone()
+        approvals = json.loads(row["value"]) if row else {}
+        gates = {
+            "C2A": c27.content_release_blockers("C2A", approvals),
+            "C3A": c27.content_release_blockers("C3A", approvals),
+            "C3B": c27.content_release_blockers("C3B", approvals),
+            "C4A": c27.content_release_blockers("C4A", approvals),
+        }
+        gates = {k: v for k, v in gates.items() if v}
+
+        # sender checks
+        senders = []
+        for a in conn.execute("SELECT sender_email, sender_name, enabled, daily_limit FROM sender_accounts WHERE workspace_id=?", (wsid,)).fetchall():
+            senders.append({"sender_email": a["sender_email"], "sender_name": a["sender_name"],
+                            "enabled": bool(a["enabled"]), "daily_limit": a["daily_limit"]})
+        postal_row = conn.execute("SELECT value FROM settings WHERE key='postal_address'").fetchone()
+
+        # per-arm KPIs from evidence — unavailable values stay null
+        kpis: dict[str, dict[str, Any]] = {}
+        for arm in ("A", "B"):
+            biz_ids = [r[0] for r in conn.execute("SELECT id FROM cyber2027_business WHERE workspace_id=? AND arm=?", (wsid, arm)).fetchall()]
+            k: dict[str, Any] = {"assigned_businesses": len(biz_ids)}
+            if biz_ids:
+                total_acc = 0
+                for bid in biz_ids[:500]:
+                    srow = conn.execute("SELECT acceptances_json FROM cyber2027_series WHERE business_id=?", (bid,)).fetchone()
+                    if srow:
+                        total_acc += len(json.loads(srow["acceptances_json"] or "[]"))
+                k["accepted_sends"] = total_acc
+            else:
+                k["accepted_sends"] = 0
+            for metric, sql in (
+                ("interested_replies", "SELECT count(*) c FROM replies r JOIN cyber2027_business b ON b.dot_number=r.dot_number WHERE b.workspace_id=? AND b.arm=? AND coalesce(r.classification,'') LIKE 'positive%'"),
+                ("bounces", None), ("complaints", None), ("optouts", None),
+                ("score_requests", None), ("meetings", None), ("proposals", None), ("customers", None),
+            ):
+                if sql:
+                    try:
+                        v = conn.execute(sql, (wsid, arm)).fetchone()
+                        k[metric] = int(v["c"] or 0) if v else 0
+                    except Exception:
+                        k[metric] = None
+                else:
+                    k[metric] = None  # not yet measurable — unavailable, never fabricated
+            kpis[arm] = k
+
+        paused_row = conn.execute("SELECT value FROM settings WHERE key='cyber2027_paused'").fetchone()
+        return {
+            "program_key": c27.PROGRAM_KEY,
+            "fleet_rule": f"active US freight motor carriers with {c27.MIN_TRUCKS}+ trucks/truck tractors; evidence within {c27.FLEET_EVIDENCE_MAX_AGE_MONTHS} months",
+            "exclusion_breakdown": breakdown,
+            "series_phases": phases,
+            "upcoming": upcoming[:50],
+            "content_approvals": approvals,
+            "release_blockers": gates,
+            "senders": senders,
+            "postal_address_present": bool(postal_row and (postal_row["value"] or "").strip()),
+            "program_paused": bool(paused_row and paused_row["value"] in ("1", "true")),
+            "kpis_by_arm": kpis,
+        }
+    finally:
+        conn.close()
+
+
+@router.post("/api/cyber2027/pause")
+def pause_endpoint(payload: dict[str, Any], request: Request):
+    """Campaign-specific pause — distinct from the global sending pause. Paused state
+    blocks reconcile enqueueing; it never cancels evidence already recorded."""
+    conn = _conn()
+    try:
+        email, wsid = _enforce(conn, request, "campaign_manager")
+        paused = bool((payload or {}).get("paused", True))
+        conn.execute(
+            "INSERT INTO settings(key,value,updated_at) VALUES('cyber2027_paused',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            ("1" if paused else "0", datetime.now(UTC).isoformat()),
+        )
+        conn.commit()
+        return {"ok": True, "program_paused": paused, "recorded_by": email}
+    finally:
+        conn.close()

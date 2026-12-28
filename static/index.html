@@ -47,6 +47,7 @@
       <button class="nav-tab" data-view="pipelineView"><span class="nav-ico">⧉</span>Pipeline</button>
       <button class="nav-tab" data-section="leads"><span class="nav-ico">⌕</span>Leads</button>
       <button class="nav-tab" data-section="campaigns"><span class="nav-ico">✉</span>Campaigns</button>
+      <button class="nav-tab" data-view="cyberView"><span class="nav-ico">🛡</span>Cyber 2027</button>
       <button class="nav-tab" data-view="analyticsView"><span class="nav-ico">∿</span>Analytics</button>
       <button class="nav-tab" data-section="settings"><span class="nav-ico">⚙</span>Settings</button>
     </nav>
@@ -604,6 +605,33 @@
           <div id="profitPanel" class="ana-wrap">Loading…</div>
         </div>
     </section>
+<section class="view-section hidden crm-panel" id="cyberView">
+      <div class="section-header">
+        <div><h2>Freight Cybersecurity 2027</h2><p id="cyberFleetRule">Active US freight carriers with 50+ trucks — evidence within 24 months.</p></div>
+        <div class="section-actions">
+          <button id="cyberPauseBtn" class="button secondary">Pause program</button>
+          <button id="cyberReconcileBtn" class="button secondary">Run reconcile</button>
+        </div>
+      </div>
+      <div id="cyberBlockers" class="cyber-blockers"></div>
+      <div class="cyber-grid">
+        <div class="card"><h3>Audience</h3><div id="cyberBreakdown" class="cyber-breakdown"></div></div>
+        <div class="card"><h3>Pipeline</h3><div id="cyberPhases"></div><div id="cyberSenders" style="margin-top:8px"></div></div>
+      </div>
+      <div class="card"><h3>Next sends</h3><div id="cyberUpcoming" class="cyber-upcoming"></div></div>
+      <div class="card"><h3>Results by arm</h3><div id="cyberKpis" class="cyber-kpis"></div></div>
+      <div class="card"><h3>Dry-run preview</h3>
+        <p class="muted" style="margin:0 0 6px">Paste DOT numbers (one per line) to evaluate eligibility — nothing is enrolled or queued.</p>
+        <textarea aria-label="Dry-run eligibility check: paste DOT numbers" id="cyberDryRunInput" rows="4" style="width:100%" placeholder="123456&#10;234567"></textarea>
+        <button id="cyberDryRunBtn" class="button secondary" style="margin-top:6px">Evaluate</button>
+        <div id="cyberDryRunOut" style="margin-top:8px"></div>
+      </div>
+      <div class="card"><h3>Content approvals</h3>
+        <p class="muted" style="margin:0 0 6px">Conditional copy holds until approved here. Unapproved steps never substitute other content.</p>
+        <div id="cyberApprovals"></div>
+      </div>
+    </section>
+
 <section class="view-section hidden crm-panel" id="settingsView">
       <div class="section-header">
         <div><h2>Settings</h2><p>Sender configuration, accounts, domains, blocklist and send schedule. Each section saves independently.</p></div>
@@ -826,7 +854,7 @@
   <script src="/static/unsaved_guard.js?v=1"></script>
   <script src="/static/step_preview.js?v=1"></script><script src="/static/sequence_canvas.js?v=1"></script><script src="/static/mobile_preview.js?v=2"></script><script src="/static/design_blocks.js?v=1"></script><script src="/static/audience_filter_panel.js?v=1"></script>
   <script src="/static/calendar_view.js?v=115"></script>
-  <script src="/static/app.js?v=117"></script>
+  <script src="/static/app.js?v=118"></script>
   <script>
 (function () {
   function labelIconButton(btn) {

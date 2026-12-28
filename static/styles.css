@@ -1238,6 +1238,17 @@ html.dark .unworked-tag { color: #fca5a5; }
   .kv .v { min-width: 0; }
 }
 
+/* cyber2027 operator panel */
+.cyber-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px}
+@media(max-width:768px){.cyber-grid{grid-template-columns:1fr}}
+.cyber-blockers{margin-bottom:10px}
+.cyber-blocker{background:#3b2f06;color:#fde68a;border-radius:8px;padding:8px 10px;margin-bottom:6px;font-size:13px}
+.cyber-breakdown .bd-row,.cyber-kpis .kpi-row{display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border,#233);font-size:13px}
+.cyber-upcoming table{width:100%;font-size:13px;border-collapse:collapse}
+.cyber-upcoming td,.cyber-upcoming th{padding:4px 6px;text-align:left;border-bottom:1px solid var(--border,#233)}
+.cyber-upcoming .overdue{color:#f87171;font-weight:600}
+html.dark .cyber-blocker{background:#3b2f06;color:#fde68a}
+
 /* sequence funnel canvas — read-only projection (P21) */
 .sqc-canvas { display: flex; flex-direction: column; align-items: flex-start; gap: 0; padding: 10px 4px; }
 .sqc-node { border: 1px solid #cbd5e1; border-radius: 8px; padding: 7px 12px; background: #fff; min-width: 200px; max-width: 100%; cursor: default; }
@@ -1262,3 +1273,4 @@ html.dark .sqc-node.sqc-start { background: #064e3b; border-color: #047857; }
 html.dark .sqc-node.sqc-end { background: #0f172a; }
 html.dark .sqc-branch.sqc-pos { background: #064e3b; color: #6ee7b7; }
 html.dark .sqc-branch.sqc-neg { background: #450a0a; color: #fca5a5; }
+
