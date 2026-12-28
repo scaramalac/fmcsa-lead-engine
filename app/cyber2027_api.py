@@ -47,16 +47,18 @@ def cyber_workspace_id(conn) -> int:
 
 
 def eligibility_lookup(conn, dot: str) -> dict[str, Any] | None:
-    try:
-        conn.execute("ATTACH DATABASE IF NOT EXISTS")  # no-op guard
-    except Exception:
-        pass
+    """Registry evidence for a dot. Fail closed: an unresolvable registry means the
+    lead is unverifiable — never crash, never treat as eligible."""
     try:
         from app.ses import ensure_fmcsa_attached
-        ensure_fmcsa_attached(conn)
+        if not ensure_fmcsa_attached(conn):
+            return None
     except Exception:
-        pass
-    row = conn.execute("SELECT * FROM fmcsa.leads WHERE dot_number=?", (str(dot),)).fetchone()
+        return None
+    try:
+        row = conn.execute("SELECT * FROM fmcsa.leads WHERE dot_number=?", (str(dot),)).fetchone()
+    except sqlite3.OperationalError:
+        return None
     return dict(row) if row else None
 
 
