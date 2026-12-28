@@ -339,3 +339,19 @@ def test_json_array_cargo_types_shape():
     # mixed freight+passenger IS a freight carrier — correctly not passenger-only
     d3 = c27.evaluate_eligibility(_lead(cargo_types=j.dumps(["Passengers", "General Freight"]), classdef="", carrier_operation="A"), date(2026, 12, 27))
     assert not any("passenger-only" in r for r in d3["reasons"]), d3["reasons"]
+
+
+def test_internal_notes_never_reach_rendered_output(conn):
+    """Spec: no internal rules, links, source notes, titles, IDs or test placeholders
+    in outgoing messages. Internal-only manifest fields are stored for audit but the
+    render path must never emit them."""
+    conn.execute("UPDATE cyber2027_content SET internal_note='SOURCE: secret-vendor-url.example/x RULE 7 internal' WHERE program_key='cyber2027'")
+    conn.commit()
+    import app.cyber2027 as c27
+    rows = conn.execute("SELECT * FROM cyber2027_content WHERE program_key='cyber2027'").fetchall()
+    for row in rows:
+        out = c27.render_message(dict(row), 0, True, "1 Main St", "https://u.example/x")
+        if out is None:
+            continue
+        blob = (out.get("body") or "") + " " + (out.get("subject") or "")
+        assert "SOURCE" not in blob and "secret-vendor" not in blob and "RULE 7" not in blob, f"{row['content_id']} leaked internal note"
