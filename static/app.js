@@ -3027,6 +3027,7 @@ window.loadPostmaster = loadPostmaster;
           });
         }
       } catch (e) { /* why-low is additive — never break the progress bar */ }
+      renderOpsWaterfall();
     } catch (e) { /* silent */ }
   }
   renderSendProgress();
@@ -3778,7 +3779,7 @@ async function selectInboxThread(id, skipListRefresh) {
 
   thread.innerHTML = `<button class="inbox-back" onclick="document.body.classList.remove('inbox-thread-open')">&larr; Back to inbox</button>
     <div class="thread-head"><strong>${esc(r.subject || '(no subject)')}</strong><div class="muted">${esc(r.sender)}${r.company_name ? ' · ' + esc(r.company_name) : ''}</div>
-    <div class="muted" style="font-size:12px;margin-top:2px">${r.resolved_at ? '<span style="color:#34d399">Resolved</span> ' + esc((r.resolution_type || '').replace(/_/g, ' ')) + ' · ' + esc(fmtCT(r.resolved_at, true) || '') + (r.resolved_by ? ' · ' + esc(r.resolved_by) : '') : (r.responded_at ? '<span style="color:#60a5fa">Replied</span> · open' : '<span style="color:#fbbf24">Unreplied</span> · open')} · received ${esc(fmtCT(r.created_at, true) || '')}</div></div>
+    <div class="muted" style="font-size:12px;margin-top:2px">${r.resolved_at ? '<span style="color:#34d399">Resolved</span>' + (r.resolution_type && r.resolution_type !== 'resolved' ? ' ' + esc(r.resolution_type.replace(/_/g, ' ')) : '') + ' · ' + esc(fmtCT(r.resolved_at, true) || '') + (r.resolved_by ? ' · ' + esc(r.resolved_by) : '') : (r.responded_at ? '<span style="color:#60a5fa">Replied</span> · open' : '<span style="color:#fbbf24">Unreplied</span> · open')} · received ${esc(fmtCT(r.created_at, true) || '')}</div></div>
     ${oooBar}
     <div class="thread-scroll">${convoHtml}</div>
     <div class="thread-actions">
