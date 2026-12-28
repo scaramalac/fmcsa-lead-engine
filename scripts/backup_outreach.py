@@ -10,6 +10,8 @@ from pathlib import Path
 
 DATA = Path("/home/ubuntu/fmcsa-lead-engine/data/outreach.db")
 BKDIR = Path("/home/ubuntu/backups")
+DOCS_DIR = Path("/home/ubuntu/fmcsa-lead-engine/data/lead_documents")
+LEADS_DB = Path("/home/ubuntu/fmcsa-lead-engine/data/fmcsa_leads.db")
 BUCKET = "fmcsa-outreach-backups"
 REGION = "us-east-2"
 KEEP_LOCAL = 14
@@ -39,7 +41,7 @@ def main() -> int:
     logger.info("local backup: %s (%s KB)", gz.name, size_kb)
 
     # lead documents (operator-uploaded signed-carrier paperwork — irreplaceable)
-    docs_dir = Path("/home/ubuntu/fmcsa-lead-engine/data/lead_documents")
+    docs_dir = Path(DOCS_DIR)
     if docs_dir.exists() and any(docs_dir.iterdir()):
         import tarfile
         docs_gz = BKDIR / f"lead-docs-{stamp}.tar.gz"
@@ -48,7 +50,7 @@ def main() -> int:
         logger.info("documents backup: %s (%s KB)", docs_gz.name, docs_gz.stat().st_size // 1024)
 
     # fmcsa registry db — weekly (sundays); re-derivable from public data but slow
-    leads_db = Path("/home/ubuntu/fmcsa-lead-engine/data/fmcsa_leads.db")
+    leads_db = Path(LEADS_DB)
     if datetime.utcnow().weekday() == 6 and leads_db.exists():
         raw2 = BKDIR / f"leads-{stamp}.db"
         src2 = sqlite3.connect(str(leads_db))
