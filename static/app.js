@@ -894,10 +894,11 @@ async function renderAbCompare() {
       const VERDICTS = { a_wins: ['A wins', '#34d399'], b_wins: ['B wins', '#34d399'], inconclusive: ['inconclusive — keep gathering data', '#fbbf24'], insufficient_data: ['insufficient data (need 10+ sends each)', '#94a3b8'] };
       const [vt, vc] = VERDICTS[r.verdict] || [r.verdict, '#94a3b8'];
       const prob = r.prob_b_beats_a != null ? ` · P(B beats A) = ${(r.prob_b_beats_a * 100).toFixed(1)}%` : '';
-      $('abResult').innerHTML = `<div class="kv-grid" style="margin-top:6px">
-        <div class="kv-row"><span>A — ${name(r.a.template_id)}</span><strong>${r.a.sent} sent · ${r.a.replies} replies · ${r.a.rate}%</strong></div>
-        <div class="kv-row"><span>B — ${name(r.b.template_id)}</span><strong>${r.b.sent} sent · ${r.b.replies} replies · ${r.b.rate}%</strong></div>
-        <div class="kv-row"><span>verdict</span><strong style="color:${vc}">${vt}${prob}</strong></div></div>`;
+      const row = (label, val, color) => `<div style="display:flex;justify-content:space-between;gap:12px;padding:3px 0;font-size:13px;flex-wrap:wrap"><span class="muted">${label}</span><strong${color ? ` style="color:${color}"` : ''}>${val}</strong></div>`;
+      $('abResult').innerHTML = `<div style="margin-top:6px">
+        ${row('A — ' + name(r.a.template_id), `${r.a.sent} sent · ${r.a.replies} replies · ${r.a.rate}%`)}
+        ${row('B — ' + name(r.b.template_id), `${r.b.sent} sent · ${r.b.replies} replies · ${r.b.rate}%`)}
+        ${row('verdict', vt + prob, vc)}</div>`;
       $('abStatus').textContent = '';
     } catch (e) { $('abStatus').textContent = 'compare failed: ' + (e && e.message ? e.message : e); }
   };
