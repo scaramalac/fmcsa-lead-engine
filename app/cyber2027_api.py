@@ -180,6 +180,27 @@ def approvals_endpoint(payload: dict[str, Any], request: Request):
         conn.close()
 
 
+@router.get("/api/cyber2027/content")
+def content_endpoint(request: Request):
+    """The imported copy itself for operator review — read-only. Internal notes ARE shown
+    here (they are operator guidance by design); they never reach outgoing mail."""
+    conn = _conn()
+    try:
+        c27.ensure_cyber2027_schema(conn)
+        _enforce(conn, request, "viewer")
+        rows = conn.execute(
+            "SELECT content_id, kind, arm, step, subjects_json, body, internal_note FROM cyber2027_content WHERE program_key=? ORDER BY kind, step, content_id",
+            (c27.PROGRAM_KEY,),
+        ).fetchall()
+        return {"records": [{
+            "content_id": r["content_id"], "kind": r["kind"], "arm": r["arm"], "step": r["step"],
+            "subjects": json.loads(r["subjects_json"] or "[]"), "body": r["body"],
+            "internal_note": r["internal_note"] or "",
+        } for r in rows]}
+    finally:
+        conn.close()
+
+
 @router.get("/api/cyber2027/status")
 def status_endpoint(request: Request):
     conn = _conn()
