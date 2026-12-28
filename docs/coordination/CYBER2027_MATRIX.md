@@ -69,3 +69,15 @@ Branch: devin/cyber2027-program · Status: READY FOR REVIEW (not merge/activatio
 - SCORE reply fulfillment is human-only: a person must supply the verified provider link
 - C2A re-verification in 2027 before use; retirement end of 2027
 - SES explicit-request documentation per business (permission evidence field)
+
+## Verification log — review round 1 (2026-12-28, independent adversarial review by OC-5)
+
+Four findings confirmed and fixed, disposition posted on PR #231:
+1. dead/duplicated unsubscribe at real send path → system token substitution + capability gate (`{{unsubscribe_url}}` rendered, worker substitutes real per-row signed token; missing `public_base_url` config = hold)
+2. status endpoint workspace scoping
+3. tenant-triggered reconcile scoping
+4. UTC-vs-local acceptance date slicing → `business_date_of()` tz-aware conversion; regression: `test_evening_acceptance_counts_local_business_date_not_utc`, `test_morning_acceptance_same_day_both_zones`
+
+Additional proofs added same round: `test_direct_api_cannot_lower_the_50` (doctored-payload enrollment attempt), `test_eligible_50_truck_carrier_enrolls_with_evidence` (positive control through real API + registry), `test_enroll_without_permission_evidence_refused` (empty/whitespace/missing evidence), `test_unsubscribe_token_substituted_by_worker_never_baked`, `test_render_gate_requires_unsub_capability_evidence`.
+
+Registry-schema alignment fix: eligibility reads `classdef` (the FMCSA carrier classification string) as primary freight/passenger evidence and `email_address` as the contact field — verified against `ingest.py` schema. `carrier_operation` alone (interstate/intrastate) is never freight proof.
