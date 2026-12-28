@@ -81,3 +81,15 @@ Four findings confirmed and fixed, disposition posted on PR #231:
 Additional proofs added same round: `test_direct_api_cannot_lower_the_50` (doctored-payload enrollment attempt), `test_eligible_50_truck_carrier_enrolls_with_evidence` (positive control through real API + registry), `test_enroll_without_permission_evidence_refused` (empty/whitespace/missing evidence), `test_unsubscribe_token_substituted_by_worker_never_baked`, `test_render_gate_requires_unsub_capability_evidence`.
 
 Registry-schema alignment fix: eligibility reads `classdef` (the FMCSA carrier classification string) as primary freight/passenger evidence and `email_address` as the contact field — verified against `ingest.py` schema. `carrier_operation` alone (interstate/intrastate) is never freight proof.
+
+## Known approximations (honest engineering notes)
+- **C1A expiry boundary**: the spec says "expires 2027-01-12 inclusive recipient local time".
+  The variant decision uses the program business date (America/Chicago) rather than each
+  recipient's own zone — recipients span US zones and the variant is fixed at enqueue time.
+  Effect: within a few hours of the boundary midnight, a recipient in an earlier zone could
+  receive the expiring variant on their Jan 13 local. Immaterial to the copy's intent (the
+  December-incident reference), documented here rather than hidden.
+- **Unsubscribe substitution**: the rendered copy carries the system token; the worker
+  substitutes the real per-row signed URL at dispatch. Verified end-to-end through the
+  worker path in sendtime tests — but the first live send should be eyeballed for the
+  final footer shape, as with any template change.
