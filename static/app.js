@@ -4980,6 +4980,8 @@ async function loadWorkspaceSwitcher() {
     var saved = '';
     try { saved = localStorage.getItem('wsContext') || ''; } catch (e) {}
     if (saved && sel.querySelector('option[value="' + saved + '"]')) sel.value = saved;
+    window._wsListCache = list;
+    applyCyberTabVisibility();
     updateContextBadge();
     sel.onchange = function() {
       try { localStorage.setItem('wsContext', sel.value); } catch (e) {}
@@ -4991,6 +4993,31 @@ async function loadWorkspaceSwitcher() {
   } catch (e) {
     sel.innerHTML = '<option>Truck Provider / Owner-Operator Recruiting</option>';
   }
+}
+function applyCyberTabVisibility() {
+  try {
+    var list = window._wsListCache || [];
+    var wid = currentWorkspaceId();
+    var wsRow = null;
+    list.forEach(function(w) { if (String(w.id) === String(wid)) wsRow = w; });
+    // fall back to the well-known id when the list is unavailable (bootstrap ordering)
+    var isCyber = wsRow ? (wsRow.slug === 'cybersecurity') : (String(wid) === '2');
+    var tab = document.querySelector('.nav-tab[data-view="cyberView"]');
+    if (tab) tab.style.display = isCyber ? '' : 'none';
+    var mtab = document.getElementById('mtabCyber');
+    if (mtab) mtab.style.display = isCyber ? '' : 'none';
+    if (!isCyber) {
+      var sec = document.getElementById('cyberView');
+      if (sec && !sec.classList.contains('hidden')) {
+        // operator is sitting on the cyber view outside its workspace — take them home
+        // rather than render one workspace's program under another's context
+        if (location.hash.indexOf('#cyber') === 0) location.hash = '#';
+        sec.classList.add('hidden');
+        var dash = document.querySelector('.nav-tab[data-view="dashboardView"], .nav-tab[data-view]');
+        if (dash) dash.click();
+      }
+    }
+  } catch (e) {}
 }
 async function updateContextBadge() {
   var sel = document.getElementById('wsSelect');
