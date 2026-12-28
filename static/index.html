@@ -19,6 +19,7 @@
 </style>
 </head>
 <body>
+  <a class="skip-link" href="#mainContent">Skip to content</a>
   <div class="app-shell">
     <header class="topbar">
       <button id="navToggle" class="nav-toggle" aria-label="Menu">☰</button>
@@ -50,7 +51,7 @@
       <button class="nav-tab" data-view="analyticsView"><span class="nav-ico">∿</span>Analytics</button>
       <button class="nav-tab" data-section="settings"><span class="nav-ico">⚙</span>Settings</button>
     </nav>
-    <div class="content-col">
+    <div class="content-col" id="mainContent" tabindex="-1">
 
     <div class="section-tabs hidden" id="sectionTabs" role="tablist"></div>
 
@@ -851,6 +852,42 @@
   <script src="/static/unsaved_guard.js?v=1"></script>
   <script src="/static/step_preview.js?v=1"></script><script src="/static/mobile_preview.js?v=2"></script><script src="/static/design_blocks.js?v=1"></script><script src="/static/audience_filter_panel.js?v=1"></script>
   <script src="/static/calendar_view.js?v=115"></script>
+  <script src="/static/app.js?v=116"></script>
+  <script>
+(function () {
+  function labelIconButton(btn) {
+    if (btn.getAttribute('aria-label') || btn.getAttribute('aria-labelledby')) return;
+    var text = (btn.textContent || '').trim();
+    if (/[A-Za-z0-9]/.test(text)) return;
+    var label = '';
+    if (btn.classList.contains('kan-move')) {
+      var card = btn.closest('.kan-card');
+      var name = card && card.querySelector('.kan-name');
+      label = 'Move ' + (name ? name.textContent.trim() : (btn.dataset.dot || 'card')) + ' to another stage';
+    } else if (btn.classList.contains('unworked-close')) {
+      label = 'Dismiss positive replies alert';
+    } else if (btn.classList.contains('studio-close')) {
+      label = 'Close dialog';
+    } else {
+      label = btn.getAttribute('title') || 'Close';
+    }
+    btn.setAttribute('aria-label', label);
+  }
+  function labelAll(root) {
+    if (root.querySelectorAll) Array.prototype.forEach.call(root.querySelectorAll('button'), labelIconButton);
+  }
+  labelAll(document);
+  new MutationObserver(function (records) {
+    records.forEach(function (rec) {
+      Array.prototype.forEach.call(rec.addedNodes, function (node) {
+        if (node.nodeType !== 1) return;
+        if (node.matches && node.matches('button')) labelIconButton(node);
+        labelAll(node);
+      });
+    });
+  }).observe(document.body, {childList: true, subtree: true});
+})();
+  </script>
   <script src="/static/app.js?v=117"></script>
 
 </body>
