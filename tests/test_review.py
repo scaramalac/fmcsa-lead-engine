@@ -76,6 +76,14 @@ def audit(env, monkeypatch):
     monkeypatch.setattr(s, "domain_dead_no_mx", lambda *a: False)
     monkeypatch.setattr(s, "verify_mailbox", lambda *a: "valid")
     monkeypatch.setattr(s, "recipient_window", lambda *a: (True, None))
+    # send-path endpoints now require an authenticated actor holding recruiter+ role
+    # somewhere (endpoint tenant hardening) — the audit exercises send logic, not auth,
+    # so the fixture authenticates honestly with a real membership row.
+    import app.google_auth as ga
+    monkeypatch.setattr(ga, "current_email", lambda req: "audit@example.org")
+    db.execute("CREATE TABLE IF NOT EXISTS workspace_memberships(workspace_id INTEGER, user_email TEXT, role TEXT, created_at TEXT)")
+    db.execute("INSERT OR IGNORE INTO workspace_memberships(workspace_id, user_email, role, created_at) VALUES(1, 'audit@example.org', 'owner', '2026-01-01T00:00:00')")
+    db.commit()
     db.execute("update sender_accounts set provider='ses',sender_email='test@example.org'")
     db.commit()
     # full determinism: every time/policy-sensitive key pinned. followups especially —

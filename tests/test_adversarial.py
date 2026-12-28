@@ -1531,7 +1531,7 @@ def test_manual_queue_add_dedupes():
     """send-now must skip: repeated dots in input, recipients already queued, recent same-template sends."""
     src = open("app/ses.py", encoding="utf-8").read()
     i = src.find('def send_now(')
-    body = src[i:i + 12000]
+    body = src[i:i + 14000]
     assert "_seen_dots" in body, "input dots not deduped"
     assert "already in send queue" in body, "no pending-queue dupe check"
     assert "same template sent within" in body, "no recent-send dupe check"

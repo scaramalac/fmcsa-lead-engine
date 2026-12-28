@@ -1235,10 +1235,19 @@ def ses_status(check: int = 0):
 
 
 @router.post("/api/ses/test")
-def send_test_email(payload: dict[str, Any]):
+def send_test_email(payload: dict[str, Any], request: Request):
+    from app.google_auth import current_email
+    email = current_email(request)
+    if not email:
+        raise HTTPException(status_code=401, detail="authentication required")
     conn = connect()
     try:
         settings = ses_settings(conn)
+        from app.workspaces import require_any_workspace_role
+        try:
+            require_any_workspace_role(conn, email, "recruiter")
+        except PermissionError:
+            raise HTTPException(status_code=403, detail="recruiter role required in at least one workspace")
     finally:
         conn.close()
     recipient = (payload.get("recipient") or settings.get("test_recipient") or "").strip()
@@ -1420,11 +1429,20 @@ def send_now(payload: dict[str, Any], request: Request):
         raise HTTPException(status_code=400, detail="Direct sends are limited to 500 leads")
     if not template_id:
         raise HTTPException(status_code=400, detail="template_id is required")
+    from app.google_auth import current_email
+    email = current_email(request)
+    if not email:
+        raise HTTPException(status_code=401, detail="authentication required")
     conn = connect()
     result: dict[str, Any] = {"dry_run": dry_run, "sent": 0, "failed": 0, "skipped": 0, "queued": 0, "items": []}
     try:
         ensure_fmcsa_attached(conn)
         settings = ses_settings(conn)
+        from app.workspaces import require_any_workspace_role
+        try:
+            require_any_workspace_role(conn, email, "recruiter")
+        except PermissionError:
+            raise HTTPException(status_code=403, detail="recruiter role required in at least one workspace")
         template = conn.execute("SELECT * FROM templates WHERE id=? AND active=1", (template_id,)).fetchone()
         if not template or template["channel"] != "email":
             raise HTTPException(status_code=404, detail="Active email template not found")
@@ -9775,13 +9793,18 @@ def llm_draft_reply(conn, their_reply: str, company_name: str = "", state: str =
 
 
 @router.post("/api/ses/replies/{reply_id}/draft")
-def draft_reply_ai(reply_id: int, payload: dict | None = None):
+def draft_reply_ai(reply_id: int, request: Request, payload: dict | None = None):
+    from app.google_auth import current_email
+    email = current_email(request)
+    if not email:
+        raise HTTPException(status_code=401, detail="authentication required")
     conn = connect()
     try:
         ensure_fmcsa_attached(conn)
         rep = conn.execute("SELECT * FROM replies WHERE id=?", (int(reply_id),)).fetchone()
         if not rep:
             raise HTTPException(status_code=404, detail="reply not found")
+        _enforce_reply_mutation(conn, rep, email)
         cols = [r[1] for r in conn.execute("PRAGMA table_info(replies)").fetchall()]
         if "drafted_reply" not in cols:
             conn.execute("ALTER TABLE replies ADD COLUMN drafted_reply TEXT")
@@ -9814,12 +9837,17 @@ def reply_to_carrier(payload: dict[str, Any], request: Request):
     body = (payload.get("body") or "").strip()
     if not reply_id or not body:
         raise HTTPException(status_code=422, detail="reply_id and body required")
+    from app.google_auth import current_email
+    email = current_email(request)
+    if not email:
+        raise HTTPException(status_code=401, detail="authentication required")
     conn = connect()
     try:
         ensure_fmcsa_attached(conn)
         rep = conn.execute("SELECT * FROM replies WHERE id=?", (reply_id,)).fetchone()
         if not rep:
             raise HTTPException(status_code=404, detail="reply not found")
+        _enforce_reply_mutation(conn, rep, email)
         dot = rep["dot_number"]
         recipient = rep["sender"]
         settings = ses_settings(conn)
