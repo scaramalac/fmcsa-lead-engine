@@ -246,3 +246,45 @@ def test_release_blockers_reflect_approval_transitions_both_directions(env):
     panel2 = client.get("/api/cyber2027/panel").json()
     assert "C3A" in panel2["release_blockers"]
     assert "C3B" in panel2["release_blockers"]
+
+
+def test_content_endpoint_returns_imported_records(env):
+    """The copy viewer endpoint: all imported records read-only, ordered, viewer-scoped.
+    Internal notes ARE included — they are operator guidance by design (the outgoing-render
+    isolation is proven separately in test_cyber2027.py)."""
+    client, db_path = env
+    import sqlite3 as sq
+    conn = sq.connect(db_path)
+    conn.row_factory = sq.Row
+    from app import cyber2027 as c27
+    c27.ensure_cyber2027_schema(conn)
+    conn.execute(
+        "INSERT INTO cyber2027_content(program_key, content_id, kind, arm, step, subjects_json, body, internal_note, sha256, created_at)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (c27.PROGRAM_KEY, "I1A", "intro", "A", 1, '["s1","s2"]', "body text", "note for operators", "sha", "2026-12-28T00:00:00Z"),
+    )
+    conn.execute(
+        "INSERT INTO cyber2027_content(program_key, content_id, kind, arm, step, subjects_json, body, internal_note, sha256, created_at)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (c27.PROGRAM_KEY, "N1A", "newsletter", "A", 0, '["n1"]', "nl body", "", "sha", "2026-12-28T00:00:00Z"),
+    )
+    conn.commit()
+    conn.close()
+    r = client.get("/api/cyber2027/content")
+    assert r.status_code == 200, r.text[:200]
+    recs = r.json()["records"]
+    assert len(recs) == 2
+    ids = {x["content_id"] for x in recs}
+    assert ids == {"I1A", "N1A"}
+    intro = next(x for x in recs if x["content_id"] == "I1A")
+    assert intro["subjects"] == ["s1", "s2"]
+    assert intro["body"] == "body text"
+    assert intro["internal_note"] == "note for operators"
+    assert intro["step"] == 1 and intro["arm"] == "A" and intro["kind"] == "intro"
+
+
+def test_content_endpoint_empty_before_import(env):
+    client, _ = env
+    r = client.get("/api/cyber2027/content")
+    assert r.status_code == 200
+    assert r.json()["records"] == []

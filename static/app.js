@@ -5763,6 +5763,34 @@ async function loadCyberPanel() {
     sd.innerHTML = (p.senders || []).map(s => `<div class="bd-row"><span>${esc(s.sender_email)}</span><span>${s.enabled ? 'enabled' : 'disabled'} · cap ${s.daily_limit ?? '?'}</span></div>`).join('');
   }
 
+  const ct = $('cyberContent');
+  if (ct) {
+    try {
+      const cr = await fetch('/api/cyber2027/content');
+      if (cr.ok) {
+        const cdata = await cr.json();
+        const recs = cdata.records || [];
+        if (!recs.length) {
+          ct.innerHTML = '<div class="muted">no content imported yet — run the manifest import</div>';
+        } else {
+          const kindLabel = { intro: 'Introductions', newsletter: 'Newsletters', alternate: 'Conditional items' };
+          const groups = {};
+          recs.forEach(r => { (groups[r.kind] = groups[r.kind] || []).push(r); });
+          ct.innerHTML = Object.entries(groups).map(([kind, rs]) => {
+            const rows = rs.map(r => {
+              const subj = (r.subjects || []).map(s => `<div class="cyber-subj">• ${esc(s)}</div>`).join('');
+              const note = r.internal_note ? `<div class="cyber-note">operator note: ${esc(r.internal_note)}</div>` : '';
+              return `<details class="cyber-rec"><summary><strong>${esc(r.content_id)}</strong>${r.arm ? ' · arm ' + esc(r.arm) : ''}${r.step ? ' · step ' + r.step : ''}</summary>${subj}<pre class="cyber-body">${esc(r.body)}</pre>${note}</details>`;
+            }).join('');
+            return `<h4 class="cyber-kind">${kindLabel[kind] || kind} (${rs.length})</h4>${rows}`;
+          }).join('');
+        }
+      } else {
+        ct.innerHTML = `<div class="muted">copy unavailable (${cr.status})</div>`;
+      }
+    } catch (e) { ct.innerHTML = '<div class="muted">copy unavailable</div>'; }
+  }
+
   const up = $('cyberUpcoming');
   if (up) {
     const rows = (p.upcoming || []).map(u => `<tr><td>${esc(u.legal_name || u.dot_number)}</td><td>${esc(u.arm)}</td><td>${esc(u.kind)} ${u.step_or_issue}</td><td>${esc(u.content_id)}</td><td class="${u.overdue_days > 0 ? 'overdue' : ''}">${esc(u.due)}${u.overdue_days > 0 ? ` (+${u.overdue_days}d)` : ''}</td></tr>`).join('');
