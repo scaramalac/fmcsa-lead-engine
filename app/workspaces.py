@@ -413,6 +413,32 @@ def require_workspace_role(conn: sqlite3.Connection, workspace_id: int, user_ema
     return role
 
 
+def require_any_workspace_role(conn: sqlite3.Connection, user_email: str, minimum: str) -> str:
+    """Authorization floor for shared operational endpoints that are not parameterized
+    by a single workspace (manual send triggers, test sends): the actor must hold at
+    least `minimum` role in SOME workspace. Returns the best role held. Raises
+    PermissionError otherwise. This is strictly stronger than middleware-only access
+    and does not weaken per-workspace enforcement where a workspace is attributable."""
+    if not (user_email or "").strip():
+        raise PermissionError("unauthenticated")
+    try:
+        rows = conn.execute(
+            "SELECT role FROM workspace_memberships WHERE user_email=?", ((user_email or "").lower(),)
+        ).fetchall()
+    except sqlite3.OperationalError:
+        rows = []  # schema not yet migrated — fail closed
+    best = None
+    for r in rows:
+        role = r["role"] if isinstance(r, sqlite3.Row) else r[0]
+        if best is None or ROLE_RANK.get(role, -1) > ROLE_RANK.get(best, -1):
+            best = role
+    if best is None:
+        raise PermissionError("not a member of any workspace")
+    if ROLE_RANK.get(best, -1) < ROLE_RANK.get(minimum, 99):
+        raise PermissionError(f"role {best} insufficient — requires {minimum}")
+    return best
+
+
 def create_campaign(conn: sqlite3.Connection, workspace_id: int, name: str, purpose: str,
                     actor: str, objective: str = "", sequence_id: int | None = None) -> int:
     """B1: a user creates additional campaigns inside either workspace. every new campaign

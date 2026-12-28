@@ -1073,8 +1073,25 @@ def template_version_detail_api(template_id: int, version: int):
         conn.close()
 
 
+def _enforce_content_mutation(conn, request, workspace_id: int) -> None:
+    """Templates and sequences feed the sending pipeline: mutating them is recruiter-level
+    work inside the workspace that owns the content. Sequences are legacy shared assets
+    without workspace identity — they enforce against workspace 1 until per-workspace
+    sequence ownership is designed."""
+    from app.google_auth import current_email
+    from app.workspaces import require_workspace_role
+    email = current_email(request)
+    if not email:
+        raise HTTPException(status_code=401, detail="authentication required")
+    try:
+        require_workspace_role(conn, int(workspace_id or 1), email, "recruiter")
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="recruiter role required in this workspace")
+
+
 @router.post("/api/templates")
-def save_template(payload: dict[str, Any]):
+
+def save_template(payload: dict[str, Any], request: Request):
     channel = payload.get("channel") or "email"
     if channel not in {"email", "sms", "call"}:
         raise HTTPException(status_code=400, detail="Invalid template channel")
@@ -1084,6 +1101,16 @@ def save_template(payload: dict[str, Any]):
     try:
         ts = now_iso()
         template_id = payload.get("id")
+        if template_id:
+            existing = conn.execute("SELECT workspace_id FROM templates WHERE id=?", (int(template_id),)).fetchone()
+            if existing is not None:
+                _enforce_content_mutation(conn, request, existing["workspace_id"] if hasattr(existing, "keys") else existing[0])
+        else:
+            try:
+                target_ws = int(payload.get("workspace_id") or 1)
+            except Exception:
+                target_ws = 1
+            _enforce_content_mutation(conn, request, target_ws)
         if template_id:
             snapshot_template_version(conn, int(template_id))
             conn.execute(
@@ -1142,9 +1169,13 @@ def subject_warnings(subject: str, body: str = "") -> list[str]:
 
 
 @router.delete("/api/templates/{template_id}")
-def delete_template(template_id: int):
+def delete_template(template_id: int, request: Request):
     conn = connect()
     try:
+        existing = conn.execute("SELECT workspace_id FROM templates WHERE id=?", (template_id,)).fetchone()
+        if existing is not None:
+            wsid = existing["workspace_id"] if hasattr(existing, "keys") else existing[0]
+            _enforce_content_mutation(conn, request, wsid)
         conn.execute("UPDATE templates SET active=0,updated_at=? WHERE id=?", (now_iso(), template_id))
         conn.commit()
         return {"ok": True}
@@ -1153,9 +1184,10 @@ def delete_template(template_id: int):
 
 
 @router.delete("/api/sequences/{sequence_id}")
-def delete_sequence(sequence_id: int):
+def delete_sequence(sequence_id: int, request: Request):
     conn = connect()
     try:
+        _enforce_content_mutation(conn, request, 1)
         conn.execute("UPDATE sequences SET active=0,updated_at=? WHERE id=?", (now_iso(), sequence_id))
         conn.commit()
         return {"ok": True}
@@ -1164,13 +1196,14 @@ def delete_sequence(sequence_id: int):
 
 
 @router.post("/api/sequences")
-def save_sequence(payload: dict[str, Any]):
+def save_sequence(payload: dict[str, Any], request: Request):
     name = payload.get("name")
     if not name:
         raise HTTPException(status_code=400, detail="Sequence name is required")
     steps = payload.get("steps") or []
     conn = connect()
     try:
+        _enforce_content_mutation(conn, request, 1)
         ts = now_iso()
         seq_id = payload.get("id")
         positive_branch = payload.get("positive_sequence_id") or None
