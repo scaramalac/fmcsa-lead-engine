@@ -281,7 +281,7 @@ def test_followups_never_land_on_weekend():
 def test_admin_gate_structure():
     """Role-based access: only primary admin (stan@) may change settings-class config.
     Non-admin workspace users keep full access to operational tabs."""
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     # gate exists
     assert "def require_primary_admin" in src
     # applied to every settings-class write surface
@@ -313,7 +313,7 @@ def test_send_time_suppression_is_authoritative():
     """stress-test finding dec 12: the send-time suppression check must use the same
     authoritative oracle as enqueue (is_blocked covers domain-kind entries + complaint
     history, which the ad-hoc check missed)."""
-    src = open("app/ses.py").read()
+    src = open("app/ses.py", encoding="utf-8").read()
     i = src.find("suppressed_now = ")
     assert i > 0
     seg = src[i:i+600]

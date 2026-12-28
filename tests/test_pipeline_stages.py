@@ -17,7 +17,7 @@ def test_every_board_column_accepted(env):
 def test_no_unknown_statuses_on_board():
     """app.js KANBAN_STAGES and STATUSES must be the same vocabulary."""
     import re
-    js = open("static/app.js").read()
+    js = open("static/app.js", encoding="utf-8").read()
     m = re.search(r"const KANBAN_STAGES = \[(.*?)\];", js, re.S)
     stages = re.findall(r"\['([a-z_]+)',", m.group(1))
     unknown = [s for s in stages if s not in outreach.STATUSES]

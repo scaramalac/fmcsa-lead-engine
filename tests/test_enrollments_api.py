@@ -92,7 +92,7 @@ def _enrollment_with_queue(env):
     conn.execute("""CREATE TABLE IF NOT EXISTS send_queue(
         id INTEGER PRIMARY KEY AUTOINCREMENT, dot_number TEXT, recipient TEXT, subject TEXT, body TEXT,
         status TEXT, scheduled_at TEXT, attempts INTEGER DEFAULT 0, error TEXT DEFAULT '',
-        created_at TEXT, updated_at TEXT, logical_id TEXT, sender_account_id INTEGER, campaign_id INTEGER, step_order INTEGER)""")
+        created_at TEXT, updated_at TEXT, logical_id TEXT, sender_account_id INTEGER, campaign_id INTEGER, step_order INTEGER, enrollment_id INTEGER)""")
     conn.execute("INSERT INTO send_queue(dot_number,recipient,subject,body,status,scheduled_at,created_at,updated_at,campaign_id) VALUES('111','ops@mega.example.com','s','b','pending','2001-01-01','2026-01-01','2026-01-01',5)")
     conn.commit()
     enr_id = conn.execute("SELECT id FROM enrollments WHERE dot_number='111'").fetchone()["id"]
@@ -147,3 +147,80 @@ def test_enrollment_status_membership_enforced(env):
     assert conn.execute("SELECT status FROM enrollments WHERE id=?", (enr_id,)).fetchone()["status"] == "active", "refused mutation must not apply"
     conn.close()
 
+
+
+def _scoped_fixture(env):
+    """two enrollments in the same campaign for the same dot but different contacts,
+    plus a sequence with two steps — exercises enrollment-scoped cancellation and rewind."""
+    client, out, enr_id = _enrollment_with_queue(env)
+    conn = sqlite3.connect(out)
+    conn.row_factory = sqlite3.Row
+    cy = conn.execute("SELECT id FROM workspaces WHERE slug='cybersecurity'").fetchone()["id"]
+    conn.execute("INSERT INTO enrollments(campaign_id,workspace_id,dot_number,contact_email,status,step,sequence_id,enrolled_at,updated_at) VALUES(5,?,'111','other@contact.example.com','active',1,9,'2026-01-01','2026-01-01')", (cy,))
+    conn.execute("UPDATE enrollments SET sequence_id=9, step=1 WHERE id=?", (enr_id,))
+    conn.execute("""CREATE TABLE IF NOT EXISTS sequence_steps(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, sequence_id INTEGER, step_order INTEGER, delay_days INTEGER DEFAULT 1)""")
+    conn.execute("INSERT INTO sequence_steps(sequence_id,step_order,delay_days) VALUES(9,1,1),(9,2,2)")
+    # enrollment 1's staged step-1 row (stamped) + enrollment 2's row (stamped to the other enrollment)
+    other_id = conn.execute("SELECT id FROM enrollments WHERE contact_email='other@contact.example.com'").fetchone()["id"]
+    conn.execute("UPDATE send_queue SET enrollment_id=?, step_order=1 WHERE dot_number='111' AND recipient='ops@mega.example.com'", (enr_id,))
+    conn.execute("INSERT INTO send_queue(dot_number,recipient,subject,body,status,scheduled_at,created_at,updated_at,campaign_id,step_order,enrollment_id) VALUES('111','other@contact.example.com','s','b','pending','2001-01-01','2026-01-01','2026-01-01',5,1,?)", (other_id,))
+    conn.commit()
+    conn.close()
+    return client, out, enr_id, other_id
+
+
+def test_pause_cancels_only_the_target_enrollments_rows(env):
+    """OC-5 finding 2: cancellation is enrollment-scoped — a second contact's row in the
+    same campaign for the same dot must survive."""
+    client, out, enr_id, other_id = _scoped_fixture(env)
+    r = client.post(f"/api/enrollments/{enr_id}/status", json={"status": "paused"})
+    assert r.status_code == 200, r.text[:200]
+    assert r.json()["queue_cancelled"] == 1
+    conn = sqlite3.connect(out)
+    conn.row_factory = sqlite3.Row
+    mine = conn.execute("SELECT status FROM send_queue WHERE enrollment_id=?", (enr_id,)).fetchone()
+    other = conn.execute("SELECT status FROM send_queue WHERE enrollment_id=?", (other_id,)).fetchone()
+    assert mine["status"] == "cancelled"
+    assert other["status"] == "pending", "the other contact's row must not be cancelled"
+    conn.close()
+
+
+def test_resume_rewinds_the_cancelled_step(env):
+    """OC-5 finding 3: resume re-stages the cancelled step instead of silently skipping it —
+    step counter rewinds past the cancelled step, exactly once."""
+    client, out, enr_id, _ = _scoped_fixture(env)
+    r = client.post(f"/api/enrollments/{enr_id}/status", json={"status": "paused"})
+    assert r.status_code == 200
+    r = client.post(f"/api/enrollments/{enr_id}/status", json={"status": "active"})
+    assert r.status_code == 200, r.text[:200]
+    assert r.json()["steps_rewound"] == 1
+    conn = sqlite3.connect(out)
+    conn.row_factory = sqlite3.Row
+    enr = conn.execute("SELECT step FROM enrollments WHERE id=?", (enr_id,)).fetchone()
+    # step-1 row cancelled while enrollment.step was 1 — rewound to 0 so step 1 re-stages
+    assert enr["step"] == 0, f"step must rewind below the cancelled step, got {enr['step']}"
+    conn.close()
+    # second resume must not rewind again — rows are consumed
+    r = client.post(f"/api/enrollments/{enr_id}/status", json={"status": "paused"})
+    conn = sqlite3.connect(out)
+    conn.row_factory = sqlite3.Row
+    conn.execute("UPDATE enrollments SET step=1 WHERE id=?", (enr_id,))
+    conn.commit()
+    conn.close()
+    r = client.post(f"/api/enrollments/{enr_id}/status", json={"status": "active"})
+    assert r.json()["steps_rewound"] == 0
+
+
+def test_legacy_unstamped_rows_still_cancel_by_dot_campaign(env):
+    """backward compatibility: rows predating the enrollment_id column (NULL) cancel via the
+    legacy dot+campaign fallback."""
+    client, out, enr_id = _enrollment_with_queue(env)
+    r = client.post(f"/api/enrollments/{enr_id}/status", json={"status": "closed"})
+    assert r.status_code == 200
+    assert r.json()["queue_cancelled"] == 1
+    conn = sqlite3.connect(out)
+    conn.row_factory = sqlite3.Row
+    q = conn.execute("SELECT status, enrollment_id FROM send_queue WHERE dot_number='111'").fetchone()
+    assert q["status"] == "cancelled" and q["enrollment_id"] is None
+    conn.close()

@@ -43,9 +43,12 @@ def test_operator_selection_independent_per_status(acc):
     assert rows["suspended"]["restriction_source"] == "operator"
 
 
-def test_intake_only_semantics_in_dispatch(acc):
+def test_intake_only_semantics_in_dispatch(acc, monkeypatch):
     """Spec 03 invariant: unselecting a status blocks NEW intake but the dispatcher still
     allows follow-ups to already-enrolled carriers of that status."""
+    # the unit under test is intake-vs-dispatch semantics, not the wall-clock day policy —
+    # pin a permissive policy or the suite fails on weekends/holidays
+    monkeypatch.setattr("app.ses.sending_policy", lambda conn, when=None: {"first_touch": True, "followup": True})
     conn, s = acc["db"], acc["s"]
     conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES(?,?,datetime('now'))", ("send_status_inactive","0"))
     conn.commit()

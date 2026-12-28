@@ -173,6 +173,9 @@ def test_send_time_recheck_cancels_suppressed_race(env, monkeypatch):
 
 def test_send_time_recheck_allows_clean_lead(env, monkeypatch):
     """control: an active lead's due row DOES send (proves the harness itself works)."""
+    # pin permissive day policy — the send-path harness is the unit under test,
+    # not the wall-clock schedule (red suite every weekend/holiday otherwise)
+    monkeypatch.setattr(env["ses"], "sending_policy", lambda conn, when=None: {"first_touch": True, "followup": True})
     seed_send(env)
     conn = env["db"]()
     conn.execute("UPDATE send_queue SET scheduled_at='2020-01-01 00:00:00' WHERE dot_number='DOT1'")

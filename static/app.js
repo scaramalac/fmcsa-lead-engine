@@ -773,7 +773,7 @@ function wireDetailCrm(lead) {
     if (btn._busy) return;
     btn._busy = true;
     try {
-      await postJson('/api/outreach/tasks', {dot_number: dot, note, due_date: $('taskDue')?.value || ''});
+      await postJson('/api/outreach/tasks', {dot_number: dot, note, due_date: $('taskDue')?.value || '', workspace_id: currentWorkspaceId() ? Number(currentWorkspaceId()) : 1});
       $('taskNote').value = '';
       showToast('Task added');
       loadLeadTasks(dot);
@@ -861,10 +861,89 @@ function renderTemplateList(selectedId=null) {
   }).join('') || '<div class="empty">No templates yet.</div>';
   document.querySelectorAll('[data-template-id]').forEach(row => row.addEventListener('click', () => {
     const t = templates.find(x => Number(x.id) === Number(row.dataset.templateId));
-    if (t) selectTemplate(t);
+    if (t) _guardedTemplateAction(() => selectTemplate(t));
   }));
   if (!selectedId && templates.length && !els.templateId.value) selectTemplate(templates[0]);
+  wireAbCompare();
 }
+// ── A/B head-to-head comparison (P24 surface — consumes /api/ses/ab-test) ──
+async function renderAbCompare() {
+  const panel = $('abComparePanel');
+  if (!panel) return;
+  const templates = (crmMeta.templates || []).filter(t => t.channel === 'email');
+  if (templates.length < 2) {
+    panel.innerHTML = '<div class="empty">Need at least two email templates to compare.</div>';
+    return;
+  }
+  const opts = templates.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
+  panel.innerHTML = `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    <select id="abSelA" aria-label="Variant A">${opts}</select>
+    <span class="muted">vs</span>
+    <select id="abSelB" aria-label="Variant B">${opts}</select>
+    <button id="abRunBtn" class="button secondary" type="button">Compare</button>
+    <span id="abStatus" class="muted" style="font-size:12px"></span></div>
+    <div id="abResult" style="margin-top:8px"></div>`;
+  if (templates[1]) $('abSelB').value = String(templates[1].id);
+  $('abRunBtn').onclick = async () => {
+    const a = Number($('abSelA').value), b = Number($('abSelB').value);
+    if (a === b) { $('abStatus').textContent = 'pick two different templates'; return; }
+    $('abStatus').textContent = 'comparing…';
+    try {
+      const r = await fetchJson(`/api/ses/ab-test?a=${a}&b=${b}`);
+      const name = (id) => esc((templates.find(t => Number(t.id) === id) || {}).name || id);
+      const VERDICTS = { a_wins: ['A wins', '#34d399'], b_wins: ['B wins', '#34d399'], inconclusive: ['inconclusive — keep gathering data', '#fbbf24'], insufficient_data: ['insufficient data (need 10+ sends each)', '#94a3b8'] };
+      const [vt, vc] = VERDICTS[r.verdict] || [r.verdict, '#94a3b8'];
+      const prob = r.prob_b_beats_a != null ? ` · P(B beats A) = ${(r.prob_b_beats_a * 100).toFixed(1)}%` : '';
+      const row = (label, val, color) => `<div style="display:flex;justify-content:space-between;gap:12px;padding:3px 0;font-size:13px;flex-wrap:wrap"><span class="muted">${label}</span><strong${color ? ` style="color:${color}"` : ''}>${val}</strong></div>`;
+      $('abResult').innerHTML = `<div style="margin-top:6px">
+        ${row('A — ' + name(r.a.template_id), `${r.a.sent} sent · ${r.a.replies} replies · ${r.a.rate}%`)}
+        ${row('B — ' + name(r.b.template_id), `${r.b.sent} sent · ${r.b.replies} replies · ${r.b.rate}%`)}
+        ${row('verdict', vt + prob, vc)}</div>`;
+      $('abStatus').textContent = '';
+    } catch (e) { $('abStatus').textContent = 'compare failed: ' + (e && e.message ? e.message : e); }
+  };
+}
+function wireAbCompare() {
+  const btn = $('abCompareBtn');
+  if (!btn || btn._wired) return;
+  btn._wired = true;
+  btn.onclick = () => {
+    const panel = $('abComparePanel');
+    if (!panel) return;
+    const open = panel.style.display !== 'none';
+    panel.style.display = open ? 'none' : 'block';
+    if (!open) renderAbCompare();
+  };
+}
+
+let _templateGuard = null;
+let _templateCleanSnapshot = '';
+function _templateEditorSnapshot() {
+  return [els.templateId.value, els.templateChannel.value, els.templateName.value, els.templateSubject.value, els.templateBody.value].join('');
+}
+function _markTemplateClean() { _templateCleanSnapshot = _templateEditorSnapshot(); }
+function _templateEditorDirty() {
+  if (!$('templatesView') || $('templatesView').classList.contains('hidden')) return false;
+  return _templateEditorSnapshot() !== _templateCleanSnapshot;
+}
+function _getTemplateGuard() {
+  if (_templateGuard || typeof createUnsavedGuard !== 'function') return _templateGuard;
+  _templateGuard = createUnsavedGuard({
+    isDirty: _templateEditorDirty,
+    beforeUnloadEnabled: true,
+    message: 'You have unsaved template changes. Leave anyway?',
+  });
+  return _templateGuard;
+}
+function _guardedTemplateAction(action) {
+  const g = _getTemplateGuard();
+  if (g && _templateEditorDirty()) {
+    g.requestNavigation(() => { _markTemplateClean(); action(); });
+    return;
+  }
+  action();
+}
+
 function selectTemplate(t) {
   setTimeout(runSpamCheck, 50);
   els.templateId.value = t.id;
@@ -873,6 +952,42 @@ function selectTemplate(t) {
   els.templateSubject.value = t.subject || '';
   els.templateBody.value = t.body || '';
   renderTemplateList(t.id);
+  renderDesignBlocks();
+  loadVersionHistory(t.id);
+  _markTemplateClean();
+}
+async function loadVersionHistory(templateId) {
+  const mount = document.getElementById('versionHistory');
+  const preview = document.getElementById('versionPreview');
+  if (!mount || typeof renderVersionHistory !== 'function') return;
+  if (preview) { preview.style.display = 'none'; preview.textContent = ''; }
+  if (!templateId) { mount.textContent = ''; return; }
+  try {
+    const data = await fetchJson('/api/templates/' + templateId + '/versions');
+    const list = (data && data.versions) || [];
+    const detailed = await Promise.all(list.map(async v => {
+      try {
+        const full = await fetchJson('/api/templates/' + templateId + '/versions/' + v.version);
+        const row = full && (full.version_row || full);
+        return Object.assign({}, v, { body: (row && row.body) != null ? row.body : null });
+      } catch (e) { return v; }
+    }));
+    // backend snapshots copy the template's own active flag into every version row,
+    // which makes superseded versions badge as "Active" (testing-agent finding). Currency
+    // is a positional fact: only the highest version may show the badge, relabeled honestly.
+    const maxV = detailed.reduce((m, v) => Math.max(m, Number(v.version) || 0), 0);
+    detailed.forEach(v => {
+      v.active = (Number(v.version) === maxV) && !!v.active;
+    });
+    renderVersionHistory(mount, {
+      versions: detailed,
+      on_preview: (item) => {
+        if (!preview) return;
+        preview.style.display = 'block';
+        preview.textContent = 'Version ' + item.version + ' (read-only preview)' + String.fromCharCode(10) + (item.body != null ? item.body : '(body unavailable)');
+      },
+    });
+  } catch (e) { mount.textContent = ''; }
 }
 function newTemplate() {
   els.templateId.value = '';
@@ -881,6 +996,9 @@ function newTemplate() {
   els.templateSubject.value = '';
   els.templateBody.value = '';
   renderTemplateList(-1);
+  renderDesignBlocks();
+  loadVersionHistory('');
+  _markTemplateClean();
 }
 async function deleteTemplate() {
   const id = els.templateId.value;
@@ -890,6 +1008,7 @@ async function deleteTemplate() {
   els.templateId.value = '';
   await ensureCrmMeta(true);
   renderTemplateList();
+  _markTemplateClean();
 }
 async function deleteSequence() {
   const id = els.sequenceId.value;
@@ -935,7 +1054,7 @@ function renderSpamLint() {
 
 async function saveTemplate() {
   try {
-    await postJson('/api/templates', {
+    const saved = await postJson('/api/templates', {
       id: els.templateId.value ? Number(els.templateId.value) : undefined,
       channel: els.templateChannel.value,
       name: els.templateName.value,
@@ -945,8 +1064,12 @@ async function saveTemplate() {
       workspace_id: currentWorkspaceId() ? Number(currentWorkspaceId()) : undefined,
     });
     await ensureCrmMeta(true);
-    renderTemplateList();
+    if (!els.templateId.value && saved && saved.id) {
+      els.templateId.value = String(saved.id);
+    }
+    renderTemplateList(els.templateId.value || null);
     renderSequenceList();
+    _markTemplateClean();
     showToast('Template saved');
   } catch (e) { showError(e.message); }
 }
@@ -993,10 +1116,25 @@ function renderStepRows() {
       <span class="step-wait">day${Number(step.delay_days) === 1 ? '' : 's'}, then send</span>
       <select class="step-template">${emailTemplateOptions(step.template_id)}</select>
       <select class="step-template-b" title="Optional B variant for A/B testing">${emailTemplateOptions(step.template_b_id, '— no B variant —')}</select>
-      <button type="button" class="step-remove" title="Remove step">×</button>
+      <button type="button" class="step-up" title="Move step up" aria-label="Move step ${i + 1} up" ${i === 0 ? 'disabled' : ''}>↑</button>
+      <button type="button" class="step-down" title="Move step down" aria-label="Move step ${i + 1} down" ${i === steps.length - 1 ? 'disabled' : ''}>↓</button>
+      <button type="button" class="step-remove" title="Remove step" aria-label="Remove step ${i + 1}">×</button>
     </div>`).join('') || '<div class="empty">No steps yet — click "+ Add step".</div>';
   els.stepRows.querySelectorAll('.step-row').forEach(row => {
     row.querySelectorAll('input,select').forEach(input => input.addEventListener('change', syncStepsFromRows));
+    const moveStep = (delta) => {
+      syncStepsFromRows();
+      const steps = readStepsJson();
+      const from = Number(row.dataset.stepIndex);
+      const to = from + delta;
+      if (to < 0 || to >= steps.length) return;
+      const [moved] = steps.splice(from, 1);
+      steps.splice(to, 0, moved);
+      els.sequenceSteps.value = JSON.stringify(steps, null, 2);
+      renderStepRows();
+    };
+    row.querySelector('.step-up').addEventListener('click', () => moveStep(-1));
+    row.querySelector('.step-down').addEventListener('click', () => moveStep(1));
     row.querySelector('.step-remove').addEventListener('click', () => {
       const steps = readStepsJson();
       steps.splice(Number(row.dataset.stepIndex), 1);
@@ -1004,6 +1142,29 @@ function renderStepRows() {
       renderStepRows();
     });
   });
+  renderStepPreviewPanel();
+}
+const STEP_PREVIEW_SAMPLE = {
+  company_name: 'North Star Freight Logistics LLC',
+  officer_first_name: 'Dana',
+  state: 'TX',
+  sender_name: 'Alex',
+  sender_postal_address: '123 Example Ave, Austin TX 78701',
+  unsubscribe_url: 'https://preview.invalid/unsubscribe/sample',
+};
+function renderStepPreviewPanel() {
+  const mount = $('stepPreviewMount');
+  if (!mount || typeof renderStepPreview !== 'function') return;
+  const steps = readStepsJson().map((step, i) => {
+    const t = (crmMeta.templates || []).find(x => Number(x.id) === Number(step.template_id));
+    return {
+      name: (t && t.name) || ('Step ' + (i + 1)),
+      delay_days: Number(step.delay_days) || 0,
+      subject: (t && t.subject) || '',
+      body: (t && t.body) || '',
+    };
+  });
+  renderStepPreview(mount, { steps, sample_lead: STEP_PREVIEW_SAMPLE });
 }
 function syncStepsFromRows() {
   const existing = readStepsJson();
@@ -1023,6 +1184,7 @@ function syncStepsFromRows() {
     steps.push(step);
   });
   els.sequenceSteps.value = JSON.stringify(steps, null, 2);
+  renderStepPreviewPanel();
 }
 function addStepRow() {
   const steps = readStepsJson();
@@ -1570,6 +1732,7 @@ async function loadSesReplies() {
           <button class="button secondary reply-classify${['positive'].includes(r.classification) ? ' cls-active-positive' : ''}" data-id="${r.id}" data-cls="positive">Positive${['positive'].includes(r.classification) ? ' ✓' : ''}</button>
           <button class="button secondary reply-classify${['negative','negative-auto'].includes(r.classification) ? ' cls-active-negative' : ''}" data-id="${r.id}" data-cls="negative">Negative${['negative','negative-auto'].includes(r.classification) ? ' ✓' : ''}</button>
           <button class="button secondary reply-classify${r.classification === 'not_interested' ? ' cls-active-notinterested' : ''}" data-id="${r.id}" data-cls="not_interested">Not interested${r.classification === 'not_interested' ? ' ✓' : ''}</button>
+          ${['positive'].includes(r.classification) ? `<button class="button secondary reply-convert-opp" data-id="${r.id}" data-dot="${esc(String(r.dot_number || ''))}" title="Convert this positive reply into a pipeline deal">→ Deal</button>` : ''}
           <button class="button secondary reply-compose" data-id="${r.id}">Reply ✎</button>
           <button class="button secondary reply-ai-draft" data-id="${r.id}">AI draft</button>
         </div>
@@ -1579,6 +1742,23 @@ async function loadSesReplies() {
           <div class="form-actions"><button class="button primary reply-send" data-id="${r.id}">Send reply</button><button class="button secondary reply-redraft" data-id="${r.id}" type="button">Regenerate ⟳</button><span class="reply-send-status muted"></span></div>
         </div>
       </div>`).join('');
+    els.sesReplies.querySelectorAll('.reply-convert-opp').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        try {
+          await postJson('/api/opportunities', {
+            workspace_id: currentWorkspaceId() ? Number(currentWorkspaceId()) : 1,
+            dot_number: btn.dataset.dot,
+            reply_id: Number(btn.dataset.id),
+          });
+          btn.textContent = 'Deal created ✓';
+          showToast('Deal created — see Pipeline board');
+        } catch (e) {
+          btn.disabled = false;
+          showToast((e && e.message) || 'Could not create deal (one may already exist)');
+        }
+      });
+    });
     els.sesReplies.querySelectorAll('.reply-expand').forEach(btn => {
       btn.addEventListener('click', () => {
         const full = btn.nextElementSibling;
@@ -1705,6 +1885,40 @@ function resolveSpintax(text) {
   return out;
 }
 
+function renderMobilePreview() {
+  // P18 mobile preview — synthetic worst-case rendering through OC-6's standalone component.
+  // every personalization field except company_name is treated as missing so the operator
+  // sees exactly what a lead with incomplete data would receive; unsubscribe is inert.
+  const mount = document.getElementById('mobilePreview');
+  if (!mount || typeof renderTemplateMobilePreview !== 'function') return;
+  const subject = els.templateSubject ? els.templateSubject.value || '' : '';
+  const body = els.templateBody ? els.templateBody.value || '' : '';
+  if (!subject.trim() && !body.trim()) { mount.innerHTML = ''; return; }
+  const missing = [];
+  const seen = {};
+  const re = /\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g;
+  let m;
+  const scan = (t) => { while ((m = re.exec(t)) !== null) { const f = m[1]; if (f !== 'company_name' && f !== 'unsubscribe_url' && !seen[f]) { seen[f] = 1; missing.push(f); } } };
+  scan(subject); scan(body);
+  renderTemplateMobilePreview(mount, {
+    subject, body,
+    company_name: 'North Star Regional Intermodal & Specialized Freight Logistics Cooperative LLC',
+    missing_fields: missing,
+    unsubscribe_url: 'https://preview.invalid/unsubscribe/sample-token',
+    width: 390,
+  });
+}
+
+function renderDesignBlocks() {
+  // P18 design blocks — OC-6's standalone palette inserts building-block markup
+  // into the template body at the cursor. Re-rendered lazily once per editor open.
+  const mount = document.getElementById('designBlocks');
+  if (!mount || typeof renderDesignBlocksPalette !== 'function') return;
+  if (mount.dataset.mounted === '1') return;
+  mount.dataset.mounted = '1';
+  renderDesignBlocksPalette(mount, { target_id: 'templateBody' });
+}
+
 async function testSpintax() {
   if (!els.spintaxPreview) return;
   const subject = els.templateSubject.value || '';
@@ -1722,6 +1936,10 @@ async function testSpintax() {
   } catch (e) {
     els.spintaxPreview.innerHTML = `<div class="muted">Preview error: ${esc(e.message)}</div>`;
   }
+  // independent surface: the synthetic mobile preview needs no sample lead —
+  // it renders even when the registry-backed spintax preview errors
+  renderMobilePreview();
+  renderDesignBlocks();
 }
 
 async function loadWarmLeads() {
@@ -1887,7 +2105,7 @@ function renderCallListActive() {
       <div class="cl-card-head">
         <div>
           <div class="cl-company">${esc(r.company_name || '')}</div>
-          <div class="cl-meta">DOT ${esc(r.dot_number)}${r.state ? ' · ' + esc(r.state) : ''}${r.power_units ? ' · ' + r.power_units + ' trucks' : ''}${officer ? ' · ' + esc(officer) : ''}</div>
+          <div class="cl-meta">DOT ${esc(r.dot_number)}${r.state ? ' · ' + esc(r.state) : ''}${r.power_units ? ' · ' + esc(String(r.power_units)) + ' trucks' : ''}${officer ? ' · ' + esc(officer) : ''}</div>
         </div>
         <div class="cl-score">score ${r.score}</div>
       </div>
@@ -2037,6 +2255,10 @@ function openSection(sec) {
 }
 let lastViewActivation = { view: null, at: 0 };
 function switchView(viewId, skipHash) {
+  if (viewId !== 'templatesView' && _templateEditorDirty()) {
+    const g = _getTemplateGuard();
+    if (g) { g.requestNavigation(() => { _markTemplateClean(); switchView(viewId, skipHash); }); return; }
+  }
   const nowMs = Date.now();
   const alreadyVisible = !document.getElementById(viewId)?.classList.contains('hidden');
   if (alreadyVisible && lastViewActivation.view === viewId && nowMs - lastViewActivation.at < 400) return;
@@ -2097,6 +2319,7 @@ function switchView(viewId, skipHash) {
     loadSesAnalytics();
   } else if (viewId === 'inboxView') {
     loadInbox().catch(e => showError(e.message));
+    loadSesReplies().catch(() => {});
   } else if (viewId === 'tasksView') {
     loadTasksTab().catch(() => {});
   } else if (viewId === 'broadcastsView') {
@@ -2108,7 +2331,7 @@ function switchView(viewId, skipHash) {
     loadWarmupStrip().catch(() => {});
     loadSendHealth().catch(() => {});
   } else if (viewId === 'pipelineView') {
-    loadPipeline().catch(() => {});
+    loadPipeline().catch(() => {}); loadDeals().catch(() => {});
   } else if (viewId === 'calllistView') {
     loadCallList().catch(() => {});
   }
@@ -2450,6 +2673,122 @@ const KANBAN_STAGES = [
   ['signed', 'Signed', '#059669'],
   ['active', 'Active carriers', '#047857'],
 ];
+async function loadDeals() {
+  const board = $('dealsBoard');
+  if (!board) return;
+  try {
+    const ws = currentWorkspaceId() ? Number(currentWorkspaceId()) : 1;
+    const data = await fetchJson('/api/opportunities?workspace=' + ws);
+    const opps = data.opportunities || [];
+    const stages = data.stages || ['open', 'qualified', 'proposal', 'won', 'lost'];
+    if (!opps.length) {
+      board.innerHTML = '<div class="empty">No deals yet — convert a positive reply from the inbox with the → Deal button.</div>';
+      return;
+    }
+    const LABELS = {open: 'Open', qualified: 'Qualified', proposal: 'Proposal', won: 'Won', lost: 'Lost'};
+    const COLORS = {open: '#60a5fa', qualified: '#fbbf24', proposal: '#a78bfa', won: '#34d399', lost: '#6b7280'};
+    board.innerHTML = stages.map(stage => {
+      const rows = opps.filter(o => o.stage === stage);
+      return `<div class="kan-col" data-stage="${stage}">
+        <div class="kan-head" style="border-top-color:${COLORS[stage] || '#888'}">${LABELS[stage] || stage} <span class="kan-count">${rows.length}</span></div>
+        <div class="kan-cards">${rows.map(o => `
+          <div class="kan-card" data-opp="${o.id}">
+            <div class="kan-name">${esc(o.company_name || ('DOT ' + o.dot_number))}</div>
+            <div class="kan-sub muted">${o.company_name ? 'DOT ' + esc(o.dot_number) : ''}${o.state ? ' · ' + esc(o.state) : ''}${o.power_units ? ' · ' + esc(String(o.power_units)) + ' trucks' : ''}</div>
+            <div class="kan-sub">${o.value_cents ? '$' + (o.value_cents / 100).toLocaleString() : 'no value set'}${o.notes ? ' · ' + esc(o.notes.slice(0, 60)) : ''}</div>
+            ${!['won', 'lost'].includes(stage) ? `<div style="display:flex;gap:4px;margin-top:4px">
+              ${stages.filter(s => !['won', 'lost'].includes(s) && stages.indexOf(s) > stages.indexOf(stage)).map(s => `<button class="button secondary opp-move" data-id="${o.id}" data-to="${s}" style="font-size:11px;padding:2px 6px">→ ${LABELS[s]}</button>`).join('')}
+              <button class="button secondary opp-move" data-id="${o.id}" data-to="won" style="font-size:11px;padding:2px 6px">Won</button>
+              <button class="button secondary opp-move" data-id="${o.id}" data-to="lost" style="font-size:11px;padding:2px 6px;color:#f87171">Lost</button>
+            </div>` : `<div class="kan-sub muted">${o.close_reason ? esc(o.close_reason) : ''}</div>`}
+          </div>`).join('') || '<div class="kan-empty">empty</div>'}
+        </div>
+      </div>`;
+    }).join('');
+    board.querySelectorAll('.opp-move').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        try {
+          let reason = null;
+          if (['won', 'lost'].includes(btn.dataset.to)) {
+            reason = prompt((btn.dataset.to === 'won' ? 'Won' : 'Lost') + ' — close reason (optional):') || null;
+            if (reason === null && btn.dataset.to === 'lost') { btn.disabled = false; return; }
+          }
+          await postJson('/api/opportunities/' + btn.dataset.id + '/transition', {to_stage: btn.dataset.to, close_reason: reason});
+          loadDeals().catch(() => {});
+        } catch (e) {
+          showToast((e && e.message) || 'Transition rejected');
+          btn.disabled = false;
+        }
+      });
+    });
+    board.querySelectorAll('.kan-card[data-opp]').forEach(card => {
+      card.style.cursor = 'pointer';
+      card.addEventListener('click', (ev) => {
+        if (ev.target.closest('button')) return;
+        openDealDrawer(card.dataset.opp).catch(() => {});
+      });
+    });
+  } catch (e) {
+    board.innerHTML = '<div class="empty">Deals unavailable — ' + esc((e && e.message) || 'error') + '</div>';
+  }
+}
+
+async function openDealDrawer(oppId) {
+  document.body.classList.add('drawer-open');
+  const _bd = $('drawerBackdrop'); if (_bd) _bd.style.pointerEvents = '';
+  els.detailContent.innerHTML = '<div class="empty">Loading deal…</div>';
+  const LABELS = {open: 'Open', qualified: 'Qualified', proposal: 'Proposal', won: 'Won', lost: 'Lost'};
+  try {
+    const d = await fetchJson('/api/opportunities/' + oppId);
+    const hist = (d.history || []).map(h => {
+      const when = (h.created_at || '').slice(0, 16).replace('T', ' ');
+      const move = h.from_stage ? (LABELS[h.from_stage] || h.from_stage) + ' → ' + (LABELS[h.to_stage] || h.to_stage) : 'Deal created';
+      return `<div class="kv"><div class="k">${esc(when)}</div><div class="v">${esc(move)}${h.actor_email ? ' · ' + esc(h.actor_email) : ''}${h.reason && h.reason !== 'deal created' ? ' — ' + esc(h.reason) : ''}</div></div>`;
+    }).join('') || '<div class="muted">No history</div>';
+    const isTerminal = ['won', 'lost'].includes(d.stage);
+    els.detailContent.innerHTML = `
+      <h2 class="detail-title">${esc(d.company_name || ('DOT ' + d.dot_number))}</h2>
+      <div class="muted" style="margin-bottom:10px">${esc(LABELS[d.stage] || d.stage)} deal${d.state ? ' · ' + esc(d.state) : ''}${d.power_units ? ' · ' + esc(String(d.power_units)) + ' trucks' : ''}${d.authority_status ? ' · ' + esc(d.authority_status) : ''}</div>
+      <div class="kv-grid">
+        ${kv('DOT', d.dot_number)}
+        ${kv('Email', d.carrier_email, true)}
+        ${kv('Phone', d.carrier_phone, true)}
+        ${kv('Owner', d.owner_email)}
+        ${kv('Opened', (d.opened_at || '').slice(0, 10))}
+        ${d.closed_at ? kv('Closed', (d.closed_at || '').slice(0, 10)) : ''}
+      </div>
+      <div style="margin:14px 0 6px"><strong>Value (USD)</strong></div>
+      <input id="dealValueInput" type="number" min="0" step="any" style="width:160px" value="${d.value_cents ? (d.value_cents / 100) : ''}" placeholder="no value set" ${isTerminal ? 'disabled' : ''}>
+      <div style="margin:14px 0 6px"><strong>Notes</strong></div>
+      <textarea id="dealNotesInput" rows="4" style="width:100%" ${isTerminal ? 'disabled' : ''}>${esc(d.notes || '')}</textarea>
+      ${!isTerminal ? '<button class="button" id="dealSaveBtn" style="margin-top:8px">Save deal</button>' : ''}
+      <div style="margin:18px 0 6px"><strong>History</strong></div>
+      <div class="kv-grid">${hist}</div>
+      ${d.reply_id ? `<div style="margin-top:14px"><a href="#inboxView" class="button secondary" onclick="closeDrawer&&closeDrawer()">Open in inbox</a></div>` : ''}
+    `;
+    const saveBtn = $('dealSaveBtn');
+    if (saveBtn) {
+      saveBtn.addEventListener('click', async () => {
+        saveBtn.disabled = true;
+        try {
+          const rawVal = $('dealValueInput').value;
+          const payload = {notes: $('dealNotesInput').value};
+          if (rawVal !== '') payload.value_cents = Math.round(parseFloat(rawVal) * 100);
+          await fetchJson('/api/opportunities/' + oppId, {method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)});
+          showToast('Deal saved');
+          loadDeals().catch(() => {});
+        } catch (e) {
+          showToast((e && e.message) || 'Save failed');
+          saveBtn.disabled = false;
+        }
+      });
+    }
+  } catch (e) {
+    els.detailContent.innerHTML = '<div class="empty">Deal unavailable — ' + esc((e && e.message) || 'error') + '</div>';
+  }
+}
+
 async function loadPipeline() {
   const board = $('kanbanBoard');
   if (!board) return;
@@ -2498,7 +2837,7 @@ async function loadPipeline() {
           try {
             await postJson('/api/outreach/leads/' + btn.dataset.dot, {status: stage});
             showToast('Moved to ' + stage.replace('_', ' '));
-            loadPipeline().catch(() => {});
+            loadPipeline().catch(() => {}); loadDeals().catch(() => {});
           } catch (err) { showError(err.message); }
         }));
         const closeMenu = (ev) => { if (!menu.contains(ev.target)) { menu.remove(); document.removeEventListener('click', closeMenu); } };
@@ -2525,7 +2864,7 @@ async function loadPipeline() {
         try {
           await postJson('/api/outreach/leads/' + dot, {status: stage});
           showToast('Moved to ' + stage.replace('_', ' '));
-          loadPipeline().catch(() => {});
+          loadPipeline().catch(() => {}); loadDeals().catch(() => {});
         } catch (err) { showError(err.message); }
       });
     });
@@ -2739,6 +3078,7 @@ window.loadPostmaster = loadPostmaster;
           });
         }
       } catch (e) { /* why-low is additive — never break the progress bar */ }
+      renderOpsWaterfall();
     } catch (e) { /* silent */ }
   }
   renderSendProgress();
@@ -2768,6 +3108,15 @@ window.loadPostmaster = loadPostmaster;
       + '<span class="muted"> · failed: </span><strong>' + (counts.failed || 0) + '</strong>'
       + '<span class="muted"> · cancelled: </span><strong>' + (counts.cancelled || 0) + '</strong>'
       + '</div>';
+    const uncertainRows = data.uncertain || [];
+    if (uncertainRows.length) {
+      html += '<div style="background:rgba(217,119,6,.1);border:1px solid rgba(217,119,6,.4);border-radius:8px;padding:8px 10px;margin-bottom:10px;font-size:12px">'
+        + '<strong>⚠ ' + uncertainRows.length + ' uncertain send' + (uncertainRows.length > 1 ? 's' : '') + ' quarantined</strong>'
+        + '<span class="muted"> — the provider connection died mid-handoff, so we cannot know whether these carriers received the email. They are never retried automatically (a double-send is worse than silence). Manual review workflow is in design — contact support to resolve.</span>'
+        + '<div style="margin-top:6px">'
+        + uncertainRows.map(r => '<div style="padding:2px 0;border-top:1px solid rgba(217,119,6,.2)">' + esc(r.recipient || '') + ' · <span class="muted">' + esc((r.subject || '').slice(0, 50)) + '</span> · <span class="muted">' + esc((r.updated_at || '').slice(0, 10)) + '</span></div>').join('')
+        + '</div></div>';
+    }
     if (!upcoming.length) {
       html += '<div class="muted" style="font-size:12px">Nothing scheduled — the queue is clear.</div>';
     } else {
@@ -2853,7 +3202,7 @@ window.loadPostmaster = loadPostmaster;
         html += '<div style="font-size:12px;font-weight:700;margin:8px 0 3px;color:' + esc(w.visual_color || '#4f46e5') + '">'
           + esc(w.name) + (w.configured ? '' : ' <span class="ws-badge unconfigured">unconfigured</span>')
           + (w.status !== 'active' ? ' <span class="ws-badge paused">' + esc(w.status) + '</span>' : '')
-          + (window._isAdmin && w.role === 'owner' ? ' <button class="button secondary" style="padding:1px 7px;font-size:10px" onclick="window._wsBrandEdit(' + w.id + ')">brand</button> <button class="button secondary" style="padding:1px 7px;font-size:10px" onclick="window._wsActivity(' + w.id + ')">activity</button> <button class="button secondary" style="padding:1px 7px;font-size:10px" onclick="window._wsSenders(' + w.id + ')">senders</button>' : '') + '</div>';
+          + (window._isAdmin && w.role === 'owner' ? ' <button class="button secondary" style="padding:1px 7px;font-size:10px" onclick="window._wsBrandEdit(' + w.id + ')">brand</button> <button class="button secondary" style="padding:1px 7px;font-size:10px" onclick="window._wsActivity(' + w.id + ')">activity</button> <button class="button secondary" style="padding:1px 7px;font-size:10px" onclick="window._wsSenders(' + w.id + ')">senders</button>' + (w.status !== 'active' ? ' <button class="button secondary" style="padding:1px 7px;font-size:10px;font-weight:700" title="the terminal onboarding step — flips this business active once senders and postal identity genuinely exist" onclick="window._wsActivateWorkspace(' + w.id + ')">activate</button>' : '') : '') + '</div>';
         html += '<div id="wsReady' + w.id + '" class="muted" style="font-size:11px;margin:0 0 3px"></div>';
         window._wsBrandData = window._wsBrandData || {};
         window._wsBrandData[w.id] = w;
@@ -3037,6 +3386,20 @@ window._wsDuplicateCampaign = async function(id) {
           + (med != null ? ' · <span style="color:var(--text-secondary,#888)">median response ' + med + 'h</span>' : '')
           + '</div>';
       }
+      if (k.unresolved_replies != null) {
+        const ur = k.unresolved_replies || 0;
+        const pur = k.positive_unresolved || 0;
+        const ouh = k.oldest_unresolved_hours;
+        const mrh = k.median_resolution_hours;
+        const urColor = pur > 0 ? 'var(--danger,#c62828)' : 'var(--text-secondary,#888)';
+        slaHtml += '<div style="font-size:12px;margin-top:4px">'
+          + '<span style="font-weight:600">resolution:</span> '
+          + '<span style="color:' + urColor + ';font-weight:600">' + ur + ' unresolved</span>'
+          + (pur > 0 ? ' <span style="color:var(--danger,#c62828)">(' + pur + ' positive)</span>' : '')
+          + (ur > 0 && ouh != null ? ' <span style="color:var(--text-secondary,#888)">oldest open ' + ouh + 'h</span>' : '')
+          + (mrh != null ? ' · <span style="color:var(--text-secondary,#888)">median resolution ' + mrh + 'h</span>' : '')
+          + '</div>';
+      }
       if (k.bounce_reasons_30d && Object.keys(k.bounce_reasons_30d).length) {
         const parts = Object.entries(k.bounce_reasons_30d).sort((a,b) => b[1]-a[1]).map(([r, n]) => r + ' ×' + n);
         slaHtml += '<div style="font-size:12px;margin-top:4px"><span style="font-weight:600">bounce reasons (30d):</span> <span style="color:var(--text-secondary,#888)">' + parts.join(' · ') + '</span></div>';
@@ -3195,6 +3558,7 @@ window._wsDuplicateCampaign = async function(id) {
   $('replyFilter')?.addEventListener('change', () => loadSesReplies().catch(() => {}));
   $('dashPeriod')?.addEventListener('change', () => loadDashboard().catch(() => {}));
   $('reloadPipelineBtn')?.addEventListener('click', () => loadPipeline().catch(e => showToast(e.message)));
+  $('reloadDealsBtn')?.addEventListener('click', () => loadDeals().catch(e => showToast(e.message)));
   $('tagFilter')?.addEventListener('change', () => loadOutreachQueue().catch(() => {}));
   $('bulkContacted')?.addEventListener('click', () => bulkApply('contacted'));
   $('bulkNotInterested')?.addEventListener('click', () => bulkApply('not_interested'));
@@ -3219,7 +3583,7 @@ window._wsDuplicateCampaign = async function(id) {
   if (els.testSpintaxBtn) els.testSpintaxBtn.addEventListener('click', testSpintax);
   if (els.deleteTemplateBtn) els.deleteTemplateBtn.addEventListener('click', deleteTemplate);
   if (els.deleteSequenceBtn) els.deleteSequenceBtn.addEventListener('click', deleteSequence);
-  els.newTemplateBtn.addEventListener('click', newTemplate);
+  els.newTemplateBtn.addEventListener('click', () => _guardedTemplateAction(newTemplate));
   els.saveSequenceBtn.addEventListener('click', saveSequence);
   els.newSequenceBtn.addEventListener('click', newSequence);
   if (els.addBlocklistBtn) els.addBlocklistBtn.addEventListener('click', async () => {
@@ -3260,6 +3624,7 @@ let inboxSearch = '';
 function inboxMatches(r, f) {
   const cls = (r.classification || '').toLowerCase();
   const isAuto = cls.includes('out_of_office') || cls.includes('ooo');
+  if (f === 'sla_overdue') return !!(r.sla && r.sla.state === 'breached');
   if (f === 'needs') return (!cls && !isAuto) || !!r.positive_unworked;
   if (f === 'positive') return cls.includes('positive');
   if (f === 'negative') return cls.includes('negative') || cls === 'not_interested';
@@ -3376,6 +3741,7 @@ async function renderInboxList() {
   // counts
   const counts = {needs: 0, positive: 0, out_of_office: 0, wrong_person: 0, negative: 0, all: inboxRows.length};
   inboxRows.forEach(r => {
+    if (inboxMatches(r, 'sla_overdue')) counts.sla_overdue = (counts.sla_overdue || 0) + 1;
     if (inboxMatches(r, 'needs')) counts.needs++;
     if (inboxMatches(r, 'positive')) counts.positive++;
     if (inboxMatches(r, 'out_of_office')) counts.out_of_office++;
@@ -3419,10 +3785,19 @@ async function renderInboxList() {
     const ageH = Math.floor(age / 3600000);
     const ageTxt = inboxFilter === 'needs' ? `<span class="inbox-wait" title="waiting">${ageH >= 24 ? Math.floor(ageH / 24) + 'd' + (ageH % 24) + 'h' : ageH + 'h'} waiting</span>` : '';
     const clsBadge = r.classification ? `<span class="inbox-cls cls-${esc((r.classification || '').replace(/[^a-z_]/g, ''))}">${esc(r.classification)}</span>` : '';
+    // P22 SLA: first-response state per thread — breached is the operator-actionable signal
+    const sla = r.sla || null;
+    const slaBadge = sla && sla.state === 'breached'
+      ? `<span class="inbox-cls" style="background:#7f1d1d;color:#fecaca" title="First response overdue — target 4h">SLA overdue</span>`
+      : sla && sla.state === 'met'
+        ? `<span class="inbox-cls" style="background:#14532d;color:#bbf7d0" title="First response within target">SLA met</span>`
+        : sla && sla.state === 'pending' && sla.due_at
+          ? `<span class="inbox-cls" style="background:#713f12;color:#fde68a" title="Awaiting first response">SLA pending</span>`
+          : '';
     return `<div class="inbox-item${inboxSelected === r.id ? ' sel' : ''}" data-id="${r.id}">
       <div class="inbox-item-top"><strong>${esc(r.company_name || r.sender)}</strong>${r.positive_unworked ? '<span class="inbox-hot">HOT</span>' : ''}${ageTxt}</div>
       <div class="inbox-item-sub">${esc((r.snippet || '').slice(0, 70))}</div>
-      <div class="inbox-item-meta">${esc(fmtCT(r.created_at, true))} ${clsBadge}</div>
+      <div class="inbox-item-meta">${esc(fmtCT(r.created_at, true))} ${clsBadge} ${slaBadge}${r.resolved_at ? ' <span class="inbox-cls" style="background:#1f2937;color:#9ca3af" title="Thread resolved">resolved</span>' : ''}</div>
     </div>`;
   }).join('');
   list.querySelectorAll('.inbox-item').forEach(el => el.addEventListener('click', () => selectInboxThread(Number(el.dataset.id))));
@@ -3454,7 +3829,8 @@ async function selectInboxThread(id, skipListRefresh) {
   const oooBar = isOoo ? `<div class="ooo-bar">Out of office — funnel paused${r.paused_until ? ' until <strong>' + esc(String(r.paused_until).slice(0, 10)) + '</strong>' : ''}. <button class="button secondary small" id="oooResumeBtn" type="button">Resume now</button> <button class="button secondary small danger" id="oooStopBtn" type="button">Stop funnel</button></div>` : '';
 
   thread.innerHTML = `<button class="inbox-back" onclick="document.body.classList.remove('inbox-thread-open')">&larr; Back to inbox</button>
-    <div class="thread-head"><strong>${esc(r.subject || '(no subject)')}</strong><div class="muted">${esc(r.sender)}${r.company_name ? ' · ' + esc(r.company_name) : ''}</div></div>
+    <div class="thread-head"><strong>${esc(r.subject || '(no subject)')}</strong><div class="muted">${esc(r.sender)}${r.company_name ? ' · ' + esc(r.company_name) : ''}</div>
+    <div class="muted" style="font-size:12px;margin-top:2px">${r.resolved_at ? '<span style="color:#34d399">Resolved</span>' + (r.resolution_type && r.resolution_type !== 'resolved' ? ' ' + esc(r.resolution_type.replace(/_/g, ' ')) : '') + ' · ' + esc(fmtCT(r.resolved_at, true) || '') + (r.resolved_by ? ' · ' + esc(r.resolved_by) : '') : (r.responded_at ? '<span style="color:#60a5fa">Replied</span> · open' : '<span style="color:#fbbf24">Unreplied</span> · open')} · received ${esc(fmtCT(r.created_at, true) || '')}</div></div>
     ${oooBar}
     <div class="thread-scroll">${convoHtml}</div>
     <div class="thread-actions">
@@ -3462,6 +3838,7 @@ async function selectInboxThread(id, skipListRefresh) {
       <button class="button secondary inbox-cls-btn" data-cls="negative">Negative</button>
       <button class="button secondary inbox-cls-btn" data-cls="not_interested">Not interested</button>
       <button class="button secondary inbox-cls-btn" data-cls="wrong_person">Wrong person</button>
+      ${r.resolved_at ? '<button class="button secondary" id="threadReopenBtn" type="button">Reopen</button>' : '<button class="button secondary" id="threadResolveBtn" type="button" style="color:#34d399">Resolve</button>'}
       <button class="button secondary" id="threadDraftBtn" type="button">AI draft</button>
       ${r.dot_number ? `<button class="button secondary" id="threadTaskBtn" type="button">+ Task</button>` : ''}
       ${r.dot_number ? `<button class="button secondary" id="threadOpenLeadBtn" type="button">Open lead</button>` : ''}
@@ -3537,12 +3914,31 @@ async function selectInboxThread(id, skipListRefresh) {
     });
   }
 
+  $('threadResolveBtn')?.addEventListener('click', async () => {
+    $('threadResolveBtn').disabled = true;
+    try {
+      await postJson(`/api/ses/replies/${id}/resolve`, {resolution: 'resolved'});
+      showToast('Thread resolved');
+      await loadInbox();
+      selectInboxThread(id, true).catch(() => {});
+    } catch (e) { showError(e.message); $('threadResolveBtn').disabled = false; }
+  });
+  $('threadReopenBtn')?.addEventListener('click', async () => {
+    $('threadReopenBtn').disabled = true;
+    try {
+      await postJson(`/api/ses/replies/${id}/reopen`, {});
+      showToast('Thread reopened');
+      await loadInbox();
+      selectInboxThread(id, true).catch(() => {});
+    } catch (e) { showError(e.message); $('threadReopenBtn').disabled = false; }
+  });
   thread.querySelectorAll('.inbox-cls-btn').forEach(btn => btn.addEventListener('click', async () => {
     btn.disabled = true;
     try {
       const result = await postJson('/api/ses/replies/classify', {reply_id: id, classification: btn.dataset.cls});
       showToast(result.enrolled_sequence_name ? `Classified — enrolled in "${result.enrolled_sequence_name}"` : 'Classified');
       await loadInbox();
+      selectInboxThread(id, true).catch(() => {});
     } catch (e) { showError(e.message); btn.disabled = false; }
   }));
   $('threadDraftBtn')?.addEventListener('click', async () => {
@@ -3570,7 +3966,7 @@ async function selectInboxThread(id, skipListRefresh) {
     const note = prompt('Task note:', 'Follow up on reply');
     if (!note) return;
     try {
-      await postJson('/api/outreach/tasks', {dot_number: r.dot_number, note, due_date: new Date().toISOString().slice(0, 10)});
+      await postJson('/api/outreach/tasks', {dot_number: r.dot_number, note, due_date: new Date().toISOString().slice(0, 10), workspace_id: currentWorkspaceId() ? Number(currentWorkspaceId()) : 1});
       showToast('Task added');
     } catch (e) { showError(e.message); }
   });
@@ -3663,11 +4059,36 @@ function appConfirm(message) {
 }
 
 // ── Tasks tab ──
+function wireTasksCalendarToggle() {
+  const btn = $('tasksCalToggle');
+  if (!btn || btn._wired) return;
+  btn._wired = true;
+  btn.onclick = () => {
+    const box = $('tasksCalBox');
+    const wrap = document.querySelector('#tasksView .table-wrap');
+    if (!box) return;
+    const showing = box.style.display !== 'none';
+    box.style.display = showing ? 'none' : 'block';
+    if (wrap) wrap.style.display = showing ? '' : 'none';
+    btn.textContent = showing ? 'Calendar' : 'Agenda';
+    if (!showing) loadTasksTab().catch(() => {});
+  };
+}
+
 async function loadTasksTab() {
   const body = $('tasksBody');
   if (!body) return;
-  const data = await fetchJson('/api/outreach/tasks');
+  const wsQ = currentWorkspaceId() ? '?workspace=' + currentWorkspaceId() : '';
+  const data = await fetchJson('/api/outreach/tasks' + wsQ);
   const rows = data.rows || [];
+  wireTasksCalendarToggle();
+  const calBox = $('tasksCalBox');
+  if (calBox && calBox.style.display !== 'none' && typeof renderCalendarView === 'function') {
+    calBox.innerHTML = '';
+    renderCalendarView(calBox, rows, {
+      onTaskClick: (t) => { if (t && t.dot_number) openDetail(t.dot_number); },
+    });
+  }
   const today0 = new Date().toISOString().slice(0, 10);
   tasksDueCount = rows.filter(t => t.due_date && t.due_date <= today0).length;
   setTabCount('tasksView', rows.length || 0);
@@ -3676,12 +4097,17 @@ async function loadTasksTab() {
     return;
   }
   const today = new Date().toISOString().slice(0, 10);
-  body.innerHTML = rows.map(t => `<tr class="${t.due_date && t.due_date < today ? 'task-row-overdue' : ''}">
+  const renderRow = t => `<tr class="${t.due_date && t.due_date < today ? 'task-row-overdue' : ''}">
     <td>${esc(t.note)}</td>
     <td><a href="#" class="task-lead-link" data-dot="${esc(t.dot_number)}">${esc(t.company || t.legal_name || t.dot_number)}</a></td>
     <td>${esc(t.due_date || '—')}</td>
-    <td><button class="button secondary small task-done-btn" data-id="${t.id}" type="button">Done</button> <button class="button ghost small task-del-btn" data-id="${t.id}" type="button">Delete</button></td>
-  </tr>`).join('');
+    <td><button class="button secondary small task-done-btn" data-id="${t.id}" type="button">Done</button> <button class="button secondary small task-resched-btn" data-id="${t.id}" data-due="${esc(t.due_date || '')}" type="button">Reschedule</button> <button class="button ghost small task-del-btn" data-id="${t.id}" type="button">Delete</button></td>
+  </tr>`;
+  const overdue = rows.filter(t => t.due_date && t.due_date < today);
+  const dueToday = rows.filter(t => t.due_date === today);
+  const upcoming = rows.filter(t => !t.due_date || t.due_date > today);
+  const section = (label, list, cls) => list.length ? `<tr class="task-agenda-head ${cls}"><td colspan="4"><strong>${label}</strong> (${list.length})</td></tr>` + list.map(renderRow).join('') : '';
+  body.innerHTML = section('Overdue', overdue, 'task-head-overdue') + section('Today', dueToday, '') + section('Upcoming', upcoming, '') || '<tr><td colspan="4" class="empty">No open tasks.</td></tr>';
   body.querySelectorAll('.task-done-btn').forEach(btn => btn.addEventListener('click', async () => {
     try {
       await postJson('/api/outreach/tasks/' + btn.dataset.id + '/done', {});
@@ -3692,6 +4118,16 @@ async function loadTasksTab() {
   body.querySelectorAll('.task-del-btn').forEach(btn => btn.addEventListener('click', async () => {
     try {
       await fetchJson('/api/outreach/tasks/' + btn.dataset.id, {method: 'DELETE'});
+      loadTasksTab();
+    } catch (e) { showError(e.message); }
+  }));
+  body.querySelectorAll('.task-resched-btn').forEach(btn => btn.addEventListener('click', async () => {
+    const due = prompt('New due date (YYYY-MM-DD):', btn.dataset.due || '');
+    if (!due) return;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(due.trim())) { showToast('Use YYYY-MM-DD format'); return; }
+    try {
+      await fetchJson('/api/outreach/tasks/' + btn.dataset.id, {method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({due_date: due.trim()})});
+      showToast('Rescheduled');
       loadTasksTab();
     } catch (e) { showError(e.message); }
   }));
@@ -4029,9 +4465,9 @@ function wireInbox() {
     const idAt = i => { const v = ids[i]; return v != null && v !== '' && v !== 'undefined' ? (isNaN(+v) ? v : +v) : null; };
     if (e.key === 'j' && idx < ids.length - 1) { const v = idAt(idx + 1); if (v != null) { selectInboxThread(v); domRows[idx + 1]?.scrollIntoView({block:'nearest'}); } e.preventDefault(); }
     if (e.key === 'k' && idx >= 0) { const v = idAt(idx - 1); if (v != null) { selectInboxThread(v); domRows[idx - 1]?.scrollIntoView({block:'nearest'}); } e.preventDefault(); }
-    if (e.key === 'p' && inboxSelected) postJson('/api/ses/replies/classify', {reply_id: inboxSelected, classification: 'positive'}).then(() => loadInbox()).catch(() => {});
-    if (e.key === 'n' && inboxSelected) postJson('/api/ses/replies/classify', {reply_id: inboxSelected, classification: 'negative'}).then(() => loadInbox()).catch(() => {});
-    if (e.key === 'x' && inboxSelected) postJson('/api/ses/replies/classify', {reply_id: inboxSelected, classification: 'not_interested'}).then(() => loadInbox()).catch(() => {});
+    if (e.key === 'p' && inboxSelected) postJson('/api/ses/replies/classify', {reply_id: inboxSelected, classification: 'positive'}).then(async () => { const id = inboxSelected; await loadInbox(); selectInboxThread(id, true).catch(() => {}); }).catch(() => {});
+    if (e.key === 'n' && inboxSelected) postJson('/api/ses/replies/classify', {reply_id: inboxSelected, classification: 'negative'}).then(async () => { const id = inboxSelected; await loadInbox(); selectInboxThread(id, true).catch(() => {}); }).catch(() => {});
+    if (e.key === 'x' && inboxSelected) postJson('/api/ses/replies/classify', {reply_id: inboxSelected, classification: 'not_interested'}).then(async () => { const id = inboxSelected; await loadInbox(); selectInboxThread(id, true).catch(() => {}); }).catch(() => {});
     if (e.key === 'd' && inboxSelected) $('threadDraftBtn')?.click();
     if (e.key === 'r') $('threadReplyBox')?.focus();
   });
@@ -4049,7 +4485,7 @@ function wireTasks() {
     if (btn._busy) return;
     btn._busy = true;
     try {
-      await postJson('/api/outreach/tasks', {dot_number: dot, note, due_date: dt || new Date().toISOString().slice(0, 10)});
+      await postJson('/api/outreach/tasks', {dot_number: dot, note, due_date: dt || new Date().toISOString().slice(0, 10), workspace_id: currentWorkspaceId() ? Number(currentWorkspaceId()) : 1});
       $('newTaskNote').value = '';
       showToast('Task added');
       loadTasksTab();
@@ -4554,7 +4990,7 @@ window._wsStartWizard = async function(wsId) {
   try {
     const r = await fetchJson('/api/workspaces/' + wsId + '/wizard', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({name, purpose}) });
     window._wizardState = { campaignId: r.campaign_id, wsId: wsId, step: 1,
-      data: { purpose: purpose, statuses: ['active','pending','withdrawn'], state: '', min_power_units: '', max_power_units: '', template_ids: [], sender_account_ids: [], daily_limit: 50 } };
+      data: { purpose: purpose, statuses: ['active','pending','withdrawn'], state: '', min_power_units: '', max_power_units: '', tags_include: '', tags_exclude: '', template_ids: [], sender_account_ids: [], daily_limit: 50 } };
     window._studioRender();
   } catch (e) { showToast(e.message); }
 };
@@ -4587,7 +5023,11 @@ window._studioRender = async function() {
       + '<span><label>State (optional)</label><input id="wizState" class="studio-input" style="width:70px" maxlength="2" placeholder="TX" value="' + esc(st.data.state) + '"></span>'
       + '<span><label>Min trucks</label><input id="wizMinPU" class="studio-input" style="width:80px" type="number" min="0" value="' + esc(String(st.data.min_power_units)) + '"></span>'
       + '<span><label>Max trucks</label><input id="wizMaxPU" class="studio-input" style="width:80px" type="number" min="0" value="' + esc(String(st.data.max_power_units)) + '"></span></div>'
-      + '<div class="muted" style="font-size:11px">Cybersecurity audience: set min trucks to 50.</div>';
+      + '<div class="studio-field" style="display:flex;gap:10px">'
+      + '<span style="flex:1"><label>Require tags (optional)</label><input id="wizTagsInc" class="studio-input" placeholder="warm, opened-no-reply" value="' + esc(String(st.data.tags_include || '')) + '"></span>'
+      + '<span style="flex:1"><label>Exclude tags (optional)</label><input id="wizTagsExc" class="studio-input" placeholder="bad-fit, do-not-contact" value="' + esc(String(st.data.tags_exclude || '')) + '"></span></div>'
+      + '<div class="muted" style="font-size:11px">Cybersecurity audience: set min trucks to 50. Require tags = contact must carry at least one; exclude tags = any match drops them. Preview and fill apply identical semantics.</div>'
+      + '<div id="wizTagPanel" style="margin-top:10px"></div>';
   } else if (stepKey === 'templates') {
     body = '<div class="studio-field"><label>Sequence templates</label><div id="wizTemplates" class="studio-list">loading…</div></div>';
   } else if (stepKey === 'route') {
@@ -4610,6 +5050,7 @@ window._studioRender = async function() {
        ? '<button class="button primary" onclick="window._studioNext()">save &amp; continue →</button>'
        : '')
     + '</div></div>';
+  if (stepKey === 'audience') window._studioLoadTagPanel();
   if (stepKey === 'templates') window._studioLoadTemplates();
   if (stepKey === 'route') window._studioLoadSenders();
   if (stepKey === 'review') window._studioLoadReview();
@@ -4619,11 +5060,38 @@ window._studioRender = async function() {
   };
 };
 
-window._studioClose = function() {
+window._studioLoadTagPanel = async function() {
+  const host = document.getElementById('wizTagPanel');
+  if (!host || typeof renderAudienceFilterPanel !== 'function') return;
+  const wid = currentWorkspaceId();
+  if (!wid) return;
+  let tags = [];
+  try {
+    const res = await fetchJson('/api/workspaces/' + wid + '/tags');
+    tags = (res.tags || []).map(t => t.tag).filter(Boolean);
+  } catch (e) { tags = []; }
+  if (!tags.length) return;
+  const st = window._wizardState;
+  const split = v => String(v || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+  renderAudienceFilterPanel(host, {
+    available_tags: tags,
+    selected_include: split(st && st.data.tags_include),
+    selected_exclude: split(st && st.data.tags_exclude),
+    on_change: function(sel) {
+      const inc = document.getElementById('wizTagsInc');
+      const exc = document.getElementById('wizTagsExc');
+      if (inc) inc.value = sel.tags_include;
+      if (exc) exc.value = sel.tags_exclude;
+    }
+  });
+};
+
+window._studioClose = function(opts) {
   const host = document.getElementById('studioModal');
   if (host) host.remove();
   window._wizardState = null;
-  showToast('Draft saved — resume anytime');
+  if (!opts || !opts.silent) showToast('Draft saved — resume anytime');
+  try { ensureCrmMeta(true); } catch (e) {}
   renderCampaigns();
 };
 
@@ -4649,7 +5117,9 @@ window._studioCollect = function() {
     return { step: 'audience', payload: { statuses: statuses,
       state: document.getElementById('wizState').value.trim().toUpperCase(),
       min_power_units: minpu ? parseInt(minpu, 10) : null,
-      max_power_units: maxpu ? parseInt(maxpu, 10) : null } };
+      max_power_units: maxpu ? parseInt(maxpu, 10) : null,
+      tags_include: (document.getElementById('wizTagsInc') || {}).value || '',
+      tags_exclude: (document.getElementById('wizTagsExc') || {}).value || '' } };
   }
   if (stepKey === 'templates') {
     const ids = [...document.querySelectorAll('.wiz-template:checked')].map(cb => parseInt(cb.value, 10));
@@ -4745,9 +5215,12 @@ window._studioActivate = async function(rev) {
     const res = await fetchJson('/api/campaigns/' + st.campaignId + '/wizard/complete', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ confirm_revision: rev }) });
     if (res.activated) {
       showToast('Campaign activated — sending remains OFF until separately enabled');
-      window._studioClose();
+      window._studioClose({ silent: true });
     } else {
-      window._studioErr('Activation blocked: ' + JSON.stringify(res.gate ? res.gate.blockers : res.errors));
+      var blockers = (res.gate && res.gate.blockers) || [];
+      window._studioErr(blockers.length
+        ? 'Activation blocked: ' + blockers.map(function(b) { return (b.reason || '').replace(/_/g, ' ') + (b.detail ? ' — ' + b.detail : ''); }).join('; ')
+        : 'Activation blocked: ' + ((res.errors || []).join('; ') || 'gate not passing'));
     }
   } catch (e) { window._studioErr(e.message); }
 };
@@ -5145,6 +5618,23 @@ window._wsEnrollments = async function(btn, campaignId) {
     }
     div.innerHTML = html;
     row.parentNode.insertBefore(div, row.nextSibling);
+  } catch (e) { showToast(e.message); }
+};
+
+window._wsActivateWorkspace = async function(workspaceId) {
+  if (!confirm('Activate this business? It becomes eligible for campaign activation. Requires: at least one assigned sender and a postal identity.')) return;
+  try {
+    const r = await fetchJson('/api/workspaces/' + workspaceId + '/activate', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    });
+    if (r.activated) {
+      showToast('Workspace active — campaigns can now be activated');
+    } else if (r.gaps && r.gaps.length) {
+      showToast('not ready: ' + r.gaps.map(function(g) { return g.detail; }).join('; '), 'err');
+    } else {
+      showToast('not activated', 'err');
+    }
+    if (window.renderCampaigns) { try { window.renderCampaigns(); } catch (e) {} } else { window.location.reload(); }
   } catch (e) { showToast(e.message); }
 };
 

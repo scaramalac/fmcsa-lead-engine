@@ -1235,10 +1235,19 @@ def ses_status(check: int = 0):
 
 
 @router.post("/api/ses/test")
-def send_test_email(payload: dict[str, Any]):
+def send_test_email(payload: dict[str, Any], request: Request):
+    from app.google_auth import current_email
+    email = current_email(request)
+    if not email:
+        raise HTTPException(status_code=401, detail="authentication required")
     conn = connect()
     try:
         settings = ses_settings(conn)
+        from app.workspaces import require_any_workspace_role
+        try:
+            require_any_workspace_role(conn, email, "recruiter")
+        except PermissionError:
+            raise HTTPException(status_code=403, detail="recruiter role required in at least one workspace")
     finally:
         conn.close()
     recipient = (payload.get("recipient") or settings.get("test_recipient") or "").strip()
@@ -1420,11 +1429,20 @@ def send_now(payload: dict[str, Any], request: Request):
         raise HTTPException(status_code=400, detail="Direct sends are limited to 500 leads")
     if not template_id:
         raise HTTPException(status_code=400, detail="template_id is required")
+    from app.google_auth import current_email
+    email = current_email(request)
+    if not email:
+        raise HTTPException(status_code=401, detail="authentication required")
     conn = connect()
     result: dict[str, Any] = {"dry_run": dry_run, "sent": 0, "failed": 0, "skipped": 0, "queued": 0, "items": []}
     try:
         ensure_fmcsa_attached(conn)
         settings = ses_settings(conn)
+        from app.workspaces import require_any_workspace_role
+        try:
+            require_any_workspace_role(conn, email, "recruiter")
+        except PermissionError:
+            raise HTTPException(status_code=403, detail="recruiter role required in at least one workspace")
         template = conn.execute("SELECT * FROM templates WHERE id=? AND active=1", (template_id,)).fetchone()
         if not template or template["channel"] != "email":
             raise HTTPException(status_code=404, detail="Active email template not found")
@@ -2158,7 +2176,15 @@ def send_window_open(settings: dict[str, str]) -> bool:
     if not start or not end:
         return True
     from app.clock import now_utc
-    now = now_utc()
+    # business-timezone doctrine: the window is a BUSINESS-hours concept — evaluate it in
+    # America/Chicago, not UTC. before this fix the 08:00-18:00 window actually ran 2am-noon
+    # Chicago time, and unknown-state recipients (who fall back to this check in the send
+    # path) were gated by the shifted window.
+    try:
+        from zoneinfo import ZoneInfo
+        now = now_utc().replace(tzinfo=timezone.utc).astimezone(ZoneInfo("America/Chicago"))
+    except Exception:
+        now = now_utc()
     if (settings.get("send_weekdays_only") or "0") == "1" and now.weekday() >= 5:
         return False
     try:
@@ -2249,6 +2275,18 @@ def sending_policy(conn, when=None) -> dict:
         except Exception:
             wd = datetime.utcnow().weekday()
     else:
+        # business policy is evaluated in America/Los_Angeles — an explicit timestamp in
+        # any other timezone must be normalized BEFORE weekday/holiday evaluation, or
+        # friday-afternoon-LA becomes saturday-UTC and the wrong policy applies (OC-2's
+        # characterization proof, approval batch item 2). naive input means business-local
+        # wall clock — the semantic the test corpus was written against.
+        try:
+            from zoneinfo import ZoneInfo
+            _la = ZoneInfo("America/Los_Angeles")
+            _when = when if when.tzinfo is not None else when.replace(tzinfo=_la)
+            when = _when.astimezone(_la)
+        except Exception:
+            pass
         wd = when.weekday()
     weekend = wd >= 5
     prefix = "sched_we_" if weekend else "sched_wd_"
@@ -2408,6 +2446,12 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "CREATE TABLE IF NOT EXISTS campaigns(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, objective TEXT, statuses_include TEXT, statuses_exclude TEXT, min_fit TEXT, sequence_id INTEGER, enrollment_limit INTEGER, send_schedule TEXT, owner TEXT, active INTEGER DEFAULT 1, version INTEGER DEFAULT 1, created_at TEXT, updated_at TEXT)",
         "ALTER TABLE outreach_leads ADD COLUMN campaign_id INTEGER",
         "ALTER TABLE replies ADD COLUMN responded_at TEXT",
+        "ALTER TABLE replies ADD COLUMN drafted_reply TEXT",
+        "ALTER TABLE replies ADD COLUMN resolved_at TEXT",
+        "ALTER TABLE replies ADD COLUMN resolved_by TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE replies ADD COLUMN resolution_type TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE replies ADD COLUMN resolution_note TEXT NOT NULL DEFAULT ''",
+        "CREATE INDEX IF NOT EXISTS idx_replies_resolved_at ON replies(resolved_at)",
                 "ALTER TABLE replies ADD COLUMN worked_at TEXT",
         "ALTER TABLE outreach_leads ADD COLUMN duplicate_of TEXT",
         "ALTER TABLE sent_messages ADD COLUMN ooo_at TEXT",
@@ -2939,6 +2983,16 @@ def imap_poll_once() -> dict[str, Any]:
                                                 "UPDATE enrollments SET status='positive',updated_at=? WHERE id=? AND status='active'",
                                                 (now_iso(), int(_routing["enrollment_id"])),
                                             )
+                                            # the contract is "steps stop forever the moment the lead replies" —
+                                            # cancel staged rows at STATE-CHANGE time, not just at dispatch
+                                            # (OC-5's #129 review followup; dispatch-time guard remains as
+                                            # defense in depth). enrollment-scoped: never another enrollment's rows.
+                                            cur = conn.execute(
+                                                "UPDATE send_queue SET status='cancelled',error='positive reply received — sequence stopped',updated_at=? WHERE enrollment_id=? AND status IN ('pending','processing')",
+                                                (now_iso(), int(_routing["enrollment_id"])),
+                                            )
+                                            if cur.rowcount:
+                                                print(f"positive reply: cancelled {cur.rowcount} staged rows for enrollment {_routing['enrollment_id']}", flush=True)
                                         conn.execute(
                                             "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
                                             (reply_dot, "workspace_reply_attributed", "email",
@@ -3471,6 +3525,21 @@ def execute_authorized_submission(conn, settings, client, *, recipient: str, sub
         raise DispatchRefused(dec["rule"] + ": " + dec.get("reason", ""))
     if queue_id and submission_already_evidenced(conn, queue_id):
         raise DuplicateSubmissionRefused("prior submission evidence exists for queue row " + str(queue_id))
+    # operator-cancellation race guard: an enrollment paused/closed while its row was
+    # processing flips the row to cancelled mid-flight — the unconditional post-handoff
+    # write would then resurrect it as sent and, worse, the mail would actually go out.
+    # the reservation+handoff below is milliseconds, so rechecking here closes the window
+    # for every human-speed cancellation. cancelled rows must never be submitted by ANY
+    # path; other statuses are legitimate in-flight states on some manual paths.
+    if queue_id:
+        try:
+            qrow = conn.execute("SELECT status FROM send_queue WHERE id=?", (queue_id,)).fetchone()
+            if qrow and qrow["status"] == "cancelled":
+                raise DispatchRefused("operator_cancelled: queue row cancelled while submission was being prepared — no handoff")
+        except DispatchRefused:
+            raise
+        except Exception:
+            pass  # unreadable is not evidence of cancellation; the other guards still hold
     _ensure_logical_id_columns(conn)
     if logical_id:
         # the durable logical identity is authoritative even when no queue row exists (manual
@@ -4151,6 +4220,28 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                 item.update({"status": "suppressed", "note": "recipient suppressed after enqueue — send aborted"})
                 processed.append(item)
                 continue
+            # enrollment-liveness invariant (approval batch item 5): a queue row staged
+            # for a specific enrollment must never dispatch when that enrollment is gone
+            # or no longer active — pause/close/delete must mean the mail never leaves.
+            if claim["enrollment_id"] is not None:
+                try:
+                    enr = conn.execute(
+                        "SELECT status FROM enrollments WHERE id=?", (claim["enrollment_id"],),
+                    ).fetchone()
+                except Exception:
+                    # table missing/unreadable while a row references it: unverifiable —
+                    # the invariant then defaults to never-send rather than crash-looping
+                    enr = "unverifiable"
+                if enr == "unverifiable" or not enr or (enr["status"] or "") != "active":
+                    why = "unverifiable" if enr == "unverifiable" else "missing or inactive"
+                    conn.execute(
+                        "UPDATE send_queue SET status='cancelled',error=? ,updated_at=? WHERE id=?",
+                        (f"enrollment {why} at send time", now_iso(), claim["id"]),
+                    )
+                    conn.commit()
+                    item.update({"status": "cancelled", "note": f"enrollment {why} — send aborted"})
+                    processed.append(item)
+                    continue
             _ensure_schema(conn)
             dup_window = int(get_setting(conn, "duplicate_window_days") or 30)
             dupe_hit = None
@@ -5210,12 +5301,12 @@ def enqueue_due_enrollment_steps(batch: int = 25) -> dict:
             scheduled = iso_z(datetime.utcnow().replace(microsecond=0) + timedelta(seconds=random.randint(30, 120) + out["enqueued"] * random.randint(15, 40)))
             lid = logical_step_id(dot, seq_id, step_order)
             cur_ins = conn.execute(
-                """INSERT INTO send_queue(dot_number,template_id,sequence_id,step_order,recipient,subject,body,status,scheduled_at,attempts,error,created_at,updated_at,logical_id,sender_account_id,campaign_id)
-                   SELECT ?,?,?,?,?,?,?,'pending',?,0,'',?,?,?,?,?
+                """INSERT INTO send_queue(dot_number,template_id,sequence_id,step_order,recipient,subject,body,status,scheduled_at,attempts,error,created_at,updated_at,logical_id,sender_account_id,campaign_id,enrollment_id)
+                   SELECT ?,?,?,?,?,?,?,'pending',?,0,'',?,?,?,?,?,?
                    WHERE NOT EXISTS (SELECT 1 FROM send_queue sq WHERE sq.logical_id=? AND sq.status IN ('pending','processing','uncertain'))
                      AND NOT EXISTS (SELECT 1 FROM send_attempts sa WHERE sa.logical_id=? AND (sa.outcome='accepted' OR sa.finished_at IS NULL))""",
                 (dot, variant_id, seq_id, step_order, recipient, subject, body, scheduled, ts, ts, lid,
-                 int(decision["sender_account_id"]), int(enr["campaign_id"]), lid, lid),
+                 int(decision["sender_account_id"]), int(enr["campaign_id"]), eid, lid, lid),
             )
             if cur_ins.rowcount < 1:
                 # the logical step already has evidence — repair advancement instead of churning.
@@ -8816,33 +8907,73 @@ def track_click(token: str, request: Request, u: str = ""):
 
 
 @router.get("/api/ses/replies/{reply_id}/conversation")
-def reply_conversation(reply_id: int):
+def reply_conversation(reply_id: int, workspace: str = ""):
     conn = connect()
     try:
         reply = conn.execute("SELECT * FROM replies WHERE id=?", (reply_id,)).fetchone()
         if not reply:
             raise HTTPException(404, "reply not found")
+        # tenant boundary: the conversation is visible only if the anchor reply belongs
+        # to this workspace's mailboxes — same standard as list_replies (OC-7 QWEN-039 proof).
+        rws_sql, rws_params = workspace_replies_scope(conn, workspace, "account_email")
+        if rws_sql:
+            visible = conn.execute("SELECT 1 FROM replies WHERE id=?" + rws_sql, (reply_id, *rws_params)).fetchone()
+            if not visible:
+                raise HTTPException(404, "reply not found")
+        # the CONTENT must be scoped too, not just the anchor: a shared dot_number across
+        # workspaces would otherwise expose the other tenant's thread (OC-5 adversarial
+        # finding). outbound content scopes through the workspace's sender accounts —
+        # workspace 1 also owns legacy unpinned rows (sender_account_id NULL).
+        scoped = bool(rws_sql)
+        wp_clean = (workspace or "").strip()
+        if scoped:
+            try:
+                wid_c = int(wp_clean)
+            except Exception:
+                wid_c = -1
+            try:
+                sa_rows = conn.execute("SELECT id FROM sender_accounts WHERE workspace_id=?", (wid_c,)).fetchall()
+                sa_ids = [int(r[0]) for r in sa_rows]
+            except Exception:
+                sa_ids = []
+            if wid_c == 1:
+                null_sql = " OR sender_account_id IS NULL"
+            else:
+                null_sql = ""
+            if sa_ids:
+                sa_ph = ",".join(["?"] * len(sa_ids))
+                sent_scope_sql = f" AND (sender_account_id IN ({sa_ph}){null_sql})"
+                sent_scope_params = sa_ids
+            else:
+                sent_scope_sql = " AND 1=0" if not null_sql else " AND (sender_account_id IS NULL)"
+                sent_scope_params = []
+        else:
+            sent_scope_sql, sent_scope_params = "", []
         sent = rows(
             conn,
-            "SELECT id, subject, body, created_at, step_order FROM sent_messages WHERE dot_number=? AND status='sent' ORDER BY created_at ASC LIMIT 100",
-            (reply["dot_number"],),
+            "SELECT id, subject, body, created_at, step_order FROM sent_messages WHERE dot_number=? AND status='sent'" + sent_scope_sql + " ORDER BY created_at ASC LIMIT 100",
+            (reply["dot_number"], *sent_scope_params),
         )
         inbound = rows(
             conn,
-            "SELECT id, sender, subject, body, snippet, created_at FROM replies WHERE dot_number=? ORDER BY created_at ASC LIMIT 100",
-            (reply["dot_number"],),
+            "SELECT id, sender, subject, body, snippet, created_at FROM replies WHERE dot_number=? AND id>=0" + rws_sql + " ORDER BY created_at ASC LIMIT 100",
+            (reply["dot_number"], *rws_params),
         )
         messages: list[dict[str, Any]] = []
         for sm in sent:
             messages.append({"direction": "out", "subject": sm["subject"], "body": sm["body"], "created_at": sm["created_at"], "step_order": sm["step_order"], "sender": "you"})
         for rp in inbound:
             messages.append({"direction": "in", "subject": rp["subject"], "body": rp["body"] or rp["snippet"], "created_at": rp["created_at"], "sender": rp["sender"]})
-        try:
-            ensure_sms_schema(conn)
-            for sms in rows(conn, "SELECT direction, body, created_at FROM lead_sms WHERE dot_number=? ORDER BY created_at ASC LIMIT 100", (reply["dot_number"],)):
-                messages.append({"direction": sms["direction"], "subject": "SMS", "body": sms["body"], "created_at": sms["created_at"], "sender": "you (sms)" if sms["direction"] == "out" else reply["sender"], "channel": "sms"})
-        except Exception:
-            pass
+        # SMS rows carry no workspace attribution in the schema (lead_sms links by phone only);
+        # until lead-level attribution lands they are shown ONLY in the aggregate/legacy view —
+        # never in a tenant-scoped view where they could belong to another business.
+        if not scoped:
+            try:
+                ensure_sms_schema(conn)
+                for sms in rows(conn, "SELECT direction, body, created_at FROM lead_sms WHERE dot_number=? ORDER BY created_at ASC LIMIT 100", (reply["dot_number"],)):
+                    messages.append({"direction": sms["direction"], "subject": "SMS", "body": sms["body"], "created_at": sms["created_at"], "sender": "you (sms)" if sms["direction"] == "out" else reply["sender"], "channel": "sms"})
+            except Exception:
+                pass
         messages.sort(key=lambda m: m.get("created_at") or "")
         return {"messages": messages, "reply": {"subject": reply["subject"], "body": reply["body"], "created_at": reply["created_at"], "from_email": reply["sender"]}}
     finally:
@@ -8850,22 +8981,34 @@ def reply_conversation(reply_id: int):
 
 
 @router.post("/api/ses/replies/classify")
-def classify_reply(payload: dict[str, Any]):
+def classify_reply(request: Request, payload: dict[str, Any]):
     reply_id = int(payload.get("reply_id") or 0)
     classification = (payload.get("classification") or "").strip().lower()
     if classification not in {"positive", "negative", "not_interested", "wrong_person"}:
         raise HTTPException(status_code=400, detail="classification must be positive, negative, not_interested, or wrong_person")
+    email = _resolve_actor(request)
+    if not email:
+        raise HTTPException(status_code=401, detail="authentication required")
     conn = connect()
     try:
+        _ensure_schema(conn)
         ensure_fmcsa_attached(conn)
         reply = conn.execute("SELECT * FROM replies WHERE id=?", (reply_id,)).fetchone()
         if not reply:
             raise HTTPException(status_code=404, detail="Reply not found")
+        _enforce_reply_mutation(conn, reply, email)
         dot = reply["dot_number"]
         ts = now_iso()
         # classification flip invalidates any existing AI draft — a draft written for
         # 'not interested' is wrong-and-dangerous prefilled under 'positive' (nancy dec 23).
         conn.execute("UPDATE replies SET classification=?, drafted_reply=NULL WHERE id=?", (classification, reply_id))
+        # narrow auto-resolve: terminal disinterest classifications close the thread
+        # (first-resolution-wins — never overwrite an existing resolution timestamp)
+        if classification in ("not_interested", "wrong_person"):
+            conn.execute(
+                "UPDATE replies SET resolved_at=coalesce(resolved_at,?), resolved_by=CASE WHEN resolved_at IS NULL THEN ? ELSE resolved_by END, resolution_type=CASE WHEN resolved_at IS NULL THEN ? ELSE resolution_type END WHERE id=?",
+                (ts, email, classification, reply_id),
+            )
         lead = conn.execute("SELECT * FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
         enrolled = None
         branch_name = ""
@@ -8944,6 +9087,153 @@ def classify_reply(payload: dict[str, Any]):
         conn.close()
 
 
+def _reply_workspace_id(conn: sqlite3.Connection, reply) -> int | None:
+    """Owning workspace of a reply, attributed by the mailbox it arrived at.
+    Legacy rows (empty account_email) predate mailbox attribution and belong to
+    workspace 1. A non-empty mailbox with no matching sender account fails CLOSED
+    (None) — an unattributable row is never silently treated as legacy."""
+    acct = (reply["account_email"] or "").strip().lower()
+    if not acct:
+        return 1
+    row = conn.execute("SELECT workspace_id FROM sender_accounts WHERE lower(sender_email)=?", (acct,)).fetchone()
+    if not row:
+        return None
+    return int(row[0] or 1)
+
+
+def _enforce_reply_mutation(conn: sqlite3.Connection, reply, email: str) -> None:
+    """Tenant boundary for reply state mutations: the actor must hold at least
+    analyst role in the workspace that owns the reply's mailbox."""
+    from app.workspaces import require_workspace_role
+    wid = _reply_workspace_id(conn, reply)
+    if wid is None:
+        raise HTTPException(status_code=403, detail="reply mailbox is not attributable to any workspace")
+    try:
+        require_workspace_role(conn, wid, email, "analyst")
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="not authorized for this workspace")
+
+
+_RESOLUTION_TYPES = {"resolved", "no_action", "dnc", "not_interested", "wrong_person"}
+
+
+def _resolve_actor(request) -> str:
+    try:
+        from app.google_auth import current_email
+        return (current_email(request) or "").lower()
+    except Exception:
+        return ""
+
+
+@router.post("/api/ses/replies/{reply_id}/resolve")
+def resolve_reply(reply_id: int, request: Request, payload: dict[str, Any]):
+    """Explicit operator resolution — the thread-closing event. First resolution
+    wins: repeated resolves never move the original timestamp (SLA truth)."""
+    email = _resolve_actor(request)
+    if not email:
+        raise HTTPException(status_code=401, detail="authentication required")
+    resolution = (payload.get("resolution") or "resolved").strip().lower()
+    if resolution not in _RESOLUTION_TYPES:
+        raise HTTPException(status_code=400, detail=f"resolution must be one of {sorted(_RESOLUTION_TYPES)}")
+    note = (payload.get("note") or "").strip()[:500]
+    conn = connect()
+    _ensure_schema(conn)
+    try:
+        reply = conn.execute("SELECT id, resolved_at, account_email FROM replies WHERE id=?", (reply_id,)).fetchone()
+        if not reply:
+            raise HTTPException(status_code=404, detail="Reply not found")
+        _enforce_reply_mutation(conn, reply, email)
+        ts = now_iso()
+        conn.execute(
+            """UPDATE replies SET
+               resolved_at=coalesce(resolved_at,?),
+               resolved_by=CASE WHEN resolved_at IS NULL THEN ? ELSE resolved_by END,
+               resolution_type=CASE WHEN resolved_at IS NULL THEN ? ELSE resolution_type END,
+               resolution_note=CASE WHEN resolved_at IS NULL THEN ? ELSE resolution_note END
+               WHERE id=?""",
+            (ts, email, resolution, note, reply_id),
+        )
+        conn.commit()
+        row = conn.execute("SELECT id, resolved_at, resolved_by, resolution_type, resolution_note FROM replies WHERE id=?", (reply_id,)).fetchone()
+        return dict(row)
+    finally:
+        conn.close()
+
+
+@router.post("/api/ses/replies/{reply_id}/reopen")
+def reopen_reply(reply_id: int, request: Request):
+    """Reopen a resolved thread — clears the resolution markers. The original
+    resolved_at is not preserved per design (reopen means the resolution was wrong)."""
+    email = _resolve_actor(request)
+    if not email:
+        raise HTTPException(status_code=401, detail="authentication required")
+    conn = connect()
+    _ensure_schema(conn)
+    try:
+        reply = conn.execute("SELECT id, resolved_at, account_email FROM replies WHERE id=?", (reply_id,)).fetchone()
+        if not reply:
+            raise HTTPException(status_code=404, detail="Reply not found")
+        _enforce_reply_mutation(conn, reply, email)
+        conn.execute(
+            "UPDATE replies SET resolved_at=NULL, resolved_by='', resolution_type='', resolution_note='' WHERE id=?",
+            (reply_id,),
+        )
+        conn.commit()
+        return {"ok": True, "id": reply_id, "resolved_at": None}
+    finally:
+        conn.close()
+
+
+
+
+def thread_sla_map(conn: sqlite3.Connection, workspace_param: str, senders, now=None) -> dict:
+    """Response SLA state per thread contact email measured from the LATEST inbound, workspace-scoped on BOTH sides:
+    inbound minutes count only replies visible to this workspace, and a response counts
+    only when it left through one of this workspace's own sender identities — another
+    tenant's mail must never satisfy or age this workspace's threads."""
+    from app.sla import sla_state
+    senders = sorted({(s or "").strip().lower() for s in senders if (s or "").strip()})
+    if not senders:
+        return {}
+    ph = ",".join(["?"] * len(senders))
+    rws_sql, rws_params = workspace_replies_scope(conn, workspace_param, "account_email")
+    inbounds = {}
+    try:
+        # LATEST inbound per sender: the SLA window always tracks the most recent
+        # reply awaiting response — a follow-up reopens the window even if an older
+        # one was answered (repeat-contact correctness, OC-5 review finding 1)
+        for r in conn.execute(
+            f"SELECT lower(sender) s, max(created_at) first_in FROM replies WHERE lower(sender) IN ({ph})" + rws_sql + " GROUP BY lower(sender)",
+            (*senders, *rws_params),
+        ).fetchall():
+            inbounds[r[0]] = r[1]
+    except Exception:
+        return {}
+    ows_sql, ows_params = workspace_replies_scope(conn, workspace_param, "sa.sender_email")
+    outbound = {}
+    try:
+        # one batched query instead of per-sender N+1: pull all sends to these
+        # recipients at/after the earliest inbound, then pick per-sender in python
+        earliest = min(inbounds.values())
+        rows = conn.execute(
+            f"SELECT lower(sm.recipient) r, sm.created_at c FROM sent_messages sm JOIN sender_accounts sa ON sa.id=sm.sender_account_id "
+            f"WHERE lower(sm.recipient) IN ({ph}) AND sm.status='sent' AND sm.created_at>=?" + ows_sql + " ORDER BY sm.created_at",
+            (*senders, earliest, *ows_params),
+        ).fetchall()
+        outbound = {s: None for s in inbounds}
+        for recip, cwhen in rows:
+            if outbound.get(recip) is None and recip in inbounds and cwhen >= inbounds[recip]:
+                outbound[recip] = cwhen
+    except Exception:
+        outbound = {s: None for s in inbounds}
+    out = {}
+    for s, first_in in inbounds.items():
+        try:
+            out[s] = sla_state(first_in, outbound.get(s), now=now)
+        except Exception:
+            continue
+    return out
+
 @router.get("/api/ses/replies")
 def list_replies(limit: int = 50, workspace: str = ""):
     conn = connect()
@@ -8967,6 +9257,11 @@ def list_replies(limit: int = 50, workspace: str = ""):
             """,
             (*rws_params, limit),
         )
+        sla = thread_sla_map(conn, workspace, [r.get("sender") for r in data])
+        for r in data:
+            state = sla.get((r.get("sender") or "").strip().lower())
+            if state:
+                r["sla"] = state
         rws_sql2, rws_params2 = workspace_replies_scope(conn, workspace, "account_email")
         unread = conn.execute("SELECT count(*) FROM replies WHERE created_at >= clockts('-2 days')" + rws_sql2, rws_params2).fetchone()[0]
         return {"rows": data, "recent_count": int(unread)}
@@ -8997,20 +9292,36 @@ def _landing_visits_30d(conn) -> int:
         return 0
 
 
-def placement_summary(conn: sqlite3.Connection) -> dict[str, Any]:
+def _placement_workspace_filter(conn: sqlite3.Connection, workspace_param: str) -> tuple[str, list]:
+    """Probes carry only a sender_email string — scope them through the workspace's sender accounts."""
+    wp = (workspace_param or "").strip()
+    if not wp or wp == "all":
+        return "", []
+    try:
+        wid = int(wp)
+    except Exception:
+        return "", []
+    if wid == 1:
+        return (" AND sender_email IN (SELECT sender_email FROM sender_accounts WHERE workspace_id=1 OR workspace_id IS NULL)", [])
+    return (" AND sender_email IN (SELECT sender_email FROM sender_accounts WHERE workspace_id=?)", [wid])
+
+
+def placement_summary(conn: sqlite3.Connection, workspace_param: str = "") -> dict[str, Any]:
     try:
         ensure_placement_schema(conn)
+        pws_sql, pws_params = _placement_workspace_filter(conn, workspace_param)
         rows_ = conn.execute(
-            "SELECT result, count(*) n FROM placement_probes GROUP BY result"
+            "SELECT result, count(*) n FROM placement_probes WHERE 1=1" + pws_sql + " GROUP BY result",
+            (*pws_params,),
         ).fetchall()
         out = {r["result"]: r["n"] for r in rows_}
-        recent = rows(conn, "SELECT sender_email, result, folder, substr(sent_at,1,10) day FROM placement_probes ORDER BY id DESC LIMIT 14")
+        recent = rows(conn, "SELECT sender_email, result, folder, substr(sent_at,1,10) day FROM placement_probes WHERE 1=1" + pws_sql + " ORDER BY id DESC LIMIT 14", (*pws_params,))
         by_domain = rows(conn, """
             SELECT substr(sender_email, instr(sender_email,'@')+1) domain,
                    sum(case when result='inbox' then 1 else 0 end) inbox_n,
                    sum(case when result='spam' then 1 else 0 end) spam_n,
                    sum(case when result='pending' then 1 else 0 end) pending_n
-            FROM placement_probes GROUP BY domain ORDER BY domain""")
+            FROM placement_probes WHERE 1=1""" + pws_sql + """ GROUP BY domain ORDER BY domain""", (*pws_params,))
         return {"counts": out, "recent": recent, "by_domain": by_domain}
     except Exception:
         return {"counts": {}, "recent": []}
@@ -9040,11 +9351,11 @@ def ses_analytics(period: str = "all", workspace: str = ""):
     since = _period_since(period)
     conn = connect()
     try:
-        if not legacy_workspace_view(workspace):
-            return {"totals": {}, "queue": {}, "funnel": {}, "per_template": [], "per_subject": [],
-                    "per_domain": [], "by_step": [], "by_state": [], "weekly": [], "by_hour": [],
-                    "workspace_empty": True, "period": period}
+        # every sent_messages surface in this endpoint is sender-attributed and scoped below —
+        # each workspace sees its own analytics. (the legacy honest-empty gate predates
+        # row-level attribution on these surfaces.)
         aws_sql, aws_params = workspace_scope(conn, workspace)
+        sas_sql, sas_params = _sender_account_scope(workspace)
         per_template = rows(
             conn,
             """
@@ -9139,10 +9450,10 @@ def ses_analytics(period: str = "all", workspace: str = ""):
                             ELSE 'corporate domain' END domtype,
                        case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end ho,
                        case when replied_at is not null then 1 else 0 end rep
-                FROM sent_messages WHERE status='sent' AND created_at >= ?
+                FROM sent_messages WHERE status='sent' AND created_at >= ?""" + aws_sql + """
             ) GROUP BY domtype ORDER BY sent DESC
             """,
-            (since,),
+            (since, *aws_params),
         )
         for row in per_domain_type:
             total = int(row["sent"] or 0)
@@ -9159,11 +9470,11 @@ def ses_analytics(period: str = "all", workspace: str = ""):
                        sum(case when replied_at is not null then 1 else 0 end) replied
                 FROM sent_messages
                 WHERE status='sent' AND body_hash IS NOT NULL AND body_hash != ''
-                  AND created_at >= ?
+                  AND created_at >= ?""" + aws_sql + """
                 GROUP BY template_id, body_hash HAVING count(*) >= 5
             ) v ORDER BY v.template_id, v.sent DESC
             """,
-            (since,),
+            (since, *aws_params),
         )
         for row in per_variant:
             total = int(row["sent"] or 0)
@@ -9179,10 +9490,10 @@ def ses_analytics(period: str = "all", workspace: str = ""):
                    max(sa.enabled) enabled, max(sa.daily_limit) daily_limit
             FROM sender_accounts sa
             LEFT JOIN sent_messages sm ON sm.sender_account_id=sa.id AND sm.status='sent' AND sm.created_at >= ?
-            WHERE sa.provider='ses'
+            WHERE sa.provider='ses'""" + sas_sql + """
             GROUP BY sa.id ORDER BY sent DESC
             """,
-            (since,),
+            (since, *sas_params),
         )
         for row in per_identity:
             total = int(row["sent"] or 0)
@@ -9206,9 +9517,9 @@ def ses_analytics(period: str = "all", workspace: str = ""):
                    sum(case when replied_at is not null then 1 else 0 end) replied,
                    sum(case when bounced_at is not null then 1 else 0 end) bounced,
                    sum(case when complained_at is not null then 1 else 0 end) complained
-            FROM sent_messages WHERE status='sent' AND created_at >= ?
+            FROM sent_messages WHERE status='sent' AND created_at >= ?""" + aws_sql + """
             """,
-            (since,),
+            (since, *aws_params),
         ).fetchone()
         per_day = rows(
             conn,
@@ -9217,11 +9528,15 @@ def ses_analytics(period: str = "all", workspace: str = ""):
                    sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened,
                    sum(case when replied_at is not null then 1 else 0 end) replied,
                    sum(case when bounced_at is not null then 1 else 0 end) bounced
-            FROM sent_messages WHERE status='sent' AND created_at >= clockts('-14 days')
+            FROM sent_messages WHERE status='sent' AND created_at >= clockts('-14 days')""" + aws_sql + """
             GROUP BY day ORDER BY day DESC
             """,
+            (*aws_params,),
         )
-        queue_stat = dict(conn.execute("SELECT sum(case when status='pending' then 1 else 0 end) pending, sum(case when status='sent' then 1 else 0 end) sent, sum(case when status='failed' then 1 else 0 end) failed, sum(case when status='cancelled' then 1 else 0 end) cancelled FROM send_queue").fetchone())
+        queue_stat = dict(conn.execute(
+            "SELECT sum(case when sq.status='pending' then 1 else 0 end) pending, sum(case when sq.status='sent' then 1 else 0 end) sent, sum(case when sq.status='failed' then 1 else 0 end) failed, sum(case when sq.status='cancelled' then 1 else 0 end) cancelled FROM send_queue sq LEFT JOIN sender_accounts sa ON sa.id=sq.sender_account_id WHERE 1=1" + sas_sql,
+            (*sas_params,),
+        ).fetchone())
         per_domain = rows(
             conn,
             """
@@ -9233,10 +9548,10 @@ def ses_analytics(period: str = "all", workspace: str = ""):
                    sum(case when sm.opened_at is not null and coalesce(sm.bot_open,0)=0 then 1 else 0 end) opened
             FROM sender_accounts sa
             LEFT JOIN sent_messages sm ON sm.sender_account_id=sa.id AND sm.status='sent' AND sm.created_at >= ?
-            WHERE sa.provider='ses'
+            WHERE sa.provider='ses'""" + sas_sql + """
             GROUP BY domain ORDER BY sent DESC
             """,
-            (since,),
+            (since, *sas_params),
         )
         for row in per_domain:
             total = int(row["sent"] or 0)
@@ -9248,8 +9563,9 @@ def ses_analytics(period: str = "all", workspace: str = ""):
                 row["blacklisted_on"] = [r["list_name"] for r in bl_rows]
             except Exception:
                 row["blacklisted_on"] = []
-        step1_sent = conn.execute("SELECT count(*) FROM sent_messages WHERE status='sent' AND coalesce(step_order,1)<=1 AND created_at >= ?", (since,)).fetchone()[0]
-        cls = {(r["classification"] or "unclassified"): r["n"] for r in conn.execute("SELECT classification, count(*) n FROM replies WHERE created_at >= ? GROUP BY classification", (since,))}
+        step1_sent = conn.execute("SELECT count(*) FROM sent_messages WHERE status='sent' AND coalesce(step_order,1)<=1 AND created_at >= ?" + aws_sql, (since, *aws_params)).fetchone()[0]
+        rws_sql, rws_params = workspace_replies_scope(conn, workspace, "account_email")
+        cls = {(r["classification"] or "unclassified"): r["n"] for r in conn.execute("SELECT classification, count(*) n FROM replies WHERE created_at >= ?" + rws_sql + " GROUP BY classification", (since, *rws_params))}
         dnc = conn.execute("SELECT count(*) FROM outreach_leads WHERE status='do_not_contact'").fetchone()[0]
         inbound_new = conn.execute("SELECT count(*) FROM inbound_leads WHERE status='new'").fetchone()[0]
         inbound_total = conn.execute("SELECT count(*) FROM inbound_leads").fetchone()[0]
@@ -9281,9 +9597,10 @@ def ses_analytics(period: str = "all", workspace: str = ""):
                    sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened,
                    sum(case when replied_at is not null then 1 else 0 end) replied,
                    sum(case when bounced_at is not null then 1 else 0 end) bounced
-            FROM sent_messages WHERE status='sent'
+            FROM sent_messages WHERE status='sent'""" + aws_sql + """
             GROUP BY week ORDER BY week DESC LIMIT 8
             """,
+            (*aws_params,),
         )
         for row in per_week:
             total = int(row["sent"] or 0)
@@ -9301,9 +9618,10 @@ def ses_analytics(period: str = "all", workspace: str = ""):
                            sum(case when sm.replied_at is not null then 1 else 0 end) replied,
                            sum(case when sm.bounced_at is not null then 1 else 0 end) bounced
                     FROM sent_messages sm JOIN fmcsa.leads l ON l.dot_number = sm.dot_number
-                    WHERE sm.status='sent'
+                    WHERE sm.status='sent'""" + aws_sql + """
                     GROUP BY state ORDER BY sent DESC LIMIT 12
                     """,
+                    (*aws_params,),
                 )
                 for row in per_state:
                     total = int(row["sent"] or 0)
@@ -9318,9 +9636,10 @@ def ses_analytics(period: str = "all", workspace: str = ""):
                    sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened,
                    sum(case when replied_at is not null then 1 else 0 end) replied,
                    sum(case when bounced_at is not null then 1 else 0 end) bounced
-            FROM sent_messages WHERE status='sent' AND coalesce(step_order,0) < 90
+            FROM sent_messages WHERE status='sent' AND coalesce(step_order,0) < 90""" + aws_sql + """
             GROUP BY step_order ORDER BY step_order
             """,
+            (*aws_params,),
         )
         step_names = {0: "Manual/direct", 1: "Step 1 — cold open", 2: "Step 2 — bump", 3: "Step 3 — close-out"}
         for row in per_step:
@@ -9334,14 +9653,26 @@ def ses_analytics(period: str = "all", workspace: str = ""):
             SELECT substr(created_at,12,2) hour, count(*) sent,
                    sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened,
                    sum(case when replied_at is not null then 1 else 0 end) replied
-            FROM sent_messages WHERE status='sent' GROUP BY hour ORDER BY hour
+            FROM sent_messages WHERE status='sent'""" + aws_sql + """ GROUP BY hour ORDER BY hour
             """,
+            (*aws_params,),
         )
         for row in per_hour:
             t = int(row["sent"] or 0)
             row["open_rate"] = round(100.0 * int(row["opened"] or 0) / t, 1) if t else 0.0
             row["reply_rate"] = round(100.0 * int(row["replied"] or 0) / t, 1) if t else 0.0
-        return {"period": period, "since": since, "per_template": per_template, "per_subject": per_subject, "per_domain_type": per_domain_type, "per_variant": per_variant, "per_identity": per_identity, "totals": dict(totals) if totals else {}, "per_day": per_day, "queue": queue_stat, "per_domain": per_domain, "funnel": funnel, "placement": placement_summary(conn), "per_week": per_week, "per_state": per_state, "per_step": per_step, "per_hour": per_hour}
+        payload = {"period": period, "since": since, "per_template": per_template, "per_subject": per_subject, "per_domain_type": per_domain_type, "per_variant": per_variant, "per_identity": per_identity, "totals": dict(totals) if totals else {}, "per_day": per_day, "queue": queue_stat, "per_domain": per_domain, "funnel": funnel, "placement": placement_summary(conn, workspace), "per_week": per_week, "per_state": per_state, "per_step": per_step, "per_hour": per_hour}
+        # tenant-isolation defense in depth (OC-5 adversarial review of the scoping fix):
+        # non-legacy workspaces receive ONLY the surfaces whose queries are verifiably
+        # workspace-scoped. subsidiary surfaces still on global aggregates are stripped
+        # entirely rather than leaked — each returns for a workspace only after its query
+        # is migrated and regression-proven. legacy/aggregate viewers (the operator) keep
+        # the full payload.
+        if not legacy_workspace_view(workspace):
+            scoped_keys = {"period", "since", "per_template", "per_subject", "totals", "per_day", "per_step", "per_domain_type", "per_variant", "per_week", "per_state", "per_hour", "per_identity", "per_domain", "queue", "placement"}
+            payload = {k: v for k, v in payload.items() if k in scoped_keys}
+            payload["detail"] = "workspace-scoped view: subsidiary aggregate surfaces are hidden until their queries are migrated"
+        return payload
     finally:
         conn.close()
 
@@ -9462,13 +9793,18 @@ def llm_draft_reply(conn, their_reply: str, company_name: str = "", state: str =
 
 
 @router.post("/api/ses/replies/{reply_id}/draft")
-def draft_reply_ai(reply_id: int, payload: dict | None = None):
+def draft_reply_ai(reply_id: int, request: Request, payload: dict | None = None):
+    from app.google_auth import current_email
+    email = current_email(request)
+    if not email:
+        raise HTTPException(status_code=401, detail="authentication required")
     conn = connect()
     try:
         ensure_fmcsa_attached(conn)
         rep = conn.execute("SELECT * FROM replies WHERE id=?", (int(reply_id),)).fetchone()
         if not rep:
             raise HTTPException(status_code=404, detail="reply not found")
+        _enforce_reply_mutation(conn, rep, email)
         cols = [r[1] for r in conn.execute("PRAGMA table_info(replies)").fetchall()]
         if "drafted_reply" not in cols:
             conn.execute("ALTER TABLE replies ADD COLUMN drafted_reply TEXT")
@@ -9501,12 +9837,17 @@ def reply_to_carrier(payload: dict[str, Any], request: Request):
     body = (payload.get("body") or "").strip()
     if not reply_id or not body:
         raise HTTPException(status_code=422, detail="reply_id and body required")
+    from app.google_auth import current_email
+    email = current_email(request)
+    if not email:
+        raise HTTPException(status_code=401, detail="authentication required")
     conn = connect()
     try:
         ensure_fmcsa_attached(conn)
         rep = conn.execute("SELECT * FROM replies WHERE id=?", (reply_id,)).fetchone()
         if not rep:
             raise HTTPException(status_code=404, detail="reply not found")
+        _enforce_reply_mutation(conn, rep, email)
         dot = rep["dot_number"]
         recipient = rep["sender"]
         settings = ses_settings(conn)
@@ -9745,6 +10086,42 @@ def operations_overview(workspace: str = ""):
                 if deltas:
                     deltas.sort()
                     kpi["positive_median_response_hours"] = round(deltas[len(deltas) // 2], 1)
+        except Exception:
+            pass
+        # resolution SLA (P22): resolution is the thread-closing event, distinct from
+        # first response. unresolved = no resolved_at; aging measured from inbound created_at.
+        try:
+            unresolved = conn.execute(
+                "SELECT count(*) c, min(created_at) oldest FROM replies WHERE resolved_at IS NULL OR resolved_at=''"
+            ).fetchone()
+            kpi["unresolved_replies"] = int(unresolved["c"] or 0)
+            pos_unresolved = conn.execute(
+                "SELECT count(*) c FROM replies WHERE classification LIKE 'positive%' AND (resolved_at IS NULL OR resolved_at='')"
+            ).fetchone()
+            kpi["positive_unresolved"] = int(pos_unresolved["c"] or 0)
+            if unresolved["oldest"]:
+                try:
+                    from datetime import datetime as _dt
+                    oldest_dt = _dt.fromisoformat(unresolved["oldest"].replace("Z", "").split("+")[0])
+                    kpi["oldest_unresolved_hours"] = round((datetime.utcnow() - oldest_dt).total_seconds() / 3600, 1)
+                except Exception:
+                    pass
+            rows_res = conn.execute(
+                "SELECT created_at, resolved_at FROM replies WHERE resolved_at IS NOT NULL AND resolved_at != ''"
+            ).fetchall()
+            if rows_res:
+                deltas = []
+                for r in rows_res:
+                    try:
+                        from datetime import datetime as _dt
+                        c = _dt.fromisoformat((r["created_at"] or "").replace("Z", "").split("+")[0])
+                        w = _dt.fromisoformat((r["resolved_at"] or "").replace("Z", "").split("+")[0])
+                        deltas.append((w - c).total_seconds() / 3600)
+                    except Exception:
+                        pass
+                if deltas:
+                    deltas.sort()
+                    kpi["median_resolution_hours"] = round(deltas[len(deltas) // 2], 1)
         except Exception:
             pass
         # unit economics (spec phase 14): cost per funnel outcome. cost basis is operator-editable
@@ -11110,6 +11487,21 @@ def workspace_scope(conn: sqlite3.Connection, workspace_param: str, column: str 
         return f" AND ({column} IN ({placeholders}) OR {column} IS NULL)", ids
     return f" AND {column} IN ({placeholders})", ids
 
+
+def _sender_account_scope(workspace_param: str) -> tuple[str, list]:
+    """scope sender_accounts enumeration by owning workspace — legacy ws1 includes
+    unattributed (NULL workspace_id) accounts, the pre-workspace fleet."""
+    wp = (workspace_param or "").strip()
+    if not wp or wp == "all":
+        return "", []
+    try:
+        wid = int(wp)
+    except Exception:
+        return "", []
+    if wid == 1:
+        return " AND (sa.workspace_id=1 OR sa.workspace_id IS NULL)", []
+    return " AND sa.workspace_id=?", [wid]
+
 def legacy_workspace_view(workspace_param: str) -> bool:
     """True when the requested view is the aggregate or the legacy workspace-1 operation.
     Pre-workspace operational data (tasks, enrollment runs, funnel evidence) is legacy
@@ -11122,14 +11514,16 @@ def legacy_workspace_view(workspace_param: str) -> bool:
 def workspace_replies_scope(conn: sqlite3.Connection, workspace_param: str, column: str = "account_email") -> tuple[str, list]:
     """Multi-workspace data separation for the inbound mailbox: replies are attributed
     by the mailbox identity they arrived at (account_email). Workspace 1 is the legacy
-    truck-provider operation; any workspace with no sender mailboxes matches nothing."""
+    truck-provider operation — legacy rows predate mailbox attribution, so NULL account_email
+    is included for workspace 1 only. A non-empty unparseable workspace parameter fails
+    CLOSED (OC-5 adversarial finding: garbage input previously fell through to aggregate)."""
     wp = (workspace_param or "").strip()
     if not wp or wp == "all":
         return "", []
     try:
         wid = int(wp)
     except Exception:
-        return "", []
+        return " AND 1=0", []
     try:
         emails = [str(r[0]).lower() for r in conn.execute("SELECT sender_email FROM sender_accounts WHERE workspace_id=?", (wid,)).fetchall() if r[0]]
     except Exception:
@@ -11137,6 +11531,8 @@ def workspace_replies_scope(conn: sqlite3.Connection, workspace_param: str, colu
     if not emails:
         return " AND 1=0", []
     ph = ",".join(["?"] * len(emails))
+    if wid == 1:
+        return f" AND (lower({column}) IN ({ph}) OR {column} IS NULL)", emails
     return f" AND lower({column}) IN ({ph})", emails
 
 @router.get("/api/ses/period-stats")

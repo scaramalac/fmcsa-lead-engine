@@ -216,6 +216,8 @@ def init_outreach_db() -> None:
             conn.execute("ALTER TABLE send_queue ADD COLUMN sender_account_id INTEGER")
         if "campaign_id" not in queue_columns:
             conn.execute("ALTER TABLE send_queue ADD COLUMN campaign_id INTEGER")
+        if "enrollment_id" not in queue_columns:
+            conn.execute("ALTER TABLE send_queue ADD COLUMN enrollment_id INTEGER")
         lead_cols = {row["name"] for row in conn.execute("PRAGMA table_info(outreach_leads)")}
         lead_migrations = {
             "tags": "ALTER TABLE outreach_leads ADD COLUMN tags TEXT",
@@ -1071,8 +1073,25 @@ def template_version_detail_api(template_id: int, version: int):
         conn.close()
 
 
+def _enforce_content_mutation(conn, request, workspace_id: int) -> None:
+    """Templates and sequences feed the sending pipeline: mutating them is recruiter-level
+    work inside the workspace that owns the content. Sequences are legacy shared assets
+    without workspace identity — they enforce against workspace 1 until per-workspace
+    sequence ownership is designed."""
+    from app.google_auth import current_email
+    from app.workspaces import require_workspace_role
+    email = current_email(request)
+    if not email:
+        raise HTTPException(status_code=401, detail="authentication required")
+    try:
+        require_workspace_role(conn, int(workspace_id or 1), email, "recruiter")
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="recruiter role required in this workspace")
+
+
 @router.post("/api/templates")
-def save_template(payload: dict[str, Any]):
+
+def save_template(payload: dict[str, Any], request: Request):
     channel = payload.get("channel") or "email"
     if channel not in {"email", "sms", "call"}:
         raise HTTPException(status_code=400, detail="Invalid template channel")
@@ -1082,6 +1101,16 @@ def save_template(payload: dict[str, Any]):
     try:
         ts = now_iso()
         template_id = payload.get("id")
+        if template_id:
+            existing = conn.execute("SELECT workspace_id FROM templates WHERE id=?", (int(template_id),)).fetchone()
+            if existing is not None:
+                _enforce_content_mutation(conn, request, existing["workspace_id"] if hasattr(existing, "keys") else existing[0])
+        else:
+            try:
+                target_ws = int(payload.get("workspace_id") or 1)
+            except Exception:
+                target_ws = 1
+            _enforce_content_mutation(conn, request, target_ws)
         if template_id:
             snapshot_template_version(conn, int(template_id))
             conn.execute(
@@ -1140,9 +1169,13 @@ def subject_warnings(subject: str, body: str = "") -> list[str]:
 
 
 @router.delete("/api/templates/{template_id}")
-def delete_template(template_id: int):
+def delete_template(template_id: int, request: Request):
     conn = connect()
     try:
+        existing = conn.execute("SELECT workspace_id FROM templates WHERE id=?", (template_id,)).fetchone()
+        if existing is not None:
+            wsid = existing["workspace_id"] if hasattr(existing, "keys") else existing[0]
+            _enforce_content_mutation(conn, request, wsid)
         conn.execute("UPDATE templates SET active=0,updated_at=? WHERE id=?", (now_iso(), template_id))
         conn.commit()
         return {"ok": True}
@@ -1151,9 +1184,10 @@ def delete_template(template_id: int):
 
 
 @router.delete("/api/sequences/{sequence_id}")
-def delete_sequence(sequence_id: int):
+def delete_sequence(sequence_id: int, request: Request):
     conn = connect()
     try:
+        _enforce_content_mutation(conn, request, 1)
         conn.execute("UPDATE sequences SET active=0,updated_at=? WHERE id=?", (now_iso(), sequence_id))
         conn.commit()
         return {"ok": True}
@@ -1162,13 +1196,14 @@ def delete_sequence(sequence_id: int):
 
 
 @router.post("/api/sequences")
-def save_sequence(payload: dict[str, Any]):
+def save_sequence(payload: dict[str, Any], request: Request):
     name = payload.get("name")
     if not name:
         raise HTTPException(status_code=400, detail="Sequence name is required")
     steps = payload.get("steps") or []
     conn = connect()
     try:
+        _enforce_content_mutation(conn, request, 1)
         ts = now_iso()
         seq_id = payload.get("id")
         positive_branch = payload.get("positive_sequence_id") or None
@@ -1222,11 +1257,13 @@ def smart_case(name: str) -> str:
     if s.isupper() or s.islower():
         small = {"and", "of", "the", "de", "la", "y", "e"}
         out = []
-        for w in s.split():
+        for idx, w in enumerate(s.split()):
             wl = w.lower().strip(".,")
             if wl in ("llc", "inc", "usa", "us", "ii", "iii", "iv"):
                 out.append(w.upper().strip(".,") + ("." if w.endswith(".") else ""))
-            elif wl in small:
+            elif wl in small and idx > 0:
+                # leading articles stay capitalized — the company name is a proper noun:
+                # "THE BEST OF THE WEST" renders "The Best of the West", never lowercase-leading
                 out.append(w.lower())
             else:
                 out.append(w.capitalize())
@@ -1558,14 +1595,63 @@ def list_tags():
         conn.close()
 
 
+def ensure_tasks_workspace(conn) -> None:
+    """Additive: tasks gain workspace ownership (legacy rows honestly default to
+    workspace 1 — they were all created in the single-tenant era) + completion time."""
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()]
+    if "workspace_id" not in cols:
+        conn.execute("ALTER TABLE tasks ADD COLUMN workspace_id INTEGER NOT NULL DEFAULT 1")
+    if "completed_at" not in cols:
+        conn.execute("ALTER TABLE tasks ADD COLUMN completed_at TEXT")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_ws ON tasks(workspace_id, done, due_date)")
+    conn.commit()
+
+
+def _tasks_actor(request: Request | None) -> str:
+    if request is None:
+        return ""
+    try:
+        from app.google_auth import current_email
+        em = current_email(request) or ""
+    except Exception:
+        em = ""
+    return em.lower()
+
+
+def _tasks_visible_workspace(conn, workspace_id: int, email: str) -> bool:
+    """Workspace 1 is the legacy single-tenant surface — readable as before.
+    Any other workspace requires verified membership (hard tenant boundary)."""
+    if workspace_id == 1:
+        return True
+    if not email:
+        return False
+    try:
+        from app.workspaces import user_role
+        return user_role(conn, workspace_id, email) is not None
+    except Exception:
+        return False
+
+
 @router.get("/api/outreach/tasks")
-def list_tasks(dot_number: str | None = None, open_only: bool = True, workspace: str = ""):
+def list_tasks(request: Request, dot_number: str | None = None, open_only: bool = True, workspace: str = ""):
     conn = connect()
     try:
-        if workspace.strip() and workspace.strip() not in ("all", "1"):
-            return {"rows": []}
+        ensure_tasks_workspace(conn)
+        email = _tasks_actor(request)
+        ws_filter = None
+        wts = workspace.strip()
+        if wts and wts != "all":
+            try:
+                ws_filter = int(wts)
+            except ValueError:
+                ws_filter = 1
+            if not _tasks_visible_workspace(conn, ws_filter, email):
+                raise HTTPException(status_code=403, detail="not authorized for this workspace")
         where = ["1=1"]
         params: list[Any] = []
+        if ws_filter is not None:
+            where.append("t.workspace_id=?")
+            params.append(ws_filter)
         if dot_number:
             where.append("t.dot_number=?")
             params.append(dot_number)
@@ -1608,7 +1694,7 @@ def idempotent_create(conn, endpoint: str, request_id: str, insert_fn):
 
 
 @router.post("/api/outreach/tasks")
-def create_task(payload: dict[str, Any]):
+def create_task(request: Request, payload: dict[str, Any]):
     dot = str(payload.get("dot_number") or "").strip()
     due = str(payload.get("due_date") or "").strip()[:10]
     note = str(payload.get("note") or "").strip()[:500]
@@ -1617,8 +1703,13 @@ def create_task(payload: dict[str, Any]):
     request_id = str(payload.get("request_id") or "").strip()[:80]
     conn = connect()
     try:
+        ensure_tasks_workspace(conn)
+        ws_id = int(payload.get("workspace_id") or 1)
+        email = _tasks_actor(request)
+        if not _tasks_visible_workspace(conn, ws_id, email):
+            raise HTTPException(status_code=403, detail="not authorized for this workspace")
         def _insert():
-            cur = conn.execute("INSERT INTO tasks(dot_number,due_date,note,created_at) VALUES(?,?,?,?)", (dot, due, note, now_iso()))
+            cur = conn.execute("INSERT INTO tasks(dot_number,due_date,note,created_at,workspace_id) VALUES(?,?,?,?,?)", (dot, due, note, now_iso(), ws_id))
             return {"ok": True, "id": cur.lastrowid}
         result = idempotent_create(conn, "create_task", request_id, _insert)
         conn.commit()
@@ -1628,9 +1719,13 @@ def create_task(payload: dict[str, Any]):
 
 
 @router.delete("/api/outreach/tasks/{task_id}")
-def delete_task(task_id: int):
+def delete_task(task_id: int, request: Request):
     conn = connect()
     try:
+        ensure_tasks_workspace(conn)
+        row = conn.execute("SELECT workspace_id FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if row and not _tasks_visible_workspace(conn, int(row[0]), _tasks_actor(request)):
+            raise HTTPException(status_code=403, detail="not authorized for this workspace")
         conn.execute("DELETE FROM tasks WHERE id=?", (task_id,))
         conn.commit()
         return {"ok": True}
@@ -1639,10 +1734,36 @@ def delete_task(task_id: int):
 
 
 @router.post("/api/outreach/tasks/{task_id}/done")
-def complete_task(task_id: int):
+def complete_task(task_id: int, request: Request):
     conn = connect()
     try:
-        conn.execute("UPDATE tasks SET done=1 WHERE id=?", (task_id,))
+        ensure_tasks_workspace(conn)
+        row = conn.execute("SELECT workspace_id FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if row and not _tasks_visible_workspace(conn, int(row[0]), _tasks_actor(request)):
+            raise HTTPException(status_code=403, detail="not authorized for this workspace")
+        conn.execute("UPDATE tasks SET done=1, completed_at=? WHERE id=?", (now_iso(), task_id))
+        conn.commit()
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+@router.patch("/api/outreach/tasks/{task_id}")
+def reschedule_task(task_id: int, request: Request, payload: dict[str, Any]):
+    conn = connect()
+    try:
+        ensure_tasks_workspace(conn)
+        row = conn.execute("SELECT workspace_id FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="task not found")
+        if not _tasks_visible_workspace(conn, int(row[0]), _tasks_actor(request)):
+            raise HTTPException(status_code=403, detail="not authorized for this workspace")
+        due = str(payload.get("due_date") or "").strip()[:10]
+        note = str(payload.get("note") or "").strip()[:500]
+        if due:
+            conn.execute("UPDATE tasks SET due_date=? WHERE id=?", (due, task_id))
+        if note:
+            conn.execute("UPDATE tasks SET note=? WHERE id=?", (note, task_id))
         conn.commit()
         return {"ok": True}
     finally:
@@ -2070,5 +2191,202 @@ def import_leads(payload: dict):
             added += 1
         conn.commit()
         return {"ok": True, "added": added, "duplicates": dupes, "invalid": invalid, "blocked": blocked}
+    finally:
+        conn.close()
+
+
+# ---------- Opportunity pipeline (commercial deals — Option B) ----------
+# Deals are created ONLY by explicit human conversion. No scanner, reply
+# classifier, or enrollment logic ever writes here.
+
+def _opp_actor(request: Request) -> str:
+    try:
+        from app.google_auth import current_email
+        em = current_email(request) or ""
+    except Exception:
+        em = ""
+    return em.lower()
+
+
+def _opp_enforce(conn: sqlite3.Connection, workspace_id: int, email: str, minimum: str = "viewer") -> None:
+    from app.workspaces import require_workspace_role
+    try:
+        require_workspace_role(conn, workspace_id, email, minimum)
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="not authorized for this workspace")
+
+
+
+def _opp_reply_id(raw) -> int | None:
+    if raw is None or raw == "":
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="reply_id must be an integer")
+
+
+def _opp_value_cents(raw) -> int | None:
+    """Validated deal value: non-negative integer cents within a sane bound, or None.
+    Anything else is a client error, never a 500."""
+    if raw is None:
+        return None
+    try:
+        v = int(raw)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="value_cents must be an integer")
+    if v < 0:
+        raise HTTPException(status_code=400, detail="value_cents cannot be negative")
+    if v > 10_000_000_00:  # $10M ceiling — beyond that is a typo, not a deal
+        raise HTTPException(status_code=400, detail="value_cents exceeds sane ceiling")
+    return v
+
+@router.post("/api/opportunities")
+def create_opportunity_endpoint(request: Request, payload: dict[str, Any]):
+    """Explicit human conversion — one open deal per carrier per workspace."""
+    from app.opportunities import create_opportunity, ensure_opportunities_schema
+    email = _opp_actor(request)
+    if not email:
+        raise HTTPException(status_code=401, detail="authentication required")
+    workspace_id = int(payload.get("workspace_id") or 1)
+    dot_number = str(payload.get("dot_number") or "").strip()
+    if not dot_number:
+        raise HTTPException(status_code=400, detail="dot_number required")
+    conn = connect()
+    try:
+        _opp_enforce(conn, workspace_id, email, "recruiter")
+        ensure_opportunities_schema(conn)
+        try:
+            opp_id = create_opportunity(
+                conn,
+                workspace_id,
+                dot_number,
+                owner_email=email,
+                reply_id=_opp_reply_id(payload.get("reply_id")),
+                value_cents=_opp_value_cents(payload.get("value_cents")),
+                notes=(payload.get("notes") or "").strip()[:2000] or None,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        row = conn.execute("SELECT * FROM opportunities WHERE id=?", (opp_id,)).fetchone()
+        return dict(row)
+    finally:
+        conn.close()
+
+
+@router.get("/api/opportunities")
+def list_opportunities_endpoint(request: Request, workspace: int = Query(default=1), stage: str | None = Query(default=None)):
+    from app.opportunities import list_opportunities, pipeline_summary, STAGES
+    email = _opp_actor(request)
+    if not email:
+        raise HTTPException(status_code=401, detail="authentication required")
+    conn = connect()
+    try:
+        _opp_enforce(conn, workspace, email, "viewer")
+        opps = list_opportunities(conn, workspace, stage)
+        # enrich with carrier identity from the fmcsa registry (read-only join by dot_number)
+        if opps:
+            try:
+                fconn = sqlite3.connect(fmcsa_db_path())
+                fconn.row_factory = sqlite3.Row
+                for o in opps:
+                    row = fconn.execute(
+                        "SELECT legal_name, phy_state, power_units FROM leads WHERE dot_number=?",
+                        (str(o["dot_number"]),),
+                    ).fetchone()
+                    if row:
+                        o["company_name"] = row["legal_name"]
+                        o["state"] = row["phy_state"]
+                        o["power_units"] = row["power_units"]
+                fconn.close()
+            except Exception:
+                pass  # enrichment is best-effort — deals remain correct without it
+        summary = pipeline_summary(opps, now_iso())
+        return {"opportunities": opps, "summary": summary, "stages": STAGES}
+    finally:
+        conn.close()
+
+
+@router.post("/api/opportunities/{opportunity_id}/transition")
+def transition_opportunity_endpoint(opportunity_id: int, request: Request, payload: dict[str, Any]):
+    from app.opportunities import transition_opportunity_db
+    email = _opp_actor(request)
+    if not email:
+        raise HTTPException(status_code=401, detail="authentication required")
+    to_stage = str(payload.get("to_stage") or "").strip()
+    conn = connect()
+    try:
+        row = conn.execute("SELECT workspace_id FROM opportunities WHERE id=?", (opportunity_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="opportunity not found")
+        _opp_enforce(conn, int(row[0]), email, "recruiter")
+        try:
+            updated = transition_opportunity_db(conn, opportunity_id, to_stage, close_reason=(payload.get("close_reason") or "").strip()[:500] or None, actor_email=email)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return updated
+    finally:
+        conn.close()
+
+
+@router.get("/api/opportunities/{opportunity_id}")
+def get_opportunity_endpoint(opportunity_id: int, request: Request):
+    """Deal detail: the deal row, full transition history, carrier context."""
+    from app.opportunities import get_opportunity_detail
+    email = _opp_actor(request)
+    if not email:
+        raise HTTPException(status_code=401, detail="authentication required")
+    conn = connect()
+    try:
+        row = conn.execute("SELECT workspace_id FROM opportunities WHERE id=?", (opportunity_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="opportunity not found")
+        _opp_enforce(conn, int(row[0]), email, "viewer")
+        detail = get_opportunity_detail(conn, opportunity_id)
+        if detail is None:
+            raise HTTPException(status_code=404, detail="opportunity not found")
+        try:
+            fconn = sqlite3.connect(fmcsa_db_path())
+            fconn.row_factory = sqlite3.Row
+            carrier = fconn.execute(
+                "SELECT legal_name, phy_state, power_units, email_address, phone, authority_status FROM leads WHERE dot_number=?",
+                (str(detail["dot_number"]),),
+            ).fetchone()
+            if carrier:
+                detail["company_name"] = carrier["legal_name"]
+                detail["state"] = carrier["phy_state"]
+                detail["power_units"] = carrier["power_units"]
+                detail["carrier_email"] = carrier["email_address"]
+                detail["carrier_phone"] = carrier["phone"]
+                detail["authority_status"] = carrier["authority_status"]
+            fconn.close()
+        except Exception:
+            pass
+        return detail
+    finally:
+        conn.close()
+
+
+@router.patch("/api/opportunities/{opportunity_id}")
+def update_opportunity_endpoint(opportunity_id: int, request: Request, payload: dict[str, Any]):
+    from app.opportunities import update_opportunity_fields
+    email = _opp_actor(request)
+    if not email:
+        raise HTTPException(status_code=401, detail="authentication required")
+    conn = connect()
+    try:
+        row = conn.execute("SELECT workspace_id FROM opportunities WHERE id=?", (opportunity_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="opportunity not found")
+        _opp_enforce(conn, int(row[0]), email, "recruiter")
+        try:
+            return update_opportunity_fields(
+                conn,
+                opportunity_id,
+                value_cents=_opp_value_cents(payload["value_cents"]) if "value_cents" in payload else None,
+                notes=(payload.get("notes") or "").strip()[:2000] or None,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
     finally:
         conn.close()

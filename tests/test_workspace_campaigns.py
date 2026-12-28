@@ -552,7 +552,10 @@ def test_dispatch_rechecks_cross_workspace_frequency(conn):
     assert dec2["allow"], dec2
 
 
-def test_dispatch_frequency_same_workspace_unaffected(conn):
+def test_dispatch_frequency_same_workspace_unaffected(conn, monkeypatch):
+    # pin permissive day policy — frequency semantics are the unit under test,
+    # not whether today happens to be a follow-up day on the wall clock
+    monkeypatch.setattr("app.ses.sending_policy", lambda c, when=None: {"first_touch": True, "followup": True})
     from app import ses as s
     ids = _setup_two(conn)
     conn.execute("UPDATE workspaces SET configured=1, status='active', postal_address='100 Test Way, Austin TX 78701' WHERE id=?", (ids["truck-provider"],))

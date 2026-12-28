@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Truck Provider · Lead Engine</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='20' fill='%234f46e5'/%3E%3Ctext x='50' y='66' font-size='48' text-anchor='middle' fill='white' font-family='Arial'%3EF%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/static/fonts.css?v=16" /><link rel="stylesheet" href="/static/styles.css?v=28" />
+  <link rel="stylesheet" href="/static/fonts.css?v=16" /><link rel="stylesheet" href="/static/styles.css?v=30" />
+  <link rel="stylesheet" href="/static/calendar_view.css?v=115" />
 <script>try{if(localStorage.getItem("fmcsa-theme")==="dark")document.documentElement.classList.add("dark")}catch(e){}</script>
 <style>
 .ws-switcher{display:flex;align-items:center;gap:8px;margin-top:6px}
@@ -32,7 +33,7 @@
       </div>
       <div class="top-actions">
         <div class="gsearch-wrap"><input id="globalSearch" type="search" placeholder="Search company, DOT, MC, email, phone…" autocomplete="off" aria-label="Search company, DOT, MC, email, phone" /><div id="globalSearchResults" class="gsearch-results hidden"></div></div>
-        <button id="themeToggle" title="Toggle dark mode" type="button">🌙</button>
+        <button id="themeToggle" title="Toggle dark mode" type="button" aria-label="Toggle dark mode">🌙</button>
         <div class="notif-wrap"><button id="notifBell" class="notif-bell" type="button" aria-label="Notifications">🔔<span id="notifBadge" class="notif-badge hidden"></span></button><div id="notifPanel" class="notif-panel hidden"></div></div>
       </div>
     </header>
@@ -422,6 +423,16 @@
         </div>
         <div class="kanban" id="kanbanBoard"><div class="empty">Loading…</div></div>
       </div>
+      <div class="crm-panel" style="margin-top:14px">
+        <div class="section-header">
+          <div>
+            <h2>Deals</h2>
+            <p>Commercial opportunities — created only when you convert a positive reply. Move them forward as the sale progresses.</p>
+          </div>
+          <div class="section-actions"><button id="reloadDealsBtn" class="button secondary">Reload</button></div>
+        </div>
+        <div class="kanban" id="dealsBoard"><div class="empty">No deals yet — convert a positive reply from the inbox.</div></div>
+      </div>
     </section>
 
     <section class="view-section hidden crm-panel" id="templatesView">
@@ -435,8 +446,9 @@
         <div class="crm-card">
           <div class="card-heading">
             <h3>Templates</h3>
-            <button id="newTemplateBtn" class="button secondary">New template</button>
+            <div><button id="abCompareBtn" class="button secondary" type="button">A/B compare</button> <button id="newTemplateBtn" class="button secondary">New template</button></div>
           </div>
+          <div id="abComparePanel" style="display:none;margin-bottom:10px"></div>
           <div id="templateList" class="item-list"></div>
           <div class="editor-form">
             <input type="hidden" id="templateId" aria-label="Template id" />
@@ -450,6 +462,10 @@
             <textarea id="templateBody" rows="9" aria-label="Template body"></textarea>
             <div class="form-actions"><button id="saveTemplateBtn" class="button primary">Save template</button><button id="deleteTemplateBtn" class="button secondary">Delete template</button><button id="testSpintaxBtn" class="button secondary" type="button">Test spintax</button></div>
             <div id="spintaxPreview" class="spintax-preview" style="display:none"></div>
+            <div id="designBlocks" style="margin-top:10px"></div>
+            <div id="mobilePreview" style="margin-top:10px"></div>
+            <div id="versionHistory" style="margin-top:10px"></div>
+            <div id="versionPreview" class="template-preview" style="display:none;margin-top:8px" aria-live="polite"></div>
             <div id="spamCheck"></div>
             <p class="help-text">Variables: {{company_name}}, {{officer_first_name}}, {{state}}, {{power_units}}, {{dot_number}}, {{docket_number}}, {{sender_name}}, {{sender_postal_address}}</p>
           </div>
@@ -474,6 +490,7 @@
             <div id="stepRows"></div>
             <div class="form-actions"><button id="addStepBtn" type="button" class="button secondary">+ Add step</button></div>
             <textarea id="sequenceSteps" rows="10" spellcheck="false" style="display:none" aria-label="Sequence steps"></textarea>
+            <div id="stepPreviewMount" style="margin-top:12px"></div>
             <div class="form-actions"><button id="saveSequenceBtn" class="button primary">Save funnel</button><button id="deleteSequenceBtn" class="button secondary">Delete funnel</button></div>
             <p class="help-text">How it works: step 1 sends as soon as a lead enters the funnel; each later step waits its number of days after the previous step, then sends automatically. Steps stop forever the moment the lead replies. Optional "B variant" on a step = A/B test: half of leads get the main template, half the variant, and campaign analytics show which one wins. Branch sub-funnels trigger when you classify a reply in the Reply inbox. Negative replies containing "unsubscribe", "not interested", "remove me" etc. are auto-detected and stop all sending.</p>
           </div>
@@ -486,10 +503,11 @@
       <div class="crm-panel inbox-panel">
         <div class="section-header">
           <div><h2>Inbox</h2><p>Carrier replies across all sender inboxes. Sequences pause automatically when a reply arrives.</p></div>
-          <div class="section-actions"><button id="pollInboxBtn2" class="button secondary" type="button">Check inbox now</button><button id="kbdHelpBtn" class="button ghost" type="button" title="Keyboard shortcuts">?</button></div>
+          <div class="section-actions"><button id="pollInboxBtn2" class="button secondary" type="button">Check inbox now</button><button id="kbdHelpBtn" class="button ghost" type="button" title="Keyboard shortcuts" aria-label="Keyboard shortcuts">?</button></div>
         </div>
         <div class="inbox-filters" id="inboxFilters">
           <button class="inbox-filter active" data-filter="needs">Needs reply <span class="fc" data-fc="needs"></span></button>
+          <button class="inbox-filter" data-filter="sla_overdue">SLA overdue <span class="fc" data-fc="sla_overdue"></span></button>
           <button class="inbox-filter" data-filter="positive">Positive <span class="fc" data-fc="positive"></span></button>
           <button class="inbox-filter" data-filter="out_of_office">Out of office <span class="fc" data-fc="out_of_office"></span></button>
           <button class="inbox-filter" data-filter="wrong_person">Wrong person <span class="fc" data-fc="wrong_person"></span></button>
@@ -521,8 +539,9 @@
 <section class="view-section hidden crm-panel" id="tasksView">
       <div class="section-header">
         <div><h2>Tasks</h2><p>Follow-up reminders across all leads.</p></div>
-        <div class="section-actions"><button id="reloadTasksBtn" class="button secondary">Reload</button></div>
+        <div class="section-actions"><button id="tasksCalToggle" class="button secondary" type="button">Calendar</button> <button id="reloadTasksBtn" class="button secondary">Reload</button></div>
       </div>
+      <div id="tasksCalBox" style="display:none;margin-bottom:12px"></div>
       <div class="task-add-row">
         <input id="newTaskNote" placeholder="Task — e.g. Call about rates" style="flex:2" aria-label="Task — e.g. Call about rates" />
         <input id="newTaskDot" placeholder="DOT number" style="flex:1" aria-label="DOT number" />
@@ -755,10 +774,10 @@
 
   <div class="drawer-backdrop" id="drawerBackdrop"></div>
   <aside class="detail-drawer" id="detailDrawer">
-    <button class="drawer-close" id="drawerClose">×</button>
+    <button class="drawer-close" id="drawerClose" aria-label="Close details">×</button>
     <div id="detailContent" class="detail-content"></div>
     <div id="onboardBlock" class="drawer-section" style="display:none;padding:10px;border-top:1px solid var(--border,#333)">
-      <h4 style="margin:4px 0">Onboarding</h4>
+      <h3 style="margin:4px 0">Onboarding</h3>
       <div class="onboard-checks" style="font-size:13px">
         <label><input type="checkbox" id="obAgreementSent" aria-label="Ob agreement sent"> Agreement sent</label>
         <label><input type="checkbox" id="obAgreementSigned" aria-label="Ob agreement signed"> Agreement signed</label>
@@ -781,7 +800,7 @@
     </div>
     <div class="modal hidden" id="importModal">
       <div class="modal-card" style="max-width:620px">
-        <div class="modal-head"><h3>Import leads</h3><button type="button" class="modal-close" data-close="importModal">×</button></div>
+        <div class="modal-head"><h3>Import leads</h3><button type="button" class="modal-close" data-close="importModal" aria-label="Close import dialog">×</button></div>
         <p class="help-text">Paste CSV or upload a file. Columns: <strong>email, company, officer/first name, phone, state</strong> — only email is required. A header row is auto-detected. Duplicates, invalid addresses, and blocklisted entries are skipped. Imported leads enter the main funnel as queued.</p>
         <input type="file" id="importFile" accept=".csv,.txt" style="margin-bottom:10px" aria-label="Import file" />
         <textarea id="importText" rows="9" placeholder="email,company,officer,phone,state&#10;john@abchauling.com,ABC Hauling,John Smith,5551234567,IL" style="width:100%" aria-label="email,company,officer,phone,state&#10;john@abchauling.com,ABC Hauling,John Smith,5551234567,IL"></textarea>
@@ -800,7 +819,11 @@
     <button data-view="more" class="mtab" id="mtabMore"><span>≡</span>More</button>
   </nav>
   <div class="toast" id="toast"></div>
-  <script src="/static/app.js?v=89"></script>
+  <script src="/static/version_history.js?v=1"></script>
+  <script src="/static/unsaved_guard.js?v=1"></script>
+  <script src="/static/step_preview.js?v=1"></script><script src="/static/mobile_preview.js?v=2"></script><script src="/static/design_blocks.js?v=1"></script><script src="/static/audience_filter_panel.js?v=1"></script>
+  <script src="/static/calendar_view.js?v=115"></script>
+  <script src="/static/app.js?v=116"></script>
 
 </body>
 </html>

@@ -1,27 +1,35 @@
 #!/usr/bin/env python3
 """One-shot server-side fill of the cybersecurity campaign pipeline from the registry,
 biggest fleets first. Enrollment only — never sends. Idempotent."""
+import logging
 import sqlite3
 import sys
+from datetime import datetime, timezone
 
 DB = "/home/ubuntu/fmcsa-lead-engine/data/outreach.db"
 FMCSA = "/home/ubuntu/fmcsa-lead-engine/data/fmcsa_leads.db"
 CAMPAIGN_ID = 2
 WORKSPACE_ID = 2
+if "--help" in sys.argv or "-h" in sys.argv:
+    print("Usage: python fill_cyber_pipeline.py [min_trucks]")
+    raise SystemExit(0)
 MIN_TRUCKS = int(sys.argv[1]) if len(sys.argv) > 1 else 50
+
+logger = logging.getLogger(__name__)
+
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
 conn = sqlite3.connect(DB, timeout=60)
 conn.row_factory = sqlite3.Row
 conn.execute("ATTACH DATABASE ? AS fmcsa", (FMCSA,))
-ts = "2026-12-24T00:00:00Z"
-from datetime import datetime, timezone
 ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 avail = conn.execute(
     "SELECT count(*) FROM fmcsa.leads WHERE power_units>=? AND power_units<=50000 AND total_drivers>=power_units*0.5 AND email_address IS NOT NULL AND email_address!=''",
     (MIN_TRUCKS,),
 ).fetchone()[0]
-print(f"registry carriers at {MIN_TRUCKS}+ trucks with email: {avail:,}")
+logger.info("registry carriers at %s+ trucks with email: %s", MIN_TRUCKS, f"{avail:,}")
 
 cap = 0
 for r in conn.execute("SELECT daily_limit FROM sender_accounts WHERE workspace_id=? AND enabled=1", (WORKSPACE_ID,)).fetchall():
@@ -29,7 +37,7 @@ for r in conn.execute("SELECT daily_limit FROM sender_accounts WHERE workspace_i
 tranche = max(200, cap * 30)
 already = conn.execute("SELECT count(*) FROM enrollments WHERE campaign_id=?", (CAMPAIGN_ID,)).fetchone()[0]
 remaining = max(0, tranche - already)
-print(f"capacity/day: {cap}, tranche: {tranche}, already enrolled: {already}, filling: {remaining}")
+logger.info("capacity/day: %s, tranche: %s, already enrolled: %s, filling: %s", cap, tranche, already, remaining)
 
 rows = conn.execute(
     """
@@ -55,6 +63,6 @@ top = conn.execute(
     "SELECT e.dot_number, e.contact_email, l.legal_name, l.power_units FROM enrollments e JOIN fmcsa.leads l ON l.dot_number=e.dot_number WHERE e.campaign_id=? ORDER BY l.power_units DESC LIMIT 5",
     (CAMPAIGN_ID,),
 ).fetchall()
-print(f"inserted {ins}; total enrolled: {total}")
+logger.info("inserted %s; total enrolled: %s", ins, total)
 for t in top:
-    print(f"  top: {t['legal_name'][:40]:42s} {t['power_units']:>5} trucks  {t['contact_email']}")
+    logger.info("  top: %s %5s trucks  %s", f"{t['legal_name'][:40]:42s}", t["power_units"], t["contact_email"])

@@ -250,3 +250,62 @@ def test_enable_with_warnings_when_dkim_missing(env, monkeypatch):
     assert r.json()["enabled"] is True
     assert any("DKIM" in w for w in r.json()["dns_warnings"])
 
+def test_workspace_activation_requires_infrastructure(env):
+    """the terminal onboarding step: deliberate, owner-only, and honest about what is
+    missing — never a side effect of form filling."""
+    client, out, _dnsv = env
+    conn = sqlite3.connect(out)
+    conn.row_factory = sqlite3.Row
+    wsid = _cyber_ws(conn)
+    conn.close()
+    # no senders, no postal → refused with both gaps named
+    r = client.post(f"/api/workspaces/{wsid}/activate")
+    assert r.status_code == 200
+    body = r.json()
+    assert not body["activated"]
+    keys = {g["key"] for g in body["gaps"]}
+    assert "senders" in keys
+    conn = sqlite3.connect(out)
+    conn.row_factory = sqlite3.Row
+    st = conn.execute("SELECT status, configured FROM workspaces WHERE id=?", (wsid,)).fetchone()
+    assert st["status"] != "active" and not st["configured"]
+    # sender assigned + workspace postal → activates
+    conn.execute("INSERT INTO sender_accounts(sender_email, workspace_id) VALUES('ops@cyber.example.com', ?)", (wsid,))
+    conn.execute("UPDATE workspaces SET postal_address='100 Security Way' WHERE id=?", (wsid,))
+    conn.commit()
+    conn.close()
+    r = client.post(f"/api/workspaces/{wsid}/activate")
+    assert r.json()["activated"], r.text[:200]
+    conn = sqlite3.connect(out)
+    conn.row_factory = sqlite3.Row
+    st = conn.execute("SELECT status, configured FROM workspaces WHERE id=?", (wsid,)).fetchone()
+    assert st["status"] == "active" and st["configured"] == 1
+    conn.close()
+
+
+def test_workspace_activation_global_postal_fallback_satisfies(env):
+    client, out, _dnsv = env
+    conn = sqlite3.connect(out)
+    conn.row_factory = sqlite3.Row
+    wsid = _cyber_ws(conn)
+    conn.execute("INSERT INTO sender_accounts(sender_email, workspace_id) VALUES('ops@cyber.example.com', ?)", (wsid,))
+    conn.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT)")
+    conn.execute("INSERT OR REPLACE INTO settings VALUES('postal_address','601 N East, Gardner IL')")
+    conn.commit()
+    conn.close()
+    r = client.post(f"/api/workspaces/{wsid}/activate")
+    assert r.json()["activated"], r.text[:200]
+
+
+def test_workspace_activation_owner_only(env):
+    client, out, _dnsv = env
+    conn = sqlite3.connect(out)
+    conn.row_factory = sqlite3.Row
+    wsid = _cyber_ws(conn)
+    # demote stan to viewer in cyber — owner-only must refuse
+    conn.execute("UPDATE workspace_memberships SET role='viewer' WHERE workspace_id=? AND user_email='stan@truckprovider.com'", (wsid,))
+    conn.commit()
+    conn.close()
+    r = client.post(f"/api/workspaces/{wsid}/activate")
+    assert r.status_code == 403, r.text[:150]
+

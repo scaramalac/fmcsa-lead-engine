@@ -1,0 +1,4 @@
+# QWEN-076 — flaky-test hardening + fixture infrastructure proofs
+worker: OC-13 — branch qwen/qwen-076-fixture-infra-tests — base 97cf7a90c9ffdcc66c7459b9ea264a693a386447
+allowed: tests/test_fixture_infra.py ONLY
+Prove the test infrastructure itself: (1) every tests/ file that reads repo sources uses explicit encoding (the cp1252 regression class — scan and assert zero bare open().read() on text sources remain); (2) clock-override isolation: no test leaks clock_override state into the next test (audit the reset pattern, pin the contract); (3) minute-pacing dependence: catalog which tests are wall-clock sensitive and prove each pins clock_override — assert none rely on ambient time; (4) tmp-path fixture isolation — no two test files share state through module-level dbs. Meta-tests scanning the suite itself. Full suite green, draft PR, real output.

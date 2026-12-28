@@ -10,14 +10,18 @@ Exposes one endpoint: POST /probe  {"secret":..., "domain":..., "email":...}
 Run:  PROBE_SECRET=<shared> python3 probe_daemon.py  (stdlib only — no dependencies)
 """
 import json
+import logging
 import os
 import random
 import smtplib
 import socket
 import string
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+logger = logging.getLogger(__name__)
 
 SECRET = os.environ.get("PROBE_SECRET", "")
 PORT = int(os.environ.get("PROBE_PORT", "8787"))
@@ -160,7 +164,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    if "--help" in sys.argv or "-h" in sys.argv:
+        print("Usage: PROBE_SECRET=... python probe_daemon.py")
+        raise SystemExit(0)
     if not SECRET:
         raise SystemExit("PROBE_SECRET env var required")
-    print(f"probe daemon on {BIND}:{PORT}")
+    logger.info("probe daemon on %s:%s", BIND, PORT)
     ThreadingHTTPServer((BIND, PORT), Handler).serve_forever()

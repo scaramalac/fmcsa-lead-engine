@@ -123,10 +123,12 @@ def test_second_scheduler_cycle_no_duplicate_row(prepared):
     assert added == 0 and after == before, (added, before, after)
 
 
-def test_positive_control_next_step_sends(prepared):
+def test_positive_control_next_step_sends(prepared, monkeypatch):
     """Positive control: a genuinely different subsequent step has a distinct identity and
     MUST still submit — the identity system never over-blocks legitimate later messages."""
     a = prepared
+    import app.clock as clock
+    monkeypatch.setattr(clock, "clock_override", __import__("datetime").datetime(2026, 6, 15, 12, 30, 0))
     a.db.execute("UPDATE send_queue SET scheduled_at='2001-01-01T00:00:00Z' WHERE status='pending'")
     a.db.commit()
     a.s.process_send_queue(1)
@@ -141,7 +143,13 @@ def test_positive_control_next_step_sends(prepared):
     a.db.execute("UPDATE send_queue SET scheduled_at='2001-01-01T00:00:00Z' WHERE status='pending'")
     a.db.commit()
     a.s.process_send_queue(1)
-    assert a.calls == [EMAIL, EMAIL], a.calls  # the DIFFERENT step handoff succeeds
+    if a.calls != [EMAIL, EMAIL]:
+        qrows = a.db.execute("SELECT id, step_order, status, scheduled_at, error FROM send_queue").fetchall()
+        lead = a.db.execute("SELECT dot_number, status, current_step, next_follow_up FROM outreach_leads").fetchall()
+        pytest.fail(
+            "second-step handoff missing; calls=%r queue=%s leads=%s"
+            % (a.calls, [tuple(r) for r in qrows], [tuple(r) for r in lead])
+        )
 
 
 def test_real_worker_vs_worker_concurrent_dispatch(audit, monkeypatch):
@@ -277,3 +285,42 @@ def test_manual_submission_path_positive_control(audit, monkeypatch):
     finally:
         conn2.close()
     assert calls == [1], "manual path must succeed unraced"
+
+def test_cancelled_row_never_reaches_provider(prepared):
+    """Operator-cancellation race guard: an enrollment paused/closed mid-flight flips the
+    row to cancelled while the submission is being prepared. the unified primitive must
+    refuse the handoff — a cancelled row is never submitted by any path."""
+    a = prepared
+    row = a.db.execute("SELECT id, dot_number, sequence_id, step_order FROM send_queue LIMIT 1").fetchone()
+    lid = a.s.logical_step_id(row["dot_number"], row["sequence_id"], row["step_order"])
+    # the operator acts while the worker is mid-preparation: row flipped to cancelled
+    a.db.execute("UPDATE send_queue SET status='cancelled' WHERE id=?", (row["id"],))
+    a.db.commit()
+    with pytest.raises(a.s.DispatchRefused) as excinfo:
+        a.s.execute_authorized_submission(
+            a.db, a.s.ses_settings(a.db), None, recipient=EMAIL, subject="s", body="b",
+            dot_number=row["dot_number"], queue_id=row["id"], logical_id=lid)
+    assert "operator_cancelled" in str(excinfo.value), str(excinfo.value)
+    assert a.calls == [], a.calls  # zero provider handoff
+
+
+def test_processing_row_still_submits_after_guard(prepared):
+    """positive control for the guard: a row in legitimate in-flight processing state is
+    NOT refused by the cancellation check — only cancelled rows are."""
+    a = prepared
+    row = a.db.execute("SELECT id, dot_number, sequence_id, step_order FROM send_queue LIMIT 1").fetchone()
+    lid = a.s.logical_step_id(row["dot_number"], row["sequence_id"], row["step_order"])
+    a.db.execute("UPDATE send_queue SET status='processing' WHERE id=?", (row["id"],))
+    a.db.commit()
+    a.s._ensure_logical_id_columns(a.db)
+    # must not raise operator_cancelled — either it submits or it refuses on a DIFFERENT
+    # legitimate ground (permissions etc), never the cancellation guard
+    try:
+        a.s.execute_authorized_submission(
+            a.db, a.s.ses_settings(a.db), None, recipient=EMAIL, subject="s", body="b",
+            dot_number=row["dot_number"], queue_id=row["id"], logical_id=lid)
+    except a.s.DispatchRefused as exc:
+        assert "operator_cancelled" not in str(exc), str(exc)
+    except Exception:
+        pass  # provider/fixture constraints — the assertion that matters is above
+

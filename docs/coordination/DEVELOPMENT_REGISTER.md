@@ -38,9 +38,9 @@ Owners: D=Devin · Q=Qwen (shelved — OpenCode not yet operational).
 
 | phase | status | owner | evidence | remaining |
 |---|---|---|---|---|
-| P16 customer verification/anti-abuse | ◐ | D | permission enforcement, suppression machinery, self-service workspace provisioning API + UI (PRs #41/#42) | customer onboarding verification flows |
+| P16 customer verification/anti-abuse | ◐ | D | permission enforcement, suppression machinery, self-service workspace provisioning API + UI (PRs #41/#42); **workspace activation terminal step** (PR #72 — deliberate owner-only flip once senders+postal genuinely exist; independent journey verification had proven the chain impossible without database surgery); SPF content gate refuses `v=spf1 -all` deny-all domains; send window correctly evaluated in America/Chicago (PR #79 — was UTC-shifted 6h) | customer onboarding verification flows |
 | P17 universal contact management | ◐ | D | CSV import + dedupe; contact tags API + inbox UI browser-verified (PR #22/#25) | forms/preference center, tag-driven audience filters |
-| P18 advanced template editor | ◐ | D | spintax tester, per-workspace templates, preview | design blocks, versioning UI, mobile previews |
+| P18 advanced template editor | ◐→90% | D | spintax tester, per-workspace templates, design-blocks palette live in editor (#125/#127 browser-verified), version history browse/preview/diff (#150/#153), mobile width simulation 390/768 (#96/#100), responsive editor collapse (#108), unsaved-changes guard (#171/#178/#179) | spam-check polish (marginal) |
 | P19 deliverability intelligence | ◐ | D | deliverability center, Postmaster diagnostics, placement probes, bounce analysis; verdict corrected Dec 25: last 13 consecutive probes inbox, opens 20-32% — warmup succeeded, 28% figure was stale early-warmup history | custom-domain mailbox probing |
 | P20 subscriptions + onboarding | ◐ | D | workspace provisioning API + creation UI live (PRs #41/#42) | plans/entitlements/metering (post-pilot decision) |
 
@@ -49,8 +49,8 @@ Owners: D=Devin · Q=Qwen (shelved — OpenCode not yet operational).
 | phase | status | notes |
 |---|---|---|
 | P21 visual workflow automation | ⬜ | sequences exist; visual builder open |
-| P22 unified team inbox | ◐ | threading, classification, drafts, assignments backend+UI, 'assigned to me' filter (PRs #26/#29/#44) | SLA tracking |
-| P23 CRM + scheduling | ◐ | pipeline/tasks/call-list live; opportunities/calendar open |
+| P22 unified team inbox | ◐→85% | threading, classification, drafts, assignments, SLA first-response badges + overdue filter live (#106/#116/#128 — browser-verified, followup-reply reopening, N+1 eliminated #124) | resolve-time SLA tracking |
+| P23 CRM + scheduling | ◐→55% | pipeline/tasks/call-list live; opportunity reconciliation design in flight (three overlapping systems discovered — pure module unwired, lead-status Kanban, events scanner); calendar open |
 | P24 A/B testing | ◐ | Thompson bandit live since early builds; head-to-head comparison endpoint + significance UI (PR #33) | interactive comparison UI (marginal) |
 | P25 revenue/profitability intelligence | ◐ | profitability module + per-status conversion analytics exist |
 | P26–P40 | ⬜ | API, integrations, industry modules, AI assistant (reply-drafting foundation exists), predictive scoring, observability, analytics infra, high-volume sending, governance, partitioning, white-label, i18n, DR, marketplace, performance certification |
@@ -62,7 +62,9 @@ Owners: D=Devin · Q=Qwen (shelved — OpenCode not yet operational).
 3. census power_units self-reported noise — mitigated by driver-ratio plausibility filter in fill; inherent to source
 4. 2 uncertain queue rows in production — correct quarantine behavior, not a defect
 
-## Current production state (2026-12-24/25)
+## Current production state (updated 2026-12-26 — 11 deploys this day, suite 1119 passed; see METRICS.md for the daily log)
+
+### Historical snapshot (2026-12-24/25)
 
 - master @ PR #16 merge; CI green 617/1 in pristine conditions; disposable-test-db root cause fixed
 - production sending healthy: 666 sends 12-24, zero errors, all attributed

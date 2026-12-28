@@ -513,16 +513,37 @@ def fill_audience(conn, campaign_id: int, workspace_id: int, min_trucks: int = 5
             pass
         camp_row = conn.execute("SELECT sequence_id FROM campaigns WHERE id=?", (campaign_id,)).fetchone()
         camp_seq = int(camp_row["sequence_id"]) if camp_row and camp_row["sequence_id"] else None
+        # P17: the campaign's persisted tag spec narrows the fill — identical semantics to
+        # audience_preview so what the operator previewed is what actually enrolls.
+        tag_sql, tag_params = "", []
+        try:
+            link_row = conn.execute("SELECT audience_tags_include, audience_tags_exclude FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
+            conn.execute("SELECT 1 FROM contact_tags LIMIT 1")
+            if link_row and "audience_tags_include" in link_row.keys():
+                tags_inc = [t.strip().lower() for t in (link_row["audience_tags_include"] or "").split(",") if t.strip()]
+                tags_exc = [t.strip().lower() for t in (link_row["audience_tags_exclude"] or "").split(",") if t.strip()]
+                if tags_inc:
+                    ph = ",".join("?" for _ in tags_inc)
+                    tag_sql += " AND EXISTS(SELECT 1 FROM contact_tags cti WHERE cti.workspace_id=? AND lower(cti.email)=lower(l.email_address) AND lower(cti.tag) IN (" + ph + "))"
+                    tag_params.append(workspace_id)
+                    tag_params.extend(tags_inc)
+                if tags_exc:
+                    phx = ",".join("?" for _ in tags_exc)
+                    tag_sql += " AND NOT EXISTS(SELECT 1 FROM contact_tags ctx WHERE ctx.workspace_id=? AND lower(ctx.email)=lower(l.email_address) AND lower(ctx.tag) IN (" + phx + "))"
+                    tag_params.append(workspace_id)
+                    tag_params.extend(tags_exc)
+        except Exception:
+            tag_sql, tag_params = "", []
         rows_out = conn.execute(
             """
             SELECT l.dot_number, l.email_address, l.power_units FROM fmcsa.leads l
             WHERE l.power_units >= ? AND l.email_address IS NOT NULL AND l.email_address != ''
               AND NOT EXISTS(SELECT 1 FROM enrollments e WHERE e.campaign_id=? AND e.dot_number=l.dot_number)
-            """ + supp_sql + """
+            """ + supp_sql + tag_sql + """
             ORDER BY l.power_units DESC, l.dot_number ASC
             LIMIT ?
             """,
-            (int(min_trucks), campaign_id, remaining),
+            [int(min_trucks), campaign_id] + tag_params + [remaining],
         ).fetchall()
         for r in rows_out:
             try:
@@ -632,13 +653,16 @@ def audience_autofill_config_api(campaign_id: int, request: Request, payload: di
             raise HTTPException(status_code=403, detail=str(exc))
         enabled = 1 if payload.get("enabled") else 0
         min_trucks = max(1, min(50000, int(payload.get("min_trucks") or 50)))
+        # P17: tag-driven audience spec — stored on the link, applied identically by preview and fill
+        tags_inc = _clean_tags(payload.get("tags_include"))
+        tags_exc = _clean_tags(payload.get("tags_exclude"))
         conn.execute(
-            "UPDATE campaign_workspace_link SET audience_autofill=?, audience_min_trucks=?, updated_at=? WHERE campaign_id=?",
-            (enabled, min_trucks, now_iso(), campaign_id),
+            "UPDATE campaign_workspace_link SET audience_autofill=?, audience_min_trucks=?, audience_tags_include=?, audience_tags_exclude=?, updated_at=? WHERE campaign_id=?",
+            (enabled, min_trucks, tags_inc, tags_exc, now_iso(), campaign_id),
         )
         conn.commit()
         log_audit(conn, email, "campaign.autofill_on" if enabled else "campaign.autofill_off", "campaign", campaign_id, workspace_id=wid, detail=f"min_trucks={min_trucks}")
-        return {"ok": True, "campaign_id": campaign_id, "audience_autofill": bool(enabled), "min_trucks": min_trucks}
+        return {"ok": True, "campaign_id": campaign_id, "audience_autofill": bool(enabled), "min_trucks": min_trucks, "tags_include": tags_inc, "tags_exclude": tags_exc}
     finally:
         conn.close()
 
@@ -745,15 +769,51 @@ def enrollment_status_api(enrollment_id: int, request: Request, payload: dict):
                 (ts, enrollment_id),
             )
         if target in ("closed", "paused"):
+            # enrollment-scoped cancellation: rows stamped with this enrollment's id are cancelled
+            # exactly; legacy unstamped rows (NULL enrollment_id, predating the column) fall back to
+            # the dot+campaign predicate. A different contact or re-enrollment cycle in the same
+            # campaign must never lose its rows to this enrollment's pause/close.
             cur = conn.execute(
-                "UPDATE send_queue SET status='cancelled', error='enrollment ' || ? || ' by operator', updated_at=? WHERE dot_number=? AND campaign_id=? AND status IN ('pending','processing')",
-                (target, ts, enr["dot_number"], int(enr["campaign_id"])),
+                """UPDATE send_queue SET status='cancelled', error='enrollment ' || ? || ' by operator', updated_at=?
+                   WHERE status IN ('pending','processing') AND (
+                       enrollment_id=?
+                       OR (enrollment_id IS NULL AND dot_number=? AND campaign_id=?)
+                   )""",
+                (target, ts, enrollment_id, enr["dot_number"], int(enr["campaign_id"])),
             )
             cancelled = cur.rowcount if cur.rowcount is not None else 0
+        rewound = 0
+        if target == "active":
+            # resume restores the cancelled-but-never-sent step: advancement happened at enqueue
+            # time, so a cancelled staged row would otherwise be silently skipped. rewind the step
+            # counter past each unconsumed cancelled step (at most one per pause cycle in practice)
+            # and mark those rows consumed so a later pause/resume cannot rewind them twice.
+            rows = conn.execute(
+                """SELECT DISTINCT step_order FROM send_queue
+                   WHERE enrollment_id=? AND status='cancelled' AND error LIKE 'enrollment paused%'
+                     AND error NOT LIKE '%+rewound' ORDER BY step_order""",
+                (enrollment_id,),
+            ).fetchall()
+            for row in rows:
+                so = int(row["step_order"])
+                prev = conn.execute(
+                    "SELECT MAX(step_order) AS p FROM sequence_steps WHERE sequence_id=? AND step_order<?",
+                    (enr["sequence_id"] or 0, so),
+                ).fetchone()
+                back_to = int(prev["p"]) if prev and prev["p"] is not None else 0
+                conn.execute(
+                    "UPDATE enrollments SET step=?, updated_at=? WHERE id=? AND step>=?",
+                    (back_to, ts, enrollment_id, so),
+                )
+                conn.execute(
+                    "UPDATE send_queue SET error=error||'+rewound', updated_at=? WHERE enrollment_id=? AND status='cancelled' AND step_order=? AND error LIKE 'enrollment paused%' AND error NOT LIKE '%+rewound'",
+                    (ts, enrollment_id, so),
+                )
+                rewound += 1
         conn.commit()
         log_audit(conn, email, f"enrollment.{target}", "enrollment", enrollment_id, workspace_id=wid,
-                  detail={"dot": enr["dot_number"], "queue_cancelled": cancelled})
-        return {"ok": True, "enrollment_id": enrollment_id, "status": target, "queue_cancelled": cancelled}
+                  detail={"dot": enr["dot_number"], "queue_cancelled": cancelled, "steps_rewound": rewound})
+        return {"ok": True, "enrollment_id": enrollment_id, "status": target, "queue_cancelled": cancelled, "steps_rewound": rewound}
     finally:
         conn.close()
 
@@ -816,11 +876,24 @@ def outbox_api(request: Request, workspace: int = 0, limit: int = 100):
             sent_today = int(r["c"] or 0)
         except Exception:
             sent_today = 0
+        uncertain = conn.execute(
+            """SELECT sq.id, sq.dot_number, sq.recipient, sq.subject, sq.status, sq.scheduled_at, sq.attempts,
+                      sq.step_order, sq.campaign_id, sq.error, sq.updated_at,
+                      c.name AS campaign_name
+               FROM send_queue sq
+               LEFT JOIN campaign_workspace_link l ON l.campaign_id = sq.campaign_id
+               LEFT JOIN campaigns c ON c.id = sq.campaign_id
+               WHERE sq.status = 'uncertain'
+                 AND (l.workspace_id = ? OR (sq.campaign_id IS NULL AND ? = ?))
+               ORDER BY sq.updated_at ASC LIMIT 50""",
+            (wid, wid, legacy_wid),
+        ).fetchall()
         return {
             "workspace_id": wid,
             "sent_today": sent_today,
             "counts": {r["status"]: int(r["c"]) for r in counts},
             "upcoming": [dict(r) for r in rows],
+            "uncertain": [dict(r) for r in uncertain],
         }
     finally:
         conn.close()
@@ -854,11 +927,26 @@ def sending_enabled_api(campaign_id: int, request: Request, payload: dict):
         conn.close()
 
 
+def _clean_tags(v):
+    """lowercase, trim, dedupe, cap at 64 chars and 20 tags — identical normalization on every path."""
+    items = v if isinstance(v, list) else str(v or "").split(",")
+    out = []
+    for t in items:
+        t = str(t).strip().lower()
+        if t and len(t) <= 64 and t not in out:
+            out.append(t)
+    return ",".join(out[:20])
+
+
 @router.get("/api/campaigns/{campaign_id}/audience-preview")
 def audience_preview_api(campaign_id: int, request: Request, statuses: str = "", state: str = "",
-                         min_power_units: int | None = None, max_power_units: int | None = None):
+                         min_power_units: int | None = None, max_power_units: int | None = None,
+                         tags_include: str = "", tags_exclude: str = ""):
     """read-only audience delta: new records vs already-enrolled vs previously-closed for the
-    proposed filters. never enrolls, never writes — inspect overlap BEFORE deciding."""
+    proposed filters. never enrolls, never writes — inspect overlap BEFORE deciding.
+    tags: explicit params win; absent params fall back to the link's stored autofill spec so
+    the preview honestly reflects what a fill would do right now (browser-verified gap: the
+    HTTP layer was structurally tag-blind while fill applied tags — the two diverged)."""
     email = actor_email(request)
     conn = connect()
     try:
@@ -870,11 +958,38 @@ def audience_preview_api(campaign_id: int, request: Request, statuses: str = "",
             require_workspace_role(conn, int(link["workspace_id"]), email, "viewer")
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc))
+        # registry attachment: the preview query reads fmcsa.leads — same attach discipline
+        # as the fill path (structural defect found by regression test: preview 500'd on
+        # 'no such table: fmcsa.leads' whenever the caller hadn't attached).
+        try:
+            from pathlib import Path as _P
+            fmcsa_path = _P(str(FMCSA_DB_PATH))
+            if not fmcsa_path.is_absolute():
+                fmcsa_path = _P(__file__).resolve().parent.parent / str(FMCSA_DB_PATH)
+            if fmcsa_path.exists():
+                conn.execute("ATTACH DATABASE ? AS fmcsa", (str(fmcsa_path),))
+        except Exception:
+            pass
+        # stored spec fallback: what would fill do right now, unless the caller probes
+        # alternative tags explicitly. _clean_tags applies identical normalization on both paths.
+        stored_inc = stored_exc = ""
+        try:
+            spec = conn.execute(
+                "SELECT audience_tags_include, audience_tags_exclude FROM campaign_workspace_link WHERE campaign_id=?",
+                (campaign_id,),
+            ).fetchone()
+            if spec:
+                stored_inc = spec["audience_tags_include"] or ""
+                stored_exc = spec["audience_tags_exclude"] or ""
+        except Exception:
+            pass
         filters = {
             "statuses": [s.strip().lower() for s in statuses.split(",") if s.strip()] or None,
             "state": state or None,
             "min_power_units": min_power_units,
             "max_power_units": max_power_units,
+            "tags_include": _clean_tags(tags_include) if tags_include else _clean_tags(stored_inc),
+            "tags_exclude": _clean_tags(tags_exclude) if tags_exclude else _clean_tags(stored_exc),
         }
         return audience_preview(conn, campaign_id, filters)
     finally:
@@ -1114,6 +1229,57 @@ def workspace_readiness_api(workspace_id: int, request: Request):
         conn.close()
 
 
+@router.post("/api/workspaces/{workspace_id}/activate")
+def workspace_activate_api(workspace_id: int, request: Request):
+    """The missing terminal step of workspace onboarding: flips the workspace from
+    disabled/unconfigured to active/configured when its identity and sending infrastructure
+    genuinely exist. deliberately owner-only, deliberate, and audit-logged — activation is
+    a decision, never a side effect of filling in forms. the bar: at least one assigned
+    sender (they are born-disabled by design — enablement is the separate warmup step) and
+    a postal identity somewhere (workspace or global). templates/campaigns are NOT part of
+    the bar: they are campaign-level concerns with their own gates."""
+    email = actor_email(request)
+    conn = connect()
+    try:
+        try:
+            require_workspace_role(conn, workspace_id, email, "owner")
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc))
+        ws_row = conn.execute("SELECT * FROM workspaces WHERE id=?", (workspace_id,)).fetchone()
+        if not ws_row:
+            raise HTTPException(status_code=404, detail="workspace not found")
+        gaps = []
+        # only genuinely usable mailboxes count: a sender row with an empty/whitespace/
+        # malformed address is not sending infrastructure (OC-1 QWEN-049 proof)
+        nsenders = int((conn.execute(
+            "SELECT count(*) c FROM sender_accounts WHERE workspace_id=? AND sender_email IS NOT NULL AND trim(sender_email) != '' AND trim(sender_email) LIKE '%@%'", (workspace_id,)
+        ).fetchone()["c"]) or 0)
+        if nsenders == 0:
+            gaps.append({"key": "senders", "detail": "assign at least one sending mailbox first (senders button)"})
+        postal = (ws_row["postal_address"] or "").strip() if "postal_address" in ws_row.keys() else ""
+        global_postal = ""
+        try:
+            prow = conn.execute("SELECT value FROM settings WHERE key='postal_address'").fetchone()
+            global_postal = (prow["value"] or "").strip() if prow else ""
+        except Exception:
+            global_postal = ""
+        if not postal and (not global_postal or "[add" in global_postal.lower()):
+            gaps.append({"key": "postal", "detail": "CAN-SPAM requires a postal identity — set the workspace brand postal address (brand button) or a global fallback"})
+        if gaps:
+            return {"ok": False, "activated": False, "gaps": gaps}
+        ts = now_iso()
+        conn.execute(
+            "UPDATE workspaces SET status='active', configured=1, updated_at=? WHERE id=?",
+            (ts, workspace_id),
+        )
+        conn.commit()
+        log_audit(conn, email, "workspace.activate", "workspace", workspace_id, workspace_id=workspace_id,
+                  detail="deliberate owner activation — identity and sending infrastructure verified present")
+        return {"ok": True, "activated": True, "workspace_id": workspace_id, "status": "active"}
+    finally:
+        conn.close()
+
+
 def _valid_email(e: str) -> bool:
     import re
     return bool(re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", (e or "").strip()))
@@ -1202,7 +1368,21 @@ def toggle_sender_api(workspace_id: int, sender_id: int, request: Request, paylo
             except Exception as exc:
                 dns = {"error": str(exc)[:120], "spf": {"present": False}, "dkim": {"present": False}, "dmarc": {"present": False}}
             spf_ok = bool((dns.get("spf") or {}).get("present"))
-            if not spf_ok and not force:
+            # content over presence: 'v=spf1 -all' authorizes NOBODY — mail fails SPF
+            # everywhere. presence alone is not evidence of sendability.
+            spf_record = ((dns.get("spf") or {}).get("record") or "").lower()
+            if spf_ok and "-all" in spf_record and "include:" not in spf_record and "ip4:" not in spf_record and "ip6:" not in spf_record and " a " not in spf_record and " mx" not in spf_record:
+                spf_ok = False
+                spf_deny_all = True
+            else:
+                spf_deny_all = False
+            if spf_deny_all and not force:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"cannot enable: SPF for {domain} is 'v=spf1 -all' — the domain explicitly authorizes NO senders, so mail fails everywhere. publish 'v=spf1 include:_spf.google.com ~all' instead, then enable. (force=true overrides, audit-logged)")
+            if spf_deny_all and force:
+                log_audit(conn, email, "sender.enable_forced_spf_deny_all", "sender", sender_id, workspace_id=workspace_id, detail=domain)
+            if not spf_ok and not spf_deny_all and not force:
                 raise HTTPException(
                     status_code=422,
                     detail=f"cannot enable: no SPF record found for {domain} — publish 'v=spf1 include:_spf.google.com ~all' first, verify with the DNS check, then enable. (force=true overrides, audit-logged)")
