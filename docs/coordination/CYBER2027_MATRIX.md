@@ -112,3 +112,18 @@ Registry-schema alignment fix: eligibility reads `classdef` (the FMCSA carrier c
   markdown link ("EFROS free domain score") that reads like it may have been intended as
   outgoing copy. Whether the score link belongs in outbound mail is a copy decision —
   currently it stays internal per spec (no links in outgoing messages).
+
+## Verification log — round 3 (final, Dec 28 ~09:20 UTC)
+
+- CI root cause found: branch conflicted with master after #225 — GitHub silently skips
+  pull_request CI on conflicted PRs. Master merged in, conflict resolved (a11y block + panel coexist).
+- Wall-clock flake class fixed at root: dispatch_decision now takes policy time from the app
+  clock abstraction. PRODUCTION-NEUTRAL (clock = real time) but deterministically mockable.
+  The weekend send-window tests previously only passed when real LA time was a weekend —
+  they would have gone red on master every weekday night. NOTE: same fix should ride to master;
+  if this branch's merge is delayed, master CI will flake on weekday nights (tests only, no runtime impact).
+- Brittle scan test repaired to scan full function body (assertion unchanged — not weakened).
+- Full suite on final head: 1528 passed, 1 skipped locally. CI GREEN on final head (job 161592923786).
+- Adversarial schedule proofs added (OC-18 lane implemented by CTO after worker congestion):
+  exhaustive 29/30/31 anchor table across 2027-2028 (never skips a month), NL1 continuation
+  atomicity under repeated reconcile, out-of-order acceptance evidence halt.
