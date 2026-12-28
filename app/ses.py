@@ -1650,6 +1650,14 @@ def run_due_sending(payload: dict[str, Any], request: Request):
             # spec 01: global emergency stop covers the manual due path identically
             result["deferred"] = "sending paused globally — no marketing submissions from any path"
             return result
+        # cyber2027: the program's acceptance-coupled scheduler rides the same
+        # operational cadence. Dry-run invocations skip it (no side effects in preview).
+        if not dry_run:
+            try:
+                from app.cyber2027_api import run_reconcile as cyber2027_reconcile
+                result["cyber2027"] = {"series_processed": len(cyber2027_reconcile(conn))}
+            except Exception as _c27e:
+                result["cyber2027"] = {"error": str(_c27e)[:200]}
         if not dry_run and settings.get("sqs_queue_url"):
             try:
                 result["event_poll"] = poll_sqs_messages(settings, conn, 1)
@@ -4242,6 +4250,44 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     item.update({"status": "cancelled", "note": f"enrollment {why} — send aborted"})
                     processed.append(item)
                     continue
+            # cyber2027 send-time recheck: rows belonging to the program re-verify the
+            # series is still active and the business still passes the 50+ eligibility
+            # policy NOW — not at enqueue time. Opt-outs/replies/deals since enqueue also
+            # cancel. Queued-stale rows never dispatch on old evidence.
+            try:
+                _c27_sid = claim["cyber2027_series_id"] if "cyber2027_series_id" in claim.keys() else None
+            except Exception:
+                _c27_sid = None
+            if _c27_sid is not None:
+                from app.cyber2027_api import opt_out_check as _c27_optout, eligibility_lookup as _c27_lookup
+                from app import cyber2027 as _c27
+                _c27_ser = conn.execute("SELECT phase FROM cyber2027_series WHERE id=?", (int(_c27_sid),)).fetchone()
+                _c27_biz = conn.execute(
+                    "SELECT b.* FROM cyber2027_business b JOIN cyber2027_series s ON s.business_id=b.id WHERE s.id=?", (int(_c27_sid),)
+                ).fetchone()
+                _cancel = None
+                if not _c27_ser or _c27_ser["phase"] in ("stopped", "done"):
+                    _cancel = "series stopped or complete"
+                elif _c27_biz and _c27_optout(conn, _c27_biz):
+                    _cancel = "opt-out/reply/active-deal since enqueue"
+                elif _c27_biz:
+                    _lead = _c27_lookup(conn, _c27_biz["dot_number"])
+                    if _lead is None:
+                        _cancel = "registry record missing — unverifiable"
+                    else:
+                        _dec = _c27.evaluate_eligibility(_lead)
+                        if _dec["verdict"] != "eligible":
+                            _cancel = "eligibility lost since enqueue: " + (_dec["reasons"][0] if _dec["reasons"] else "?")[:150]
+                if _cancel:
+                    conn.execute(
+                        "UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE id=?",
+                        ("cyber2027 recheck: " + _cancel, now_iso(), claim["id"]),
+                    )
+                    conn.commit()
+                    item.update({"status": "cancelled", "note": "cyber2027 send-time recheck failed — " + _cancel})
+                    processed.append(item)
+                    continue
+
             _ensure_schema(conn)
             dup_window = int(get_setting(conn, "duplicate_window_days") or 30)
             dupe_hit = None
