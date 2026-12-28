@@ -31,6 +31,12 @@ def env(tmp_path, monkeypatch):
     from app.main import app
     with TestClient(app):
         pass  # run startup: full schema bootstrap incl. outreach init + ses _ensure_schema
+    import app.workspaces as ws
+    seed = sqlite3.connect(str(out))
+    ws.ensure_workspace_schema(seed)
+    ws.bootstrap_base_workspaces(seed, operator_email="stan@truckprovider.com")
+    seed.commit()
+    seed.close()
     conn = sqlite3.connect(str(out))
     conn.execute("INSERT INTO replies(id, dot_number, sender, subject, body, classification, created_at) VALUES(1, 'DOT1', 'carrier@example.com', 're: capacity', 'interested', '', '2026-12-27T10:00:00')")
     conn.commit()
@@ -122,3 +128,76 @@ def test_operations_kpi_resolution_fields(env):
     assert kpi["unresolved_replies"] == 0  # the one reply is resolved
     # median resolution computed from the resolved row
     assert kpi.get("median_resolution_hours") is not None
+
+
+def _seed_cyber_reply(db):
+    """A reply owned by the cybersecurity workspace's mailbox — stan@ is NOT a member there."""
+    conn = sqlite3.connect(db)
+    wid = conn.execute("SELECT id FROM workspaces WHERE slug='cybersecurity'").fetchone()[0]
+    conn.execute("INSERT INTO sender_accounts(sender_email, workspace_id, created_at) VALUES('ops@cyber.example.com', ?, '2026-01-01T00:00:00')", (wid,))
+    conn.execute("INSERT INTO replies(id, dot_number, sender, subject, body, classification, account_email, created_at) VALUES(99, 'DOT99', 'c@example.com', 're', 'hi', '', 'ops@cyber.example.com', '2026-12-27T10:00:00')")
+    conn.commit()
+    conn.close()
+
+
+def test_cross_tenant_resolve_denied(env):
+    client, db = env
+    _seed_cyber_reply(db)
+    r = client.post("/api/ses/replies/99/resolve", json={"resolution": "resolved"})
+    assert r.status_code == 403, r.text
+
+
+def test_cross_tenant_reopen_denied(env):
+    client, db = env
+    _seed_cyber_reply(db)
+    r = client.post("/api/ses/replies/99/reopen")
+    assert r.status_code == 403, r.text
+
+
+def test_cross_tenant_classify_denied(env):
+    client, db = env
+    _seed_cyber_reply(db)
+    r = client.post("/api/ses/replies/classify", json={"reply_id": 99, "classification": "not_interested"})
+    assert r.status_code == 403, r.text
+    conn = sqlite3.connect(db)
+    row = conn.execute("SELECT classification, resolved_at FROM replies WHERE id=99").fetchone()
+    conn.close()
+    assert row[0] == "" and row[1] is None  # nothing mutated
+
+
+def test_unauthenticated_classify_denied(env, monkeypatch):
+    client, db = env
+    import app.google_auth as ga
+    monkeypatch.setattr(ga, "current_email", lambda req: "")
+    r = client.post("/api/ses/replies/classify", json={"reply_id": 1, "classification": "positive"})
+    assert r.status_code == 401, r.text
+
+
+def test_unauthenticated_resolve_denied(env, monkeypatch):
+    client, db = env
+    import app.google_auth as ga
+    monkeypatch.setattr(ga, "current_email", lambda req: "")
+    r = client.post("/api/ses/replies/1/resolve", json={"resolution": "resolved"})
+    assert r.status_code == 401, r.text
+
+
+def test_unattributable_mailbox_fails_closed(env):
+    """A reply at a mailbox matching no sender account is never treatable as legacy."""
+    client, db = env
+    conn = sqlite3.connect(db)
+    conn.execute("INSERT INTO replies(id, dot_number, sender, subject, body, classification, account_email, created_at) VALUES(98, 'DOT98', 'x@example.com', 're', 'hi', '', 'ghost@nowhere.example.com', '2026-12-27T10:00:00')")
+    conn.commit()
+    conn.close()
+    r = client.post("/api/ses/replies/98/resolve", json={"resolution": "resolved"})
+    assert r.status_code == 403, r.text
+
+
+def test_autoresolve_records_real_actor(env):
+    """OC-5 finding: auto-resolve must attribute the acting user, not literal 'operator'."""
+    client, db = env
+    r = client.post("/api/ses/replies/classify", json={"reply_id": 1, "classification": "not_interested"})
+    assert r.status_code == 200, r.text
+    conn = sqlite3.connect(db)
+    row = conn.execute("SELECT resolved_by FROM replies WHERE id=1").fetchone()
+    conn.close()
+    assert row[0] == "stan@truckprovider.com", row

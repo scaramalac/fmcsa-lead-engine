@@ -8963,11 +8963,14 @@ def reply_conversation(reply_id: int, workspace: str = ""):
 
 
 @router.post("/api/ses/replies/classify")
-def classify_reply(payload: dict[str, Any]):
+def classify_reply(request: Request, payload: dict[str, Any]):
     reply_id = int(payload.get("reply_id") or 0)
     classification = (payload.get("classification") or "").strip().lower()
     if classification not in {"positive", "negative", "not_interested", "wrong_person"}:
         raise HTTPException(status_code=400, detail="classification must be positive, negative, not_interested, or wrong_person")
+    email = _resolve_actor(request)
+    if not email:
+        raise HTTPException(status_code=401, detail="authentication required")
     conn = connect()
     try:
         _ensure_schema(conn)
@@ -8975,6 +8978,7 @@ def classify_reply(payload: dict[str, Any]):
         reply = conn.execute("SELECT * FROM replies WHERE id=?", (reply_id,)).fetchone()
         if not reply:
             raise HTTPException(status_code=404, detail="Reply not found")
+        _enforce_reply_mutation(conn, reply, email)
         dot = reply["dot_number"]
         ts = now_iso()
         # classification flip invalidates any existing AI draft — a draft written for
@@ -8985,7 +8989,7 @@ def classify_reply(payload: dict[str, Any]):
         if classification in ("not_interested", "wrong_person"):
             conn.execute(
                 "UPDATE replies SET resolved_at=coalesce(resolved_at,?), resolved_by=CASE WHEN resolved_at IS NULL THEN ? ELSE resolved_by END, resolution_type=CASE WHEN resolved_at IS NULL THEN ? ELSE resolution_type END WHERE id=?",
-                (ts, "operator", classification, reply_id),
+                (ts, email, classification, reply_id),
             )
         lead = conn.execute("SELECT * FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
         enrolled = None
@@ -9065,6 +9069,33 @@ def classify_reply(payload: dict[str, Any]):
         conn.close()
 
 
+def _reply_workspace_id(conn: sqlite3.Connection, reply) -> int | None:
+    """Owning workspace of a reply, attributed by the mailbox it arrived at.
+    Legacy rows (empty account_email) predate mailbox attribution and belong to
+    workspace 1. A non-empty mailbox with no matching sender account fails CLOSED
+    (None) — an unattributable row is never silently treated as legacy."""
+    acct = (reply["account_email"] or "").strip().lower()
+    if not acct:
+        return 1
+    row = conn.execute("SELECT workspace_id FROM sender_accounts WHERE lower(sender_email)=?", (acct,)).fetchone()
+    if not row:
+        return None
+    return int(row[0] or 1)
+
+
+def _enforce_reply_mutation(conn: sqlite3.Connection, reply, email: str) -> None:
+    """Tenant boundary for reply state mutations: the actor must hold at least
+    analyst role in the workspace that owns the reply's mailbox."""
+    from app.workspaces import require_workspace_role
+    wid = _reply_workspace_id(conn, reply)
+    if wid is None:
+        raise HTTPException(status_code=403, detail="reply mailbox is not attributable to any workspace")
+    try:
+        require_workspace_role(conn, wid, email, "analyst")
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="not authorized for this workspace")
+
+
 _RESOLUTION_TYPES = {"resolved", "no_action", "dnc", "not_interested", "wrong_person"}
 
 
@@ -9090,9 +9121,10 @@ def resolve_reply(reply_id: int, request: Request, payload: dict[str, Any]):
     conn = connect()
     _ensure_schema(conn)
     try:
-        reply = conn.execute("SELECT id, resolved_at FROM replies WHERE id=?", (reply_id,)).fetchone()
+        reply = conn.execute("SELECT id, resolved_at, account_email FROM replies WHERE id=?", (reply_id,)).fetchone()
         if not reply:
             raise HTTPException(status_code=404, detail="Reply not found")
+        _enforce_reply_mutation(conn, reply, email)
         ts = now_iso()
         conn.execute(
             """UPDATE replies SET
@@ -9120,9 +9152,10 @@ def reopen_reply(reply_id: int, request: Request):
     conn = connect()
     _ensure_schema(conn)
     try:
-        reply = conn.execute("SELECT id, resolved_at FROM replies WHERE id=?", (reply_id,)).fetchone()
+        reply = conn.execute("SELECT id, resolved_at, account_email FROM replies WHERE id=?", (reply_id,)).fetchone()
         if not reply:
             raise HTTPException(status_code=404, detail="Reply not found")
+        _enforce_reply_mutation(conn, reply, email)
         conn.execute(
             "UPDATE replies SET resolved_at=NULL, resolved_by='', resolution_type='', resolution_note='' WHERE id=?",
             (reply_id,),
