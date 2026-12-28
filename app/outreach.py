@@ -2288,10 +2288,48 @@ def transition_opportunity_endpoint(opportunity_id: int, request: Request, paylo
             raise HTTPException(status_code=404, detail="opportunity not found")
         _opp_enforce(conn, int(row[0]), email, "viewer")
         try:
-            updated = transition_opportunity_db(conn, opportunity_id, to_stage, close_reason=(payload.get("close_reason") or "").strip()[:500] or None)
+            updated = transition_opportunity_db(conn, opportunity_id, to_stage, close_reason=(payload.get("close_reason") or "").strip()[:500] or None, actor_email=email)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         return updated
+    finally:
+        conn.close()
+
+
+@router.get("/api/opportunities/{opportunity_id}")
+def get_opportunity_endpoint(opportunity_id: int, request: Request):
+    """Deal detail: the deal row, full transition history, carrier context."""
+    from app.opportunities import get_opportunity_detail
+    email = _opp_actor(request)
+    if not email:
+        raise HTTPException(status_code=401, detail="authentication required")
+    conn = connect()
+    try:
+        row = conn.execute("SELECT workspace_id FROM opportunities WHERE id=?", (opportunity_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="opportunity not found")
+        _opp_enforce(conn, int(row[0]), email, "viewer")
+        detail = get_opportunity_detail(conn, opportunity_id)
+        if detail is None:
+            raise HTTPException(status_code=404, detail="opportunity not found")
+        try:
+            fconn = sqlite3.connect(fmcsa_db_path())
+            fconn.row_factory = sqlite3.Row
+            carrier = fconn.execute(
+                "SELECT legal_name, phy_state, power_units, email_address, phone, authority_status FROM leads WHERE dot_number=?",
+                (str(detail["dot_number"]),),
+            ).fetchone()
+            if carrier:
+                detail["company_name"] = carrier["legal_name"]
+                detail["state"] = carrier["phy_state"]
+                detail["power_units"] = carrier["power_units"]
+                detail["carrier_email"] = carrier["email_address"]
+                detail["carrier_phone"] = carrier["phone"]
+                detail["authority_status"] = carrier["authority_status"]
+            fconn.close()
+        except Exception:
+            pass
+        return detail
     finally:
         conn.close()
 

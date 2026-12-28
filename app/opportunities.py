@@ -84,6 +84,23 @@ def ensure_opportunities_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_opportunities_one_open ON opportunities(workspace_id, dot_number) WHERE stage IN ('open','qualified','proposal')"
     )
+    # append-only transition ledger — every stage change (including creation)
+    # writes exactly one row, atomically with the stage update itself
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS opportunity_transitions(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            opportunity_id INTEGER NOT NULL,
+            workspace_id INTEGER NOT NULL,
+            from_stage TEXT,
+            to_stage TEXT NOT NULL,
+            actor_email TEXT,
+            reason TEXT,
+            created_at TEXT NOT NULL
+        )"""
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_opp_transitions_opp ON opportunity_transitions(opportunity_id)"
+    )
     conn.commit()
 
 
@@ -117,11 +134,17 @@ def create_opportunity(
                VALUES(?,?,?,?,?,?,?,?,?,?)""",
             (workspace_id, dot_number, reply_id, "open", value_cents, owner_email, notes, ts, ts, ts),
         )
+        opp_id = int(cur.lastrowid)
+        conn.execute(
+            """INSERT INTO opportunity_transitions(opportunity_id, workspace_id, from_stage, to_stage, actor_email, reason, created_at)
+               VALUES(?,?,?,?,?,?,?)""",
+            (opp_id, workspace_id, None, "open", owner_email, "deal created", ts),
+        )
         conn.commit()
     except sqlite3.IntegrityError:
         conn.rollback()
         raise ValueError(f"open opportunity already exists for {dot_number}")
-    return int(cur.lastrowid)
+    return opp_id
 
 
 def transition_opportunity_db(
@@ -129,8 +152,12 @@ def transition_opportunity_db(
     opportunity_id: int,
     to_stage: str,
     close_reason: str | None = None,
+    actor_email: str | None = None,
 ) -> dict[str, Any]:
-    """Validated stage transition. Raises ValueError on invalid transition."""
+    """Validated stage transition. Raises ValueError on invalid transition.
+    Stage update and ledger row commit atomically — a deal can never change
+    stage without an audit row."""
+    ensure_opportunities_schema(conn)
     row = conn.execute("SELECT * FROM opportunities WHERE id=?", (opportunity_id,)).fetchone()
     if not row:
         raise ValueError(f"opportunity {opportunity_id} not found")
@@ -139,12 +166,36 @@ def transition_opportunity_db(
         raise ValueError(f"invalid transition {row['stage']} -> {to_stage}")
     ts = _now_iso()
     closed = to_stage in _TERMINAL
-    conn.execute(
-        """UPDATE opportunities SET stage=?, closed_at=?, close_reason=?, updated_at=? WHERE id=?""",
-        (to_stage, ts if closed else None, close_reason if closed else None, ts, opportunity_id),
-    )
-    conn.commit()
+    try:
+        conn.execute(
+            """UPDATE opportunities SET stage=?, closed_at=?, close_reason=?, updated_at=? WHERE id=?""",
+            (to_stage, ts if closed else None, close_reason if closed else None, ts, opportunity_id),
+        )
+        conn.execute(
+            """INSERT INTO opportunity_transitions(opportunity_id, workspace_id, from_stage, to_stage, actor_email, reason, created_at)
+               VALUES(?,?,?,?,?,?,?)""",
+            (opportunity_id, row["workspace_id"], row["stage"], to_stage, actor_email, close_reason, ts),
+        )
+        conn.commit()
+    except sqlite3.Error:
+        conn.rollback()
+        raise
     return dict(conn.execute("SELECT * FROM opportunities WHERE id=?", (opportunity_id,)).fetchone())
+
+
+def get_opportunity_detail(conn: sqlite3.Connection, opportunity_id: int) -> dict[str, Any] | None:
+    """Deal row plus its full transition history, oldest first."""
+    ensure_opportunities_schema(conn)
+    row = conn.execute("SELECT * FROM opportunities WHERE id=?", (opportunity_id,)).fetchone()
+    if not row:
+        return None
+    history = conn.execute(
+        "SELECT * FROM opportunity_transitions WHERE opportunity_id=? ORDER BY created_at ASC, id ASC",
+        (opportunity_id,),
+    ).fetchall()
+    detail = dict(row)
+    detail["history"] = [dict(h) for h in history]
+    return detail
 
 
 def update_opportunity_fields(
