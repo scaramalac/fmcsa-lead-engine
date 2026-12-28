@@ -3938,6 +3938,7 @@ async function selectInboxThread(id, skipListRefresh) {
       const result = await postJson('/api/ses/replies/classify', {reply_id: id, classification: btn.dataset.cls});
       showToast(result.enrolled_sequence_name ? `Classified — enrolled in "${result.enrolled_sequence_name}"` : 'Classified');
       await loadInbox();
+      selectInboxThread(id, true).catch(() => {});
     } catch (e) { showError(e.message); btn.disabled = false; }
   }));
   $('threadDraftBtn')?.addEventListener('click', async () => {
@@ -4440,9 +4441,9 @@ function wireInbox() {
     const idAt = i => { const v = ids[i]; return v != null && v !== '' && v !== 'undefined' ? (isNaN(+v) ? v : +v) : null; };
     if (e.key === 'j' && idx < ids.length - 1) { const v = idAt(idx + 1); if (v != null) { selectInboxThread(v); domRows[idx + 1]?.scrollIntoView({block:'nearest'}); } e.preventDefault(); }
     if (e.key === 'k' && idx >= 0) { const v = idAt(idx - 1); if (v != null) { selectInboxThread(v); domRows[idx - 1]?.scrollIntoView({block:'nearest'}); } e.preventDefault(); }
-    if (e.key === 'p' && inboxSelected) postJson('/api/ses/replies/classify', {reply_id: inboxSelected, classification: 'positive'}).then(() => loadInbox()).catch(() => {});
-    if (e.key === 'n' && inboxSelected) postJson('/api/ses/replies/classify', {reply_id: inboxSelected, classification: 'negative'}).then(() => loadInbox()).catch(() => {});
-    if (e.key === 'x' && inboxSelected) postJson('/api/ses/replies/classify', {reply_id: inboxSelected, classification: 'not_interested'}).then(() => loadInbox()).catch(() => {});
+    if (e.key === 'p' && inboxSelected) postJson('/api/ses/replies/classify', {reply_id: inboxSelected, classification: 'positive'}).then(async () => { const id = inboxSelected; await loadInbox(); selectInboxThread(id, true).catch(() => {}); }).catch(() => {});
+    if (e.key === 'n' && inboxSelected) postJson('/api/ses/replies/classify', {reply_id: inboxSelected, classification: 'negative'}).then(async () => { const id = inboxSelected; await loadInbox(); selectInboxThread(id, true).catch(() => {}); }).catch(() => {});
+    if (e.key === 'x' && inboxSelected) postJson('/api/ses/replies/classify', {reply_id: inboxSelected, classification: 'not_interested'}).then(async () => { const id = inboxSelected; await loadInbox(); selectInboxThread(id, true).catch(() => {}); }).catch(() => {});
     if (e.key === 'd' && inboxSelected) $('threadDraftBtn')?.click();
     if (e.key === 'r') $('threadReplyBox')?.focus();
   });
