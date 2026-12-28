@@ -223,3 +223,29 @@ def test_detail_endpoint_cross_tenant_denied(env):
     conn.close()
     r = client.get(f"/api/opportunities/{oid}")
     assert r.status_code == 403
+
+
+def test_terminal_deal_immutable_server_side(env):
+    """OC-5 adversarial finding: PATCH on won/lost deals must be rejected server-side —
+    the UI guard alone can't enforce the terminal-state immutability contract."""
+    client, _ = env
+    ws1 = _ws1(env)
+    r = client.post("/api/opportunities", json={
+        "workspace_id": ws1, "dot_number": "55501", "value_cents": 10000, "notes": "original"})
+    assert r.status_code == 200
+    opp_id = r.json()["id"]
+    for st in ("qualified", "won"):
+        r = client.post(f"/api/opportunities/{opp_id}/transition", json={"to_stage": st, "close_reason": "x" if st in ("won","lost") else None})
+        assert r.status_code == 200, (st, r.text)
+    r = client.patch(f"/api/opportunities/{opp_id}", json={"value_cents": 99999, "notes": "tampered"})
+    assert r.status_code == 409, r.text
+    detail = client.get(f"/api/opportunities/{opp_id}").json()
+    assert detail["value_cents"] == 10000
+    assert detail["notes"] == "original"
+    # non-terminal deals still editable
+    r = client.post("/api/opportunities", json={
+        "workspace_id": ws1, "dot_number": "55502", "value_cents": 10000})
+    opp2 = r.json()["id"]
+    r = client.patch(f"/api/opportunities/{opp2}", json={"value_cents": 20000})
+    assert r.status_code == 200, r.text
+    assert client.get(f"/api/opportunities/{opp2}").json()["value_cents"] == 20000

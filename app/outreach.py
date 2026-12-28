@@ -2346,11 +2346,14 @@ def update_opportunity_endpoint(opportunity_id: int, request: Request, payload: 
         if not row:
             raise HTTPException(status_code=404, detail="opportunity not found")
         _opp_enforce(conn, int(row[0]), email, "viewer")
-        return update_opportunity_fields(
-            conn,
-            opportunity_id,
-            value_cents=_opp_value_cents(payload["value_cents"]) if "value_cents" in payload else None,
-            notes=(payload.get("notes") or "").strip()[:2000] or None,
-        )
+        try:
+            return update_opportunity_fields(
+                conn,
+                opportunity_id,
+                value_cents=_opp_value_cents(payload["value_cents"]) if "value_cents" in payload else None,
+                notes=(payload.get("notes") or "").strip()[:2000] or None,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
     finally:
         conn.close()
