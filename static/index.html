@@ -492,6 +492,8 @@
             <div class="form-actions"><button id="addStepBtn" type="button" class="button secondary">+ Add step</button></div>
             <textarea id="sequenceSteps" rows="10" spellcheck="false" style="display:none" aria-label="Sequence steps"></textarea>
             <div id="stepPreviewMount" style="margin-top:12px"></div>
+            <div class="form-actions" style="margin-top:8px"><button id="canvasToggleBtn" type="button" class="button secondary" aria-expanded="false" aria-controls="sequenceCanvasMount">Show funnel canvas</button></div>
+            <div id="sequenceCanvasMount" style="display:none;margin-top:8px;overflow-x:auto" aria-label="Funnel canvas panel"></div>
             <div class="form-actions"><button id="saveSequenceBtn" class="button primary">Save funnel</button><button id="deleteSequenceBtn" class="button secondary">Delete funnel</button></div>
             <p class="help-text">How it works: step 1 sends as soon as a lead enters the funnel; each later step waits its number of days after the previous step, then sends automatically. Steps stop forever the moment the lead replies. Optional "B variant" on a step = A/B test: half of leads get the main template, half the variant, and campaign analytics show which one wins. Branch sub-funnels trigger when you classify a reply in the Reply inbox. Negative replies containing "unsubscribe", "not interested", "remove me" etc. are auto-detected and stop all sending.</p>
           </div>
@@ -822,9 +824,9 @@
   <div class="toast" id="toast"></div>
   <script src="/static/version_history.js?v=1"></script>
   <script src="/static/unsaved_guard.js?v=1"></script>
-  <script src="/static/step_preview.js?v=1"></script><script src="/static/mobile_preview.js?v=2"></script><script src="/static/design_blocks.js?v=1"></script><script src="/static/audience_filter_panel.js?v=1"></script>
+  <script src="/static/step_preview.js?v=1"></script><script src="/static/sequence_canvas.js?v=1"></script><script src="/static/mobile_preview.js?v=2"></script><script src="/static/design_blocks.js?v=1"></script><script src="/static/audience_filter_panel.js?v=1"></script>
   <script src="/static/calendar_view.js?v=115"></script>
-  <script src="/static/app.js?v=116"></script>
+  <script src="/static/app.js?v=117"></script>
   <script>
 (function () {
   function labelIconButton(btn) {
