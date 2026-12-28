@@ -355,3 +355,19 @@ def test_internal_notes_never_reach_rendered_output(conn):
             continue
         blob = (out.get("body") or "") + " " + (out.get("subject") or "")
         assert "SOURCE" not in blob and "secret-vendor" not in blob and "RULE 7" not in blob, f"{row['content_id']} leaked internal note"
+
+
+def test_bytes_registry_values_never_crash_eligibility():
+    """OC-5 round-2: bytes-typed registry fields TypeError'd the policy — a malformed
+    upstream row must coerce or hold, never crash the API surface."""
+    lead = _lead()
+    for key in ("usdot_status", "carrier_operation", "authority_status", "classdef", "cargo_types"):
+        lead[key] = lead[key].encode() if isinstance(lead.get(key), str) else lead.get(key)
+    d = c27.evaluate_eligibility(lead, date(2026, 12, 27))
+    assert d["verdict"] in ("eligible", "excluded", "held")  # decision rendered, no crash
+
+
+def test_bytes_nonutf8_bytes_hold_safely():
+    lead = _lead(usdot_status=b"\xff\xfe\x00invalid", classdef=b"\xffbytes")
+    d = c27.evaluate_eligibility(lead, date(2026, 12, 27))
+    assert d["verdict"] in ("excluded", "held"), d

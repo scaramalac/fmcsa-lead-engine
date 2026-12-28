@@ -253,6 +253,19 @@ def business_date_of(ts) -> date:
     return dt.astimezone(BUSINESS_TZ).date()
 
 
+def _text(v) -> str:
+    """Defensive text coercion for registry values: bytes decode utf-8-lossy, None -> '',
+    anything else str()-ified. The eligibility policy compares strings — a non-str field
+    must never crash the decision (OC-5 round-2: bytes input TypeError'd the API surfaces)."""
+    if v is None:
+        return ""
+    if isinstance(v, bytes):
+        return v.decode("utf-8", "replace")
+    if not isinstance(v, str):
+        return str(v)
+    return v
+
+
 def evaluate_eligibility(lead: dict[str, Any], on_date: date | None = None) -> dict[str, Any]:
     """Active US freight motor carrier with 50+ trucks/truck tractors under its control.
 
@@ -264,7 +277,7 @@ def evaluate_eligibility(lead: dict[str, Any], on_date: date | None = None) -> d
     reasons: list[str] = []
     evidence: dict[str, Any] = {}
 
-    usdot_status = (lead.get("usdot_status") or "").strip().lower()
+    usdot_status = _text(lead.get("usdot_status")).strip().lower()
     evidence["usdot_status"] = usdot_status or None
     if not usdot_status:
         reasons.append("held: USDOT status unknown")
@@ -274,9 +287,9 @@ def evaluate_eligibility(lead: dict[str, Any], on_date: date | None = None) -> d
     # Operation evidence: classdef is the FMCSA carrier classification string
     # ("AUTHORIZED FOR HIRE - PROPERTY", "PRIVATE - PASSENGER", ...). carrier_operation
     # is the interstate/intrastate field — never freight/passenger proof by itself.
-    classdef = (lead.get("classdef") or "").strip().lower()
-    carrier_op = (lead.get("carrier_operation") or "").strip().lower()
-    cargo = (lead.get("cargo_types") or "").strip().lower()
+    classdef = _text(lead.get("classdef")).strip().lower()
+    carrier_op = _text(lead.get("carrier_operation")).strip().lower()
+    cargo = _text(lead.get("cargo_types")).strip().lower()
     evidence["classdef"] = classdef or None
     evidence["carrier_operation"] = carrier_op or None
     op_text = " ".join(p for p in (classdef, carrier_op) if p)
@@ -295,8 +308,8 @@ def evaluate_eligibility(lead: dict[str, Any], on_date: date | None = None) -> d
     elif not has_freight:
         reasons.append(f"held: freight operation unverifiable (classdef={classdef or '—'})")
 
-    auth_status = (lead.get("authority_status") or "").strip().lower()
-    auth_type = (lead.get("authority_type") or "").strip().lower()
+    auth_status = _text(lead.get("authority_status")).strip().lower()
+    auth_type = _text(lead.get("authority_type")).strip().lower()
     evidence["authority_status"] = auth_status or None
     evidence["authority_type"] = auth_type or None
     if auth_status in ("revoked", "suspended", "inactive", "pending", "withdrawn", "none"):
@@ -310,7 +323,7 @@ def evaluate_eligibility(lead: dict[str, Any], on_date: date | None = None) -> d
     if auth_type and "broker" in auth_type and "property" not in auth_type and "carrier" not in auth_type and "common" not in auth_type and "contract" not in auth_type:
         reasons.append("excluded: brokerage-only authority")
 
-    cargo = (lead.get("cargo_types") or "").lower()
+    cargo = _text(lead.get("cargo_types")).lower()
     evidence["cargo_types_present"] = bool(cargo.strip())
 
     power_units = lead.get("power_units")
@@ -342,15 +355,15 @@ def evaluate_eligibility(lead: dict[str, Any], on_date: date | None = None) -> d
     elif _months_between(mcs150, on_date) > FLEET_EVIDENCE_MAX_AGE_MONTHS:
         reasons.append(f"held: MCS-150 evidence stale ({mcs150.isoformat()}, >{FLEET_EVIDENCE_MAX_AGE_MONTHS} months old)")
 
-    country = (lead.get("phy_country") or "US").strip().upper()
+    country = (_text(lead.get("phy_country")) or "US").strip().upper()
     if country and country not in ("US", "USA", "UNITED STATES", ""):
         reasons.append(f"excluded: not a US carrier ({country})")
-    state = (lead.get("phy_state") or "").strip().upper()
+    state = _text(lead.get("phy_state")).strip().upper()
     evidence["phy_state"] = state or None
     if not state:
         reasons.append("held: no US state evidence")
 
-    email = (lead.get("email_address") or "").strip()
+    email = _text(lead.get("email_address")).strip()
     if not email or "@" not in email:
         reasons.append("excluded: no usable business email")
 
