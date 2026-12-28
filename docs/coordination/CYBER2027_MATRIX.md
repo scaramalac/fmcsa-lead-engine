@@ -93,3 +93,22 @@ Registry-schema alignment fix: eligibility reads `classdef` (the FMCSA carrier c
   substitutes the real per-row signed URL at dispatch. Verified end-to-end through the
   worker path in sendtime tests — but the first live send should be eyeballed for the
   final footer shape, as with any template change.
+
+## Verification log — round 2 (Dec 28, UTC morning)
+
+- Census-data alignment: eligibility verified against the real ingest shapes — title-case
+  normalized statuses (Active/Inactive/Pending/Revoked/Withdrawn/Out of service), JSON-array
+  cargo_types, census carrier_operation letter codes. Two gaps found+fixed: "Out of service"
+  and "Withdrawn" were imprecisely held instead of excluded; json-array cargo evidence now proven.
+  Proofs: test_census_normalized_authority_values, test_census_normalized_usdot_values,
+  test_json_array_cargo_types_shape. Mixed freight+passenger carriers correctly NOT passenger-only.
+- Copy-integrity audit of the real 35-record manifest: zero placeholders, zero internal
+  artifacts, zero recruiting/tracking contamination in outgoing copy. All 6 URLs live in
+  internal_only operator-guidance fields. Regression proof added: internal notes can never
+  reach rendered output even when the content row is poisoned (test_internal_notes_never_reach_rendered_output).
+- CI portability repair: backup script paths extracted as monkeypatchable constants
+  (same fix as master hotfix #238) — the Lane-A-merged backup tests were environment-dependent.
+- Copy-review observation for Stan (not a compliance defect): C4B's internal note carries a
+  markdown link ("EFROS free domain score") that reads like it may have been intended as
+  outgoing copy. Whether the score link belongs in outbound mail is a copy decision —
+  currently it stays internal per spec (no links in outgoing messages).
