@@ -1230,6 +1230,7 @@ function syncStepsFromRows() {
   });
   els.sequenceSteps.value = JSON.stringify(steps, null, 2);
   renderStepPreviewPanel();
+  renderSequenceCanvasPanel();
 }
 function addStepRow() {
   const steps = readStepsJson();
