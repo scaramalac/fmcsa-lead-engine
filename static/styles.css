@@ -1208,3 +1208,14 @@ html.dark .settings-ro-notice{background:linear-gradient(90deg,rgba(217,119,6,.1
   .kv .k { margin-top: 4px; }
   .kv .v { min-width: 0; }
 }
+
+/* cyber2027 operator panel */
+.cyber-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px}
+@media(max-width:768px){.cyber-grid{grid-template-columns:1fr}}
+.cyber-blockers{margin-bottom:10px}
+.cyber-blocker{background:#3b2f06;color:#fde68a;border-radius:8px;padding:8px 10px;margin-bottom:6px;font-size:13px}
+.cyber-breakdown .bd-row,.cyber-kpis .kpi-row{display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border,#233);font-size:13px}
+.cyber-upcoming table{width:100%;font-size:13px;border-collapse:collapse}
+.cyber-upcoming td,.cyber-upcoming th{padding:4px 6px;text-align:left;border-bottom:1px solid var(--border,#233)}
+.cyber-upcoming .overdue{color:#f87171;font-weight:600}
+html.dark .cyber-blocker{background:#3b2f06;color:#fde68a}

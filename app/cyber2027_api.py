@@ -122,6 +122,12 @@ def real_enqueue(conn, row: dict[str, Any]) -> bool:
 
 def run_reconcile(conn, limit: int = 200) -> list[dict[str, Any]]:
     c27.ensure_cyber2027_schema(conn)
+    try:
+        row = conn.execute("SELECT value FROM settings WHERE key='cyber2027_paused'").fetchone()
+        if row and row["value"] in ("1", "true"):
+            return [{"actions": ["program paused by operator — no reconcile passes"]}]
+    except Exception:
+        pass
     return c27.reconcile_all(conn, datetime.now(UTC), enqueue_fn=real_enqueue,
                              eligibility_lookup=eligibility_lookup, opt_out_check=opt_out_check, limit=limit)
 
@@ -260,5 +266,139 @@ def reconcile_endpoint(request: Request):
         _enforce(conn, request, "campaign_manager")
         traces = run_reconcile(conn)
         return {"ok": True, "series_processed": len(traces), "traces": traces[:50]}
+    finally:
+        conn.close()
+
+
+@router.get("/api/cyber2027/panel")
+def panel_endpoint(request: Request):
+    """The operator surface data: exclusion breakdown with reasons, series pipeline,
+    next-send preview with issue numbers, content-approval status, sender checks and
+    per-arm KPIs. Unknown values stay unavailable — never fabricated."""
+    conn = _conn()
+    try:
+        c27.ensure_cyber2027_schema(conn)
+        _enforce(conn, request, "viewer")
+        wsid = cyber_workspace_id(conn)
+
+        # exclusion breakdown with reasons aggregated
+        breakdown: dict[str, dict[str, int]] = {"eligible": {}, "excluded": {}, "held": {}}
+        for row in conn.execute("SELECT status, eligibility_json FROM cyber2027_business WHERE workspace_id=?", (wsid,)).fetchall():
+            try:
+                dec = json.loads(row["eligibility_json"] or "{}")
+            except Exception:
+                dec = {}
+            status = row["status"] if row["status"] in ("active", "eligible") else row["status"]
+            bucket = "eligible" if status in ("active", "eligible") else (status if status in breakdown else "held")
+            for reason in dec.get("reasons") or ["(no reasons recorded)"]:
+                key = reason.split(":")[0] + ": " + reason.split(": ")[-1][:60] if ":" in reason else reason[:60]
+                breakdown.setdefault(bucket, {}).setdefault(key, 0)
+                breakdown[bucket][key] += 1
+
+        # pipeline: per-phase counts + next-send preview
+        series_rows = conn.execute(
+            """SELECT s.*, b.dot_number, b.legal_name, b.arm, b.email FROM cyber2027_series s
+               JOIN cyber2027_business b ON b.id=s.business_id WHERE b.workspace_id=?""", (wsid,)
+        ).fetchall()
+        from datetime import date as _date
+        today = datetime.now(c27.BUSINESS_TZ).date()
+        upcoming = []
+        phases: dict[str, int] = {}
+        for r in series_rows:
+            state = c27.series_state(r)
+            phases[state["phase"]] = phases.get(state["phase"], 0) + 1
+            action = c27.next_action(state, today)
+            if action and action.get("due"):
+                if state["phase"] == "intro":
+                    cid = c27.intro_content_id(action["n"], r["arm"], max(today, action["due"]))
+                else:
+                    cid = c27.newsletter_content_id(action["n"], r["arm"])
+                upcoming.append({
+                    "dot_number": r["dot_number"], "legal_name": r["legal_name"], "arm": r["arm"],
+                    "kind": action["kind"], "step_or_issue": action["n"], "content_id": cid,
+                    "due": action["due"].isoformat(),
+                    "overdue_days": max(0, (today - action["due"]).days),
+                })
+        upcoming.sort(key=lambda x: x["due"])
+
+        # content approvals + release blockers
+        row = conn.execute("SELECT value FROM settings WHERE key='cyber2027_content_approvals'").fetchone()
+        approvals = json.loads(row["value"]) if row else {}
+        gates = {
+            "C2A": c27.content_release_blockers("C2A", approvals),
+            "C3A": c27.content_release_blockers("C3A", approvals),
+            "C3B": c27.content_release_blockers("C3B", approvals),
+            "C4A": c27.content_release_blockers("C4A", approvals),
+        }
+        gates = {k: v for k, v in gates.items() if v}
+
+        # sender checks
+        senders = []
+        for a in conn.execute("SELECT sender_email, sender_name, enabled, daily_limit FROM sender_accounts WHERE workspace_id=?", (wsid,)).fetchall():
+            senders.append({"sender_email": a["sender_email"], "sender_name": a["sender_name"],
+                            "enabled": bool(a["enabled"]), "daily_limit": a["daily_limit"]})
+        postal_row = conn.execute("SELECT value FROM settings WHERE key='postal_address'").fetchone()
+
+        # per-arm KPIs from evidence — unavailable values stay null
+        kpis: dict[str, dict[str, Any]] = {}
+        for arm in ("A", "B"):
+            biz_ids = [r[0] for r in conn.execute("SELECT id FROM cyber2027_business WHERE workspace_id=? AND arm=?", (wsid, arm)).fetchall()]
+            k: dict[str, Any] = {"assigned_businesses": len(biz_ids)}
+            if biz_ids:
+                total_acc = 0
+                for bid in biz_ids[:500]:
+                    srow = conn.execute("SELECT acceptances_json FROM cyber2027_series WHERE business_id=?", (bid,)).fetchone()
+                    if srow:
+                        total_acc += len(json.loads(srow["acceptances_json"] or "[]"))
+                k["accepted_sends"] = total_acc
+            else:
+                k["accepted_sends"] = 0
+            for metric, sql in (
+                ("interested_replies", "SELECT count(*) c FROM replies r JOIN cyber2027_business b ON b.dot_number=r.dot_number WHERE b.workspace_id=? AND b.arm=? AND coalesce(r.classification,'') LIKE 'positive%'"),
+                ("bounces", None), ("complaints", None), ("optouts", None),
+                ("score_requests", None), ("meetings", None), ("proposals", None), ("customers", None),
+            ):
+                if sql:
+                    try:
+                        v = conn.execute(sql, (wsid, arm)).fetchone()
+                        k[metric] = int(v["c"] or 0) if v else 0
+                    except Exception:
+                        k[metric] = None
+                else:
+                    k[metric] = None  # not yet measurable — unavailable, never fabricated
+            kpis[arm] = k
+
+        paused_row = conn.execute("SELECT value FROM settings WHERE key='cyber2027_paused'").fetchone()
+        return {
+            "program_key": c27.PROGRAM_KEY,
+            "fleet_rule": f"active US freight motor carriers with {c27.MIN_TRUCKS}+ trucks/truck tractors; evidence within {c27.FLEET_EVIDENCE_MAX_AGE_MONTHS} months",
+            "exclusion_breakdown": breakdown,
+            "series_phases": phases,
+            "upcoming": upcoming[:50],
+            "content_approvals": approvals,
+            "release_blockers": gates,
+            "senders": senders,
+            "postal_address_present": bool(postal_row and (postal_row["value"] or "").strip()),
+            "program_paused": bool(paused_row and paused_row["value"] in ("1", "true")),
+            "kpis_by_arm": kpis,
+        }
+    finally:
+        conn.close()
+
+
+@router.post("/api/cyber2027/pause")
+def pause_endpoint(payload: dict[str, Any], request: Request):
+    """Campaign-specific pause — distinct from the global sending pause. Paused state
+    blocks reconcile enqueueing; it never cancels evidence already recorded."""
+    conn = _conn()
+    try:
+        email, wsid = _enforce(conn, request, "campaign_manager")
+        paused = bool((payload or {}).get("paused", True))
+        conn.execute(
+            "INSERT INTO settings(key,value,updated_at) VALUES('cyber2027_paused',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            ("1" if paused else "0", datetime.now(UTC).isoformat()),
+        )
+        conn.commit()
+        return {"ok": True, "program_paused": paused, "recorded_by": email}
     finally:
         conn.close()
