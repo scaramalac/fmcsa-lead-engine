@@ -267,3 +267,21 @@ def test_evergreen_substitution_after_expiry(conn):
     q = conn.execute("SELECT * FROM send_queue WHERE logical_id=?", (lid,)).fetchone()
     assert q is not None
     assert "evergreen" in q["body"].lower()
+
+
+def test_corrupted_series_evidence_holds_that_series_without_killing_pass(conn):
+    """One malformed acceptances_json must hold ITS series with a reason — the reconcile
+    pass continues for every other business."""
+    _import(conn)
+    lead = _lead(dot_number="7001")
+    res = c27.enroll_business(conn, 2, lead, "SES explicit request documented", "test", "2027-01-01T00:00:00Z", on_date=date(2027, 1, 1))
+    assert res.get("outcome") == "enrolled", res
+    # corrupt the evidence row directly (simulating bit-rot / manual db damage)
+    conn.execute("UPDATE cyber2027_series SET acceptances_json='{not json' WHERE business_id=?", (res["business_id"],))
+    conn.commit()
+    biz = conn.execute("SELECT * FROM cyber2027_business WHERE id=?", (res["business_id"],)).fetchone()
+    series = conn.execute("SELECT * FROM cyber2027_series WHERE business_id=?", (res["business_id"],)).fetchone()
+    traces = c27.reconcile_all(conn, datetime(2027, 1, 2, 12, tzinfo=ZoneInfo('UTC')), enqueue_fn=lambda c, r: True,
+                               eligibility_lookup=lambda c, d: _lead(dot_number=d))
+    assert len(traces) == 1
+    assert any("corrupted" in a or "HELD" in a for a in traces[0]["actions"]), traces

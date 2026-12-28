@@ -369,9 +369,15 @@ def evaluate_eligibility(lead: dict[str, Any], on_date: date | None = None) -> d
 # ---------------------------------------------------------------------------
 
 def canonical_business_key(legal_name: str, phy_street: str, phy_city: str, phy_state: str) -> str:
+    """Business identity = normalized legal name + state. One legal entity operating
+    multiple terminals (different street/city) or several DOT numbers is ONE business —
+    exactly the dedupe the spec mandates. phy_street/phy_city are accepted for signature
+    stability but intentionally unused: including them fragments one business into many.
+    Within a state the same legal name cannot register twice, so false-merge risk is
+    minimal — and the exclusion/dedupe breakdown keeps every collapse reviewable."""
     def norm(s: str) -> str:
         return "".join(c for c in (s or "").lower() if c.isalnum())
-    base = f"{norm(legal_name)}|{norm(phy_street)}|{norm(phy_city)}|{(phy_state or '').strip().upper()}"
+    base = f"{norm(legal_name)}|{(phy_state or '').strip().upper()}"
     return hashlib.sha256(base.encode()).hexdigest()[:24]
 
 
@@ -903,7 +909,12 @@ def reconcile_all(conn: sqlite3.Connection, now: datetime, enqueue_fn=None,
         class _R:
             def __init__(self, d): self._d = d
             def __getitem__(self, k): return self._d[k]
-        traces.append(reconcile_series(conn, _R(series_row), _R(biz), now,
-                                       enqueue_fn=enqueue_fn, eligibility_lookup=eligibility_lookup,
-                                       opt_out_check=opt_out_check))
+        try:
+            traces.append(reconcile_series(conn, _R(series_row), _R(biz), now,
+                                           enqueue_fn=enqueue_fn, eligibility_lookup=eligibility_lookup,
+                                           opt_out_check=opt_out_check))
+        except Exception as exc:
+            # corrupted evidence (malformed acceptances_json etc.) holds THAT series —
+            # never crashes the pass for every other business
+            traces.append({"business_id": biz["id"], "actions": [f"HELD: series evidence corrupted — {exc}"]})
     return traces

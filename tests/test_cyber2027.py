@@ -287,3 +287,27 @@ def test_render_gate_requires_unsub_capability_evidence(conn):
     content = c27.get_content(conn, "C1B")
     assert c27.render_message(content, 0, True, "123 Postal Ave", "") is None
     assert c27.render_message(content, 0, True, "123 Postal Ave", "   ") is None
+
+
+def test_multi_terminal_same_business_dedupes_across_dots(conn):
+    """One legal entity with terminals in different cities (the multi-DOT reality) is
+    ONE business — the canonical key must not fragment it by street/city."""
+    _import(conn)
+    lead_a = _lead(dot_number="6001", legal_name="ABC Trucking LLC", phy_street="1 Main St", phy_city="Dallas")
+    lead_b = _lead(dot_number="6002", legal_name="ABC  Trucking, LLC", phy_street="99 Terminal Rd", phy_city="Houston")
+    r1 = c27.enroll_business(conn, 2, lead_a, "SES explicit request documented", "test", "2026-12-28T00:00:00Z", on_date=date(2026, 12, 28))
+    assert r1.get("outcome") == "enrolled", r1
+    r2 = c27.enroll_business(conn, 2, lead_b, "SES explicit request documented", "test", "2026-12-28T00:00:00Z", on_date=date(2026, 12, 28))
+    assert r2.get("outcome") != "enrolled", f"second terminal of same business must never enroll twice: {r2}"
+    n = conn.execute("SELECT count(*) c FROM cyber2027_series").fetchone()["c"]
+    assert n == 1
+
+
+def test_same_name_different_states_are_distinct_businesses(conn):
+    """Same legal name in different states genuinely can be different entities — not deduped."""
+    _import(conn)
+    lead_a = _lead(dot_number="6011", legal_name="ABC Trucking LLC", phy_state="TX")
+    lead_b = _lead(dot_number="6012", legal_name="ABC Trucking LLC", phy_state="IL")
+    r1 = c27.enroll_business(conn, 2, lead_a, "doc", "test", "2026-12-28T00:00:00Z", on_date=date(2026, 12, 28))
+    r2 = c27.enroll_business(conn, 2, lead_b, "doc", "test", "2026-12-28T00:00:00Z", on_date=date(2026, 12, 28))
+    assert r1.get("outcome") == "enrolled" and r2.get("outcome") == "enrolled"
