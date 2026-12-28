@@ -10,7 +10,10 @@ def test_sendtime_gate_keys_off_holds_not_switches():
     i = src.find("verdict = dispatch_decision(")
     assert i > 0, "unified dispatch gate missing from worker"
     j = src.find("def dispatch_decision")
-    body = src[j:j + 4200]
+    # scan the whole function body (to the next top-level def) — a fixed char window
+    # brittle-breaks whenever the function gains a line, without any behavior change
+    nxt = src.find("\ndef ", j + 10)
+    body = src[j:nxt if nxt > 0 else len(src)]
     assert 'get_setting(conn, "status_hold_"' in body, "dispatcher must consult status_hold_"
     assert "send_status_" not in body, "dispatcher must not consult operator intake switches"
 
