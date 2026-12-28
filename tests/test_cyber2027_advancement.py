@@ -29,6 +29,7 @@ def conn():
         error TEXT NOT NULL DEFAULT '', logical_id TEXT)""")
     db.execute("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '', updated_at TEXT)")
     db.execute("INSERT INTO settings(key,value) VALUES('postal_address','123 Test Ave, Dallas TX 75001')")
+    db.execute("INSERT INTO settings(key,value) VALUES('public_base_url','https://portal.example.org')")
     db.execute("INSERT INTO settings(key,value) VALUES('cyber2027_content_approvals','{\"c2a_forecast_verified\":true,\"c3_pricing_confirmed\":true,\"c4_targets_confirmed\":true}')")
     c27.ensure_cyber2027_schema(db)
     yield db

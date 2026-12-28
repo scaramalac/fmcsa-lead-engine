@@ -111,3 +111,24 @@ def test_replayed_acceptance_events_record_once():
             acc.append({"kind": "intro", "n": 1, "accepted_at": "2027-01-05T15:00:00"})
             known.add(key)
     assert len(acc) == 1
+
+
+def test_evening_acceptance_counts_local_business_date_not_utc():
+    """An acceptance at 11pm Chicago (= next day in UTC) must anchor the chain on the
+    LOCAL date — raw UTC slicing would shift every subsequent gap by a day."""
+    from app.cyber2027 import business_date_of, intro_due_date
+    # 2027-01-05 23:30 Chicago = 2027-01-06 05:30 UTC
+    utc_ts = "2027-01-06T05:30:00+00:00"
+    local = business_date_of(utc_ts)
+    assert str(local) == "2027-01-05", f"evening acceptance must count as local Jan 5, got {local}"
+    # intro 2 due 5 local calendar days after intro 1's acceptance date
+    assert str(intro_due_date(local, 2)) == "2027-01-10"
+    # naive UTC storage convention converts identically
+    naive = "2027-01-06 05:30:00"
+    assert str(business_date_of(naive)) == "2027-01-05"
+
+
+def test_morning_acceptance_same_day_both_zones():
+    from app.cyber2027 import business_date_of
+    # 2027-01-05 08:00 Chicago = 14:00 UTC same day
+    assert str(business_date_of("2027-01-05T14:00:00+00:00")) == "2027-01-05"

@@ -20,7 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -232,6 +232,25 @@ def _parse_iso_date(value: str | None) -> date | None:
 
 def _months_between(d1: date, d2: date) -> int:
     return (d2.year - d1.year) * 12 + (d2.month - d1.month) - (1 if d2.day < d1.day else 0)
+
+
+
+def business_date_of(ts) -> date:
+    """The acceptance timestamp's calendar date in the program business timezone.
+    Raw UTC slicing (ts[:10]) shifts the chain by a day for evening acceptances —
+    gaps count LOCAL dates, so the conversion must be tz-aware. Naive timestamps
+    are treated as UTC, matching the storage convention."""
+    if isinstance(ts, datetime):
+        dt = ts
+    else:
+        s = str(ts).strip().replace("Z", "+00:00")
+        try:
+            dt = datetime.fromisoformat(s)
+        except ValueError:
+            dt = datetime.fromisoformat(s[:19])
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(BUSINESS_TZ).date()
 
 
 def evaluate_eligibility(lead: dict[str, Any], on_date: date | None = None) -> dict[str, Any]:
@@ -497,7 +516,7 @@ def next_action(state: dict[str, Any], today: date) -> dict[str, Any] | None:
             prev = next((a for a in acc if a.get("kind") == "intro" and int(a.get("n") or 0) == step - 1), None)
             if prev is None:
                 return None  # previous step unaccepted — nothing due, ever, until it is
-            due = intro_due_date(date.fromisoformat(str(prev["accepted_at"])[:10]), step)
+            due = intro_due_date(business_date_of(prev["accepted_at"]), step)
         return {"kind": "intro", "n": step, "due": due}
     if state["phase"] == "newsletter":
         issue = state["newsletter_issue"] or 1
@@ -515,7 +534,7 @@ def next_action(state: dict[str, Any], today: date) -> dict[str, Any] | None:
             fourth = next((a for a in acc if a.get("kind") == "intro" and int(a.get("n") or 0) == 4), None)
             if fourth is None:
                 return None
-            due = date.fromisoformat(str(fourth["accepted_at"])[:10]) + timedelta(days=NL1_DELAY_DAYS)
+            due = business_date_of(fourth["accepted_at"]) + timedelta(days=NL1_DELAY_DAYS)
         else:
             anchor = state.get("nl1_anchor")
             if not anchor:
@@ -611,7 +630,10 @@ def render_message(content: dict[str, Any], subject_choice: int, is_first_intro:
     if not (postal_address or "").strip() or not (unsub_url or "").strip():
         return None  # mandatory elements missing — hold, never print placeholders
     footer_parts.append(postal_address.strip())
-    footer_parts.append(f"To stop marketing emails from me, reply “stop” or use the unsubscribe link below.\n{unsub_url.strip()}")
+    # the unsubscribe LINK itself is never baked here: the worker substitutes the
+    # system token with a real per-row signed token URL at dispatch time. what this
+    # gate verifies is that unsub infrastructure is configured (non-empty evidence).
+    footer_parts.append("To stop marketing emails from me, reply “stop” or use the unsubscribe link below.\n{{unsubscribe_url}}")
     full = body.rstrip() + "\n\n" + SIGNATURE + "\n\n" + "\n\n".join(footer_parts)
     if "[" in full and "]" in full:
         import re
@@ -725,7 +747,7 @@ def reconcile_series(conn: sqlite3.Connection, series_row: sqlite3.Row, biz: sql
     if state["phase"] == "newsletter" and not state["nl1_anchor"]:
         nl1 = next((a for a in state["acceptances"] if a["kind"] == "newsletter" and int(a["n"]) == 1), None)
         if nl1:
-            state["nl1_anchor"] = str(nl1["accepted_at"])[:10]
+            state["nl1_anchor"] = business_date_of(nl1["accepted_at"]).isoformat()
             trace["actions"].append(f"newsletter anchor established: {state['nl1_anchor']}")
 
     # advance counters from evidence: intro_step / newsletter_issue track the first
@@ -828,8 +850,11 @@ def reconcile_series(conn: sqlite3.Connection, series_row: sqlite3.Row, biz: sql
     except Exception:
         pass
     try:
-        from urllib.parse import quote
-        unsub = f"https://portal.truck-provider.com/api/unsub/cyber2027-{biz['id']}-{quote((biz['email'] or '').split('@')[0])}"
+        # unsubscribe capability evidence: a public base URL must be configured so the
+        # worker can mint real per-row signed token links at dispatch. missing config
+        # means the unsubscribe promise would be a lie — hold, never fake a link.
+        ur = conn.execute("SELECT value FROM settings WHERE key='public_base_url'").fetchone()
+        unsub = (ur["value"] if ur else "").strip()
     except Exception:
         unsub = ""
     rendered = render_message(content, subject_choice, is_first_intro=(kind == "intro" and n == 1),
@@ -852,14 +877,20 @@ def reconcile_series(conn: sqlite3.Connection, series_row: sqlite3.Row, biz: sql
 
 
 def reconcile_all(conn: sqlite3.Connection, now: datetime, enqueue_fn=None,
-                  eligibility_lookup=None, opt_out_check=None, limit: int = 200) -> list[dict[str, Any]]:
+                  eligibility_lookup=None, opt_out_check=None, limit: int = 200,
+                  workspace_id: int | None = None) -> list[dict[str, Any]]:
     ensure_cyber2027_schema(conn)
-    rows = conn.execute(
-        """SELECT s.*, b.id as bid, b.workspace_id, b.dot_number, b.legal_name, b.email, b.arm,
+    sql = """SELECT s.*, b.id as bid, b.workspace_id, b.dot_number, b.legal_name, b.email, b.arm,
                   b.permission_evidence, b.status as bstatus, b.subject_overrides
            FROM cyber2027_series s JOIN cyber2027_business b ON b.id=s.business_id
-           WHERE s.phase IN ('intro','newsletter') AND b.status='active' LIMIT ?""", (limit,)
-    ).fetchall()
+           WHERE s.phase IN ('intro','newsletter') AND b.status='active'"""
+    params: list[Any] = []
+    if workspace_id is not None:
+        sql += " AND b.workspace_id=?"
+        params.append(int(workspace_id))
+    sql += " LIMIT ?"
+    params.append(limit)
+    rows = conn.execute(sql, params).fetchall()
     traces = []
     for r in rows:
         series_row = {"id": r["id"], "business_id": r["business_id"], "phase": r["phase"],

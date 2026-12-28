@@ -267,3 +267,23 @@ def test_c1a_expiry_boundary():
     assert c27.c1a_variant_for(date(2027, 1, 13)) == "C1A_EVERGREEN"
     # arm B unaffected
     assert c27.intro_content_id(1, "B", date(2027, 6, 1)) == "C1B"
+
+
+def test_unsubscribe_token_substituted_by_worker_never_baked(conn):
+    """The rendered body carries the system token — never a hand-rolled URL — because
+    the worker substitutes a real per-row signed token link at dispatch time."""
+    _import(conn)
+    content = c27.get_content(conn, "C1B")
+    r = c27.render_message(content, 0, True, "123 Postal Ave", "https://base.example.org")
+    assert "{{unsubscribe_url}}" in r["body"]
+    assert "unsub/cyber2027" not in r["body"]  # the dead hand-rolled link must never return
+    assert r["body"].count("{{unsubscribe_url}}") == 1
+
+
+def test_render_gate_requires_unsub_capability_evidence(conn):
+    """No configured unsubscribe infrastructure (empty evidence) → hold, never send
+    copy whose unsubscribe promise would be a lie."""
+    _import(conn)
+    content = c27.get_content(conn, "C1B")
+    assert c27.render_message(content, 0, True, "123 Postal Ave", "") is None
+    assert c27.render_message(content, 0, True, "123 Postal Ave", "   ") is None

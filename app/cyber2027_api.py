@@ -122,7 +122,7 @@ def real_enqueue(conn, row: dict[str, Any]) -> bool:
     return cur.rowcount > 0
 
 
-def run_reconcile(conn, limit: int = 200) -> list[dict[str, Any]]:
+def run_reconcile(conn, limit: int = 200, workspace_id: int | None = None) -> list[dict[str, Any]]:
     c27.ensure_cyber2027_schema(conn)
     try:
         row = conn.execute("SELECT value FROM settings WHERE key='cyber2027_paused'").fetchone()
@@ -131,7 +131,8 @@ def run_reconcile(conn, limit: int = 200) -> list[dict[str, Any]]:
     except Exception:
         pass
     return c27.reconcile_all(conn, datetime.now(UTC), enqueue_fn=real_enqueue,
-                             eligibility_lookup=eligibility_lookup, opt_out_check=opt_out_check, limit=limit)
+                             eligibility_lookup=eligibility_lookup, opt_out_check=opt_out_check, limit=limit,
+                             workspace_id=workspace_id)
 
 
 # ---------------------------------------------------------------------------
@@ -184,17 +185,21 @@ def status_endpoint(request: Request):
     conn = _conn()
     try:
         c27.ensure_cyber2027_schema(conn)
-        _enforce(conn, request, "viewer")
+        _, wsid = _enforce(conn, request, "viewer")
         counts = {}
-        for row in conn.execute("SELECT status, count(*) c FROM cyber2027_business GROUP BY status").fetchall():
+        for row in conn.execute("SELECT status, count(*) c FROM cyber2027_business WHERE workspace_id=? GROUP BY status", (wsid,)).fetchall():
             counts[row["status"]] = int(row["c"])
         series = {}
-        for row in conn.execute("SELECT phase, count(*) c FROM cyber2027_series GROUP BY phase").fetchall():
+        for row in conn.execute(
+            "SELECT s.phase, count(*) c FROM cyber2027_series s JOIN cyber2027_business b ON b.id=s.business_id WHERE b.workspace_id=? GROUP BY s.phase", (wsid,)
+        ).fetchall():
             series[row["phase"]] = int(row["c"])
         content_n = conn.execute("SELECT count(*) c FROM cyber2027_content WHERE program_key=?", (c27.PROGRAM_KEY,)).fetchone()["c"]
         imported = conn.execute("SELECT sha256, imported_at, actor FROM cyber2027_import ORDER BY id DESC LIMIT 1").fetchone()
         pending = conn.execute(
-            "SELECT count(*) c FROM send_queue WHERE cyber2027_series_id IS NOT NULL AND status='pending'"
+            """SELECT count(*) c FROM send_queue q JOIN cyber2027_series s ON s.id=q.cyber2027_series_id
+               JOIN cyber2027_business b ON b.id=s.business_id
+               WHERE q.cyber2027_series_id IS NOT NULL AND q.status='pending' AND b.workspace_id=?""", (wsid,)
         ).fetchone()["c"]
         return {
             "program_key": c27.PROGRAM_KEY, "business_counts": counts, "series_phases": series,
@@ -265,8 +270,8 @@ def reconcile_endpoint(request: Request):
     """Operator-triggered reconcile pass (also runs automatically with queue processing)."""
     conn = _conn()
     try:
-        _enforce(conn, request, "campaign_manager")
-        traces = run_reconcile(conn)
+        _, wsid = _enforce(conn, request, "campaign_manager")
+        traces = run_reconcile(conn, workspace_id=wsid)
         return {"ok": True, "series_processed": len(traces), "traces": traces[:50]}
     finally:
         conn.close()
