@@ -311,3 +311,31 @@ def test_same_name_different_states_are_distinct_businesses(conn):
     r1 = c27.enroll_business(conn, 2, lead_a, "doc", "test", "2026-12-28T00:00:00Z", on_date=date(2026, 12, 28))
     r2 = c27.enroll_business(conn, 2, lead_b, "doc", "test", "2026-12-28T00:00:00Z", on_date=date(2026, 12, 28))
     assert r1.get("outcome") == "enrolled" and r2.get("outcome") == "enrolled"
+
+
+def test_census_normalized_authority_values():
+    """The registry stores title-case normalized statuses (ingest normalize_authority_status):
+    Out of service / Withdrawn / Revoked must all exclude, Active must not."""
+    for raw, expect in [("Out of service", "excluded"), ("Withdrawn", "excluded"),
+                        ("Revoked", "excluded"), ("None", "excluded"), ("Active", "eligible")]:
+        d = c27.evaluate_eligibility(_lead(authority_status=raw), date(2026, 12, 27))
+        assert d["verdict"] == expect, f"{raw}: {d['verdict']} != {expect} ({d['reasons']})"
+
+
+def test_census_normalized_usdot_values():
+    for raw, expect in [("Active", "eligible"), ("Inactive", "excluded"), ("Pending", "excluded")]:
+        d = c27.evaluate_eligibility(_lead(usdot_status=raw), date(2026, 12, 27))
+        assert d["verdict"] == expect, f"usdot {raw}: {d['verdict']} != {expect}"
+
+
+def test_json_array_cargo_types_shape():
+    """Registry cargo_types is json.dumps of a list — freight evidence must still read."""
+    import json as j
+    d = c27.evaluate_eligibility(_lead(cargo_types=j.dumps(["General Freight", "Household Goods"]), classdef=""), date(2026, 12, 27))
+    assert not any("passenger" in r for r in d["reasons"])
+    # passenger-only (census carrier_operation code 'A' — interstate — carries no freight evidence)
+    d2 = c27.evaluate_eligibility(_lead(cargo_types=j.dumps(["Passengers"]), classdef="", carrier_operation="A"), date(2026, 12, 27))
+    assert d2["verdict"] == "excluded" and any("passenger" in r for r in d2["reasons"]), d2["reasons"]
+    # mixed freight+passenger IS a freight carrier — correctly not passenger-only
+    d3 = c27.evaluate_eligibility(_lead(cargo_types=j.dumps(["Passengers", "General Freight"]), classdef="", carrier_operation="A"), date(2026, 12, 27))
+    assert not any("passenger-only" in r for r in d3["reasons"]), d3["reasons"]

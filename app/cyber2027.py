@@ -299,9 +299,9 @@ def evaluate_eligibility(lead: dict[str, Any], on_date: date | None = None) -> d
     auth_type = (lead.get("authority_type") or "").strip().lower()
     evidence["authority_status"] = auth_status or None
     evidence["authority_type"] = auth_type or None
-    if auth_status in ("revoked", "suspended", "inactive", "pending"):
+    if auth_status in ("revoked", "suspended", "inactive", "pending", "withdrawn", "none"):
         reasons.append(f"excluded: operating authority {auth_status}")
-    elif auth_status in ("oos", "out-of-service", "out_of_service"):
+    elif auth_status in ("oos", "out-of-service", "out_of_service", "out of service"):
         reasons.append("excluded: authority out of service")
     elif not auth_status:
         reasons.append("held: authority status unknown — freight authority unverifiable")
