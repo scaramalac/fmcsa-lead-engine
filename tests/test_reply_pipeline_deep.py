@@ -517,14 +517,43 @@ def test_ooo_and_positive_regex_edges():
 # D. Manual classification transitions (classify_reply / resolve / reopen)
 # --------------------------------------------------------------------------
 
+def _mock_req():
+    import types
+    return types.SimpleNamespace(cookies={}, headers={}, query_params={}, client=None)
+
+
 def _classify(env, reply_id, classification):
-    return ses.classify_reply({"reply_id": reply_id, "classification": classification})
+    return ses.classify_reply(object(), {"reply_id": reply_id, "classification": classification})
 
 
 @pytest.fixture()
 def classify_env(env, monkeypatch):
-    """LLM off by default (bg draft must not touch a real model)."""
+    """LLM off by default (bg draft must not touch a real model). Seeds the actor as
+    a workspace-1 owner — reply mutations are tenant-enforced since the hardening, so
+    the fixture authenticates realistically rather than bypassing the boundary."""
     _fake_llm_generate(monkeypatch, "")
+    import app.google_auth as ga
+    monkeypatch.setattr(ga, "current_email", lambda req: "op@example.test")
+    conn = env["db"]()
+    import app.workspaces as _ws
+    _ws.ensure_workspace_schema(conn)  # workspace tables + sender_accounts.workspace_id
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(workspaces)").fetchall()]
+    if cols:
+        conn.execute("INSERT OR IGNORE INTO workspaces(id, name, slug, created_at) VALUES(1, 'Primary', 'primary', '2026-01-01')")
+    mcols = [r[1] for r in conn.execute("PRAGMA table_info(workspace_memberships)").fetchall()]
+    if mcols:
+        conn.execute("INSERT OR IGNORE INTO workspace_memberships(workspace_id, user_email, role, created_at) VALUES(1, 'op@example.test', 'owner', '2026-01-01')")
+        conn.execute("INSERT OR IGNORE INTO workspace_memberships(workspace_id, user_email, role, created_at) VALUES(1, 'second@example.test', 'owner', '2026-01-01')")
+    # seeded replies arrive at the stan@test.example mailbox — the sender account must
+    # exist and belong to workspace 1 or attribution fails closed (by design)
+    sacols = [r[1] for r in conn.execute("PRAGMA table_info(sender_accounts)").fetchall()]
+    if sacols and "workspace_id" in sacols:
+        conn.execute(
+            "INSERT OR IGNORE INTO sender_accounts(id,label,sender_email,sender_name,daily_limit,enabled,created_at,warmup_enabled,workspace_id) "
+            "VALUES(1,'primary','stan@test.example','Stan',100,1,'2026-01-01',0,1)"
+        )
+    conn.commit()
+    conn.close()
     return env
 
 
@@ -652,7 +681,7 @@ def test_classify_not_interested_autoresolves_without_suppressing(classify_env, 
     out = _classify(env, rid, "not_interested")
     assert out["enrolled_sequence_id"] is None
     rep = _row(env, "SELECT * FROM replies WHERE id=?", (rid,))
-    assert rep["resolved_at"] and rep["resolved_by"] == "operator"
+    assert rep["resolved_at"] and rep["resolved_by"] == "op@example.test"
     assert rep["resolution_type"] == "not_interested"
     lead = _row(env, "SELECT status FROM outreach_leads WHERE dot_number='DOT1'")
     assert lead["status"] == "not_interested"
@@ -670,7 +699,7 @@ def test_classify_wrong_person_autoresolves_and_suppresses(classify_env):
     rid = _seed_reply(env)
     _classify(env, rid, "wrong_person")
     rep = _row(env, "SELECT * FROM replies WHERE id=?", (rid,))
-    assert rep["resolution_type"] == "wrong_person" and rep["resolved_by"] == "operator"
+    assert rep["resolution_type"] == "wrong_person" and rep["resolved_by"] == "op@example.test"
     lead = _row(env, "SELECT status FROM outreach_leads WHERE dot_number='DOT1'")
     assert lead["status"] == "wrong_person"
     queue = _rows(env, "SELECT status, error FROM send_queue WHERE dot_number='DOT1'")
@@ -860,22 +889,24 @@ def test_llm_draft_prompt_defaults_temperature_and_truncation(monkeypatch):
     assert ("a" * 2000) in prompt and ("a" * 2001) not in prompt
 
 
-def test_draft_endpoint_404_and_503_preserves_prior_draft(env, monkeypatch):
+def test_draft_endpoint_404_and_503_preserves_prior_draft(classify_env, monkeypatch):
+    env = classify_env
     _seed_fmcsa_lead(env)
     _seed_thread(env)
     rid = _seed_reply(env, drafted="previous good draft stays here ok")
     _fake_llm_generate(monkeypatch, "short")
     with pytest.raises(HTTPException) as ei:
-        ses.draft_reply_ai(rid, {})
+        ses.draft_reply_ai(rid, _mock_req(), {})
     assert ei.value.status_code == 503
     rep = _row(env, "SELECT drafted_reply FROM replies WHERE id=?", (rid,))
     assert rep["drafted_reply"] == "previous good draft stays here ok"
     with pytest.raises(HTTPException) as ei:
-        ses.draft_reply_ai(999999, {})
+        ses.draft_reply_ai(999999, _mock_req(), {})
     assert ei.value.status_code == 404
 
 
-def test_draft_endpoint_stores_and_injects_open_count(env, monkeypatch):
+def test_draft_endpoint_stores_and_injects_open_count(classify_env, monkeypatch):
+    env = classify_env
     _seed_fmcsa_lead(env)
     _seed_thread(env)
     conn = env["db"]()
@@ -888,7 +919,7 @@ def test_draft_endpoint_stores_and_injects_open_count(env, monkeypatch):
     conn.commit(); conn.close()
     rid = _seed_reply(env, body="Can you send over the terms and rates please?")
     calls = _fake_llm_generate(monkeypatch, LONG_DRAFT)
-    out = ses.draft_reply_ai(rid, {})
+    out = ses.draft_reply_ai(rid, _mock_req(), {})
     assert out == {"ok": True, "draft": LONG_DRAFT}
     rep = _row(env, "SELECT drafted_reply FROM replies WHERE id=?", (rid,))
     assert rep["drafted_reply"] == LONG_DRAFT
@@ -896,12 +927,13 @@ def test_draft_endpoint_stores_and_injects_open_count(env, monkeypatch):
     assert calls[-1]["temperature"] == 0.3
 
 
-def test_draft_endpoint_regenerate_uses_hotter_temperature(env, monkeypatch):
+def test_draft_endpoint_regenerate_uses_hotter_temperature(classify_env, monkeypatch):
+    env = classify_env
     _seed_fmcsa_lead(env)
     _seed_thread(env)
     rid = _seed_reply(env, drafted="old draft", body="Can you send over the terms please?")
     calls = _fake_llm_generate(monkeypatch, LONG_DRAFT)
-    out = ses.draft_reply_ai(rid, {"regenerate": True})
+    out = ses.draft_reply_ai(rid, _mock_req(), {"regenerate": True})
     assert out["draft"] == LONG_DRAFT
     assert calls[-1]["temperature"] == 0.85
     assert "noticeably different variation" in calls[-1]["prompt"]
@@ -909,7 +941,8 @@ def test_draft_endpoint_regenerate_uses_hotter_temperature(env, monkeypatch):
     assert rep["drafted_reply"] == LONG_DRAFT  # overwritten, not appended
 
 
-def test_draft_endpoint_recreates_missing_column(env, monkeypatch):
+def test_draft_endpoint_recreates_missing_column(classify_env, monkeypatch):
+    env = classify_env
     _seed_fmcsa_lead(env)
     _seed_thread(env)
     rid = _seed_reply(env, body="Can you send over the terms please?")
@@ -917,7 +950,7 @@ def test_draft_endpoint_recreates_missing_column(env, monkeypatch):
     conn.execute("ALTER TABLE replies DROP COLUMN drafted_reply")
     conn.commit(); conn.close()
     _fake_llm_generate(monkeypatch, LONG_DRAFT)
-    out = ses.draft_reply_ai(rid, {})
+    out = ses.draft_reply_ai(rid, _mock_req(), {})
     assert out["draft"] == LONG_DRAFT
     rep = _row(env, "SELECT drafted_reply FROM replies WHERE id=?", (rid,))
     assert rep["drafted_reply"] == LONG_DRAFT
