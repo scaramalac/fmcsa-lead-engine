@@ -183,3 +183,43 @@ def test_db_level_uniqueness_backstop():
     # terminal stages don't collide — a lost deal plus a new open one is fine
     conn.execute("INSERT INTO opportunities(workspace_id,dot_number,stage,opened_at,created_at,updated_at) VALUES(1,'7','lost',?,?,?)", (ts,ts,ts))
     conn.execute("INSERT INTO opportunities(workspace_id,dot_number,stage,opened_at,created_at,updated_at) VALUES(1,'7','open',?,?,?)", (ts,ts,ts))
+
+
+def test_detail_endpoint_includes_history_and_actor(env):
+    client, _ = env
+    ws1 = _ws1(env)
+    oid = client.post("/api/opportunities", json={"workspace_id": ws1, "dot_number": "12345"}).json()["id"]
+    client.post(f"/api/opportunities/{oid}/transition", json={"to_stage": "qualified"})
+    r = client.get(f"/api/opportunities/{oid}")
+    assert r.status_code == 200, r.text[:300]
+    body = r.json()
+    assert body["dot_number"] == "12345"
+    hist = body["history"]
+    assert len(hist) == 2
+    assert hist[0]["from_stage"] is None and hist[0]["to_stage"] == "open"
+    assert hist[1]["from_stage"] == "open" and hist[1]["to_stage"] == "qualified"
+    assert hist[1]["actor_email"] == "stan@truckprovider.com"
+
+
+def test_detail_endpoint_404_for_missing(env):
+    client, _ = env
+    r = client.get("/api/opportunities/99999")
+    assert r.status_code == 404
+
+
+def test_detail_endpoint_cross_tenant_denied(env):
+    client, db = env
+    ws1 = _ws1(env)
+    oid = client.post("/api/opportunities", json={"workspace_id": ws1, "dot_number": "12345"}).json()["id"]
+    # move the deal into a workspace the operator is not a member of
+    conn = sqlite3.connect(db)
+    conn.row_factory = sqlite3.Row
+    cy = conn.execute("SELECT id FROM workspaces WHERE slug='cybersecurity'").fetchone()
+    if not cy:
+        conn.close()
+        pytest.skip("single-workspace bootstrap — cross-tenant case not applicable")
+    conn.execute("UPDATE opportunities SET workspace_id=? WHERE id=?", (cy["id"], oid))
+    conn.commit()
+    conn.close()
+    r = client.get(f"/api/opportunities/{oid}")
+    assert r.status_code == 403

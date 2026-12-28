@@ -2671,8 +2671,70 @@ async function loadDeals() {
         }
       });
     });
+    board.querySelectorAll('.kan-card[data-opp]').forEach(card => {
+      card.style.cursor = 'pointer';
+      card.addEventListener('click', (ev) => {
+        if (ev.target.closest('button')) return;
+        openDealDrawer(card.dataset.opp).catch(() => {});
+      });
+    });
   } catch (e) {
     board.innerHTML = '<div class="empty">Deals unavailable — ' + esc((e && e.message) || 'error') + '</div>';
+  }
+}
+
+async function openDealDrawer(oppId) {
+  document.body.classList.add('drawer-open');
+  const _bd = $('drawerBackdrop'); if (_bd) _bd.style.pointerEvents = '';
+  els.detailContent.innerHTML = '<div class="empty">Loading deal…</div>';
+  const LABELS = {open: 'Open', qualified: 'Qualified', proposal: 'Proposal', won: 'Won', lost: 'Lost'};
+  try {
+    const d = await fetchJson('/api/opportunities/' + oppId);
+    const hist = (d.history || []).map(h => {
+      const when = (h.created_at || '').slice(0, 16).replace('T', ' ');
+      const move = h.from_stage ? (LABELS[h.from_stage] || h.from_stage) + ' → ' + (LABELS[h.to_stage] || h.to_stage) : 'Deal created';
+      return `<div class="kv"><div class="k">${esc(when)}</div><div class="v">${esc(move)}${h.actor_email ? ' · ' + esc(h.actor_email) : ''}${h.reason && h.reason !== 'deal created' ? ' — ' + esc(h.reason) : ''}</div></div>`;
+    }).join('') || '<div class="muted">No history</div>';
+    const isTerminal = ['won', 'lost'].includes(d.stage);
+    els.detailContent.innerHTML = `
+      <h2 class="detail-title">${esc(d.company_name || ('DOT ' + d.dot_number))}</h2>
+      <div class="muted" style="margin-bottom:10px">${esc(LABELS[d.stage] || d.stage)} deal${d.state ? ' · ' + esc(d.state) : ''}${d.power_units ? ' · ' + d.power_units + ' trucks' : ''}${d.authority_status ? ' · ' + esc(d.authority_status) : ''}</div>
+      <div class="kv-grid">
+        ${kv('DOT', d.dot_number)}
+        ${kv('Email', d.carrier_email, true)}
+        ${kv('Phone', d.carrier_phone, true)}
+        ${kv('Owner', d.owner_email)}
+        ${kv('Opened', (d.opened_at || '').slice(0, 10))}
+        ${d.closed_at ? kv('Closed', (d.closed_at || '').slice(0, 10)) : ''}
+      </div>
+      <div style="margin:14px 0 6px"><strong>Value (USD)</strong></div>
+      <input id="dealValueInput" type="number" min="0" step="any" style="width:160px" value="${d.value_cents ? (d.value_cents / 100) : ''}" placeholder="no value set" ${isTerminal ? 'disabled' : ''}>
+      <div style="margin:14px 0 6px"><strong>Notes</strong></div>
+      <textarea id="dealNotesInput" rows="4" style="width:100%" ${isTerminal ? 'disabled' : ''}>${esc(d.notes || '')}</textarea>
+      ${!isTerminal ? '<button class="button" id="dealSaveBtn" style="margin-top:8px">Save deal</button>' : ''}
+      <div style="margin:18px 0 6px"><strong>History</strong></div>
+      <div class="kv-grid">${hist}</div>
+      ${d.reply_id ? `<div style="margin-top:14px"><a href="#inboxView" class="button secondary" onclick="closeDrawer&&closeDrawer()">Open in inbox</a></div>` : ''}
+    `;
+    const saveBtn = $('dealSaveBtn');
+    if (saveBtn) {
+      saveBtn.addEventListener('click', async () => {
+        saveBtn.disabled = true;
+        try {
+          const rawVal = $('dealValueInput').value;
+          const payload = {notes: $('dealNotesInput').value};
+          if (rawVal !== '') payload.value_cents = Math.round(parseFloat(rawVal) * 100);
+          await fetchJson('/api/opportunities/' + oppId, {method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)});
+          showToast('Deal saved');
+          loadDeals().catch(() => {});
+        } catch (e) {
+          showToast((e && e.message) || 'Save failed');
+          saveBtn.disabled = false;
+        }
+      });
+    }
+  } catch (e) {
+    els.detailContent.innerHTML = '<div class="empty">Deal unavailable — ' + esc((e && e.message) || 'error') + '</div>';
   }
 }
 
