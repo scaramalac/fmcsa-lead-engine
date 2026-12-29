@@ -1748,11 +1748,12 @@ def send_now(payload: dict[str, Any], request: Request):
                 _ensure_logical_id_columns(conn)
                 _lid_ds = logical_step_id(dot, lead.get("sequence_id") or 0, 0)
                 conn.execute(
-                    """INSERT INTO send_queue(dot_number,template_id,sequence_id,step_order,recipient,subject,body,status,scheduled_at,attempts,error,created_at,updated_at,logical_id)
-                       SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?
+                    """INSERT INTO send_queue(dot_number,template_id,sequence_id,step_order,recipient,subject,body,status,scheduled_at,attempts,error,created_at,updated_at,logical_id,campaign_id)
+                       SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
                        WHERE NOT EXISTS (SELECT 1 FROM send_queue sq WHERE sq.logical_id=? AND sq.status IN ('pending','processing','uncertain'))
                          AND NOT EXISTS (SELECT 1 FROM send_attempts sa WHERE sa.logical_id=? AND (sa.outcome='accepted' OR sa.finished_at IS NULL))""",
                     (dot, template_id, lead.get("sequence_id"), 0, candidate["email"], candidate["subject"], candidate["body"], "pending", iso_z(scheduled_dt), 0, "", ts, ts, _lid_ds,
+                     campaign_id_for_sequence(conn, lead.get("sequence_id")),
                      _lid_ds, _lid_ds),
                 )
                 existing = conn.execute("SELECT dot_number FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
@@ -3546,6 +3547,25 @@ def logical_broadcast_id(dot_number: str, template_id) -> str:
     different later broadcast stays legitimate while re-queuing the same one dedupes atomically."""
     import hashlib as _hl
     return "lb_" + _hl.sha256(f"{dot_number}|broadcast|{template_id}".encode()).hexdigest()[:28]
+
+
+def campaign_id_for_sequence(conn, sequence_id) -> int | None:
+    """Campaign attribution for sequence-driven mail (Stan's Dec 29 approval, item 3a refined):
+    a lead's campaign is resolved relationally — campaigns.sequence_id matching the lead's
+    sequence — NOT by the outreach_leads.assigned_campaign text label, which production data
+    shows is a lifecycle marker ('auto'/'default'/'suppression'), never a campaign name.
+    Deterministic on ambiguity: the lowest-numbered ACTIVE campaign wins; inactive campaigns
+    never claim attribution. NULL when unmapped — honest 'no campaign' in analytics."""
+    if not sequence_id:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT id FROM campaigns WHERE sequence_id=? AND active=1 ORDER BY id LIMIT 1",
+            (int(sequence_id),),
+        ).fetchone()
+        return int(row[0] if not hasattr(row, "keys") else row["id"]) if row else None
+    except Exception:
+        return None
 
 
 def logical_step_id(dot_number: str, sequence_id, step_order) -> str:
@@ -5416,11 +5436,12 @@ def enqueue_due_funnel_steps(batch: int = 3) -> int:
             _ensure_logical_id_columns(conn)
             lid = logical_step_id(lead["dot_number"], lead["sequence_id"], int(step["step_order"]))
             cur_ins = conn.execute(
-                """INSERT INTO send_queue(dot_number,template_id,sequence_id,step_order,recipient,subject,body,status,scheduled_at,attempts,error,created_at,updated_at,logical_id)
-                   SELECT ?,?,?,?,?,?,?,'pending',?,0,'',?,?,?
+                """INSERT INTO send_queue(dot_number,template_id,sequence_id,step_order,recipient,subject,body,status,scheduled_at,attempts,error,created_at,updated_at,logical_id,campaign_id)
+                   SELECT ?,?,?,?,?,?,?,'pending',?,0,'',?,?,?,?
                    WHERE NOT EXISTS (SELECT 1 FROM send_queue sq WHERE sq.logical_id=? AND sq.status IN ('pending','processing','uncertain'))
                      AND NOT EXISTS (SELECT 1 FROM send_attempts sa WHERE sa.logical_id=? AND (sa.outcome='accepted' OR sa.finished_at IS NULL))""",
                 (lead["dot_number"], variant_id, lead["sequence_id"], int(step["step_order"]), email, subject, body, scheduled, ts, ts, lid,
+                 campaign_id_for_sequence(conn, lead["sequence_id"]),
                  lid, lid),
             )
             if cur_ins.rowcount < 1:
