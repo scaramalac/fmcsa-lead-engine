@@ -5797,7 +5797,81 @@ window._wsSendingToggle = async function(campaignId, enable) {
 };
 
 
+
+// ---- cyber autofill: plan scan + commit UI ----
+async function cyberRunPlan() {
+  const st = $('cyberPlanStatus'), res = $('cyberPlanResults');
+  if (st) st.textContent = 'scanning the registry…';
+  const r = await fetch('/api/cyber2027/autofill/plan', { method: 'POST' });
+  if (!r.ok) { if (st) st.textContent = 'scan failed to start (' + r.status + ')'; return; }
+  const { job_id } = await r.json();
+  for (let i = 0; i < 240; i++) {
+    await new Promise(res2 => setTimeout(res2, 2000));
+    const jr = await fetch('/api/cyber2027/autofill/jobs/' + job_id);
+    if (!jr.ok) continue;
+    const j = await jr.json();
+    const c = j.counts || {};
+    if (st) st.textContent = j.status === 'running'
+      ? 'scanning… ' + (c.scanned || 0) + ' carriers evaluated'
+      : '';
+    if (j.status === 'completed' || j.status === 'failed') {
+      if (j.status === 'failed') { if (st) st.textContent = 'scan failed: ' + (j.error || 'unknown'); return; }
+      const rows = [['eligible — would enroll', c.eligible || 0], ['excluded', c.excluded || 0], ['held for review', c.held || 0],
+                    ['already enrolled', c.already_enrolled_duplicate || 0], ['multi-DOT collapsed', c.multi_dot_collapsed || 0], ['total scanned', c.scanned || 0]];
+      if (res) res.innerHTML = rows.map(([k, v]) => '<div class="bd-row"><span>' + k + '</span><strong>' + v + '</strong></div>').join('');
+      const box = $('cyberCommitBox');
+      if (box) box.style.display = (c.eligible || 0) > 0 ? '' : 'none';
+      return;
+    }
+  }
+  if (st) st.textContent = 'scan still running — reload the panel to check again';
+}
+
+async function cyberRunCommit() {
+  const ev = ($('cyberCommitEvidence') || {}).value || '';
+  const st = $('cyberCommitStatus');
+  if (ev.trim().length < 10) { if (st) st.textContent = 'attestation too short — write the real basis'; return; }
+  const btn = $('cyberCommitBtn');
+  if (btn) btn.disabled = true;
+  const r = await fetch('/api/cyber2027/autofill/commit', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ permission_evidence: ev.trim(), confirm: true }),
+  });
+  if (!r.ok) {
+    if (st) st.textContent = 'commit rejected (' + r.status + ')';
+    if (btn) btn.disabled = false;
+    return;
+  }
+  const { job_id } = await r.json();
+  for (let i = 0; i < 600; i++) {
+    await new Promise(res2 => setTimeout(res2, 2000));
+    const jr = await fetch('/api/cyber2027/autofill/jobs/' + job_id);
+    if (!jr.ok) continue;
+    const j = await jr.json();
+    const c = j.counts || {};
+    if (st) st.textContent = j.status === 'running'
+      ? 'enrolling… ' + (c.enrolled || 0) + ' enrolled of ' + (c.scanned || 0) + ' scanned'
+      : j.status === 'completed'
+        ? 'done — ' + (c.enrolled || 0) + ' enrolled, ' + (c.duplicate || 0) + ' already present, ' + (c.excluded || 0) + ' excluded, ' + (c.held || 0) + ' held'
+        : 'commit failed: ' + (j.error || 'unknown');
+    if (j.status !== 'running') {
+      if (j.status === 'completed') loadCyberPanel().catch(() => {});
+      return;
+    }
+  }
+}
+
+function wireCyberAutofill() {
+  const pb = $('cyberPlanBtn');
+  if (pb && !pb.dataset.wired) { pb.dataset.wired = '1'; pb.onclick = () => cyberRunPlan().catch(e => showToast(e.message)); }
+  const cb = $('cyberCommitBtn');
+  const cf = $('cyberCommitConfirm');
+  if (cf && !cf.dataset.wired) { cf.dataset.wired = '1'; cf.onchange = () => { if (cb) cb.disabled = !cf.checked; }; }
+  if (cb && !cb.dataset.wired) { cb.dataset.wired = '1'; cb.onclick = () => cyberRunCommit().catch(e => showToast(e.message)); }
+}
+
 async function loadCyberPanel() {
+  wireCyberAutofill();
   const r = await fetch('/api/cyber2027/panel');
   if (!r.ok) {
     const errEl = $('cyberBreakdown');

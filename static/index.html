@@ -620,7 +620,22 @@
       </div>
       <div class="card"><h3>Next sends</h3><div id="cyberUpcoming" class="cyber-upcoming"></div></div>
       <div class="card"><h3>Results by arm</h3><div id="cyberKpis" class="cyber-kpis"></div></div>
-      <div class="card"><h3>Program copy — all 35 records</h3><div id="cyberContent" class="cyber-content"><div class="muted">loading…</div></div></div>
+      <div class="card" id="cyberAutofillCard"><h3>Enrollment autofill — eligible 50+ carriers</h3>
+<p class="muted" style="font-size:12px">Two-phase mass enrollment: scan the registry dry-run first, review the counts, then commit with a batch attestation. Nothing here sends email — enrollment only.</p>
+<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0">
+<button class="button secondary" id="cyberPlanBtn">Run eligibility scan (dry run)</button>
+<span id="cyberPlanStatus" class="muted" style="font-size:12px"></span>
+</div>
+<div id="cyberPlanResults" style="font-size:13px"></div>
+<div id="cyberCommitBox" style="display:none;margin-top:10px;border-top:1px solid var(--border,#333);padding-top:10px">
+<label class="filter-label" style="font-size:12px">Batch attestation — recorded on every enrolled business</label>
+<input id="cyberCommitEvidence" class="studio-input" style="width:100%;font-size:13px" placeholder="e.g. cold B2B opt-out regime — no prior relationship, batch attestation YYYY-MM-DD">
+<label style="display:flex;gap:6px;align-items:center;font-size:12px;margin-top:8px"><input type="checkbox" id="cyberCommitConfirm"> I confirm mass enrollment of all eligible carriers under this attestation</label>
+<button class="button" id="cyberCommitBtn" style="margin-top:8px" disabled>Commit enrollment</button>
+<span id="cyberCommitStatus" class="muted" style="font-size:12px;margin-left:8px"></span>
+</div>
+</div>
+<div class="card"><h3>Program copy — all 35 records</h3><div id="cyberContent" class="cyber-content"><div class="muted">loading…</div></div></div>
       <div class="card"><h3>Dry-run preview</h3>
         <p class="muted" style="margin:0 0 6px">Paste DOT numbers (one per line) to evaluate eligibility — nothing is enrolled or queued.</p>
         <textarea aria-label="Dry-run eligibility check: paste DOT numbers" id="cyberDryRunInput" rows="4" style="width:100%" placeholder="123456&#10;234567"></textarea>
@@ -855,7 +870,7 @@
   <script src="/static/unsaved_guard.js?v=1"></script>
   <script src="/static/step_preview.js?v=1"></script><script src="/static/sequence_canvas.js?v=1"></script><script src="/static/mobile_preview.js?v=2"></script><script src="/static/design_blocks.js?v=1"></script><script src="/static/audience_filter_panel.js?v=1"></script>
   <script src="/static/calendar_view.js?v=115"></script>
-  <script src="/static/app.js?v=121"></script>
+  <script src="/static/app.js?v=122"></script>
   <script>
 (function () {
   function labelIconButton(btn) {
