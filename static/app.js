@@ -2252,7 +2252,60 @@ async function fetchMe() {
   window._isAdmin = !!(cachedMe && cachedMe.is_admin);
   return cachedMe;
 }
+// ---- workspace-aware settings context card ----
+// The settings tab must reflect the dropdown selection: when a workspace is selected,
+// show ITS brand identity + activation state at the top, and label the rest as global.
+async function renderSettingsWorkspaceContext() {
+  const view = $('settingsView');
+  if (!view) return;
+  const old = $('settingsWsCard'); if (old) old.remove();
+  const oldLbl = $('settingsGlobalLabel'); if (oldLbl) oldLbl.remove();
+  const wid = currentWorkspaceId();
+  if (!wid) return;
+  let list = window._wsListCache || [];
+  if (!list.length) {
+    // switcher hasn't populated yet (direct #settings/settings load) — fetch honestly
+    try { const r = await fetch('/api/workspaces'); if (r.ok) list = ((await r.json()) || {}).workspaces || []; } catch (e) {}
+  }
+  let ws = null;
+  list.forEach(w => { if (String(w.id) === String(wid)) ws = w; });
+  if (!ws) return; // list not loaded yet — the re-render pass will catch it
+  window._wsBrandData = window._wsBrandData || {};
+  window._wsBrandData[ws.id] = ws;
+  const hdr = view.querySelector('.section-header');
+  if (!hdr) return;
+  const postal = (ws.postal_address || '').trim();
+  const sig = (ws.signature_block || '').trim();
+  const card = document.createElement('div');
+  card.id = 'settingsWsCard';
+  card.className = 'crm-card';
+  card.style.cssText = 'margin:10px 0;padding:12px 14px;border-left:4px solid ' + esc(ws.visual_color || '#3b82f6');
+  card.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap">'
+    + '<div><strong>Workspace: ' + esc(ws.name) + '</strong>'
+    + ' <span class="muted" style="font-size:11px">' + esc(ws.status || '') + '</span>'
+    + '<div style="font-size:12px;margin-top:6px">Postal identity: '
+    + (postal ? esc(postal) : '<span style="color:#b45309">not configured — the global fallback applies to this workspace\'s mail</span>')
+    + '</div>'
+    + '<div style="font-size:12px;margin-top:2px">Signature block: ' + (sig ? 'configured' : '<span class="muted">none</span>') + '</div></div>'
+    + '<button class="button secondary" id="settingsWsBrandBtn" style="white-space:nowrap">Edit brand identity</button>'
+    + '</div>';
+  hdr.insertAdjacentElement('afterend', card);
+  const btn = $('settingsWsBrandBtn');
+  if (btn) btn.onclick = () => window._wsBrandEdit(ws.id);
+  // everything below this point is shared infrastructure — label it honestly
+  const grid = view.querySelector('.template-grid');
+  if (grid) {
+    const lbl = document.createElement('div');
+    lbl.id = 'settingsGlobalLabel';
+    lbl.className = 'muted';
+    lbl.style.cssText = 'font-size:12px;margin:14px 0 6px;font-weight:600';
+    lbl.textContent = 'Global settings below — shared across ALL workspaces';
+    grid.parentNode.insertBefore(lbl, grid);
+  }
+}
+
 async function applySettingsRole() {
+  renderSettingsWorkspaceContext();
   const me = await fetchMe();
   const view = $('settingsView');
   if (!view) return;
