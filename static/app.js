@@ -2102,6 +2102,14 @@ async function loadBroadcastPanel() {
   try {
     await ensureCrmMeta();
     tplSel.innerHTML = (crmMeta.templates || []).filter(t => t.active && t.channel === 'email').map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
+    const campSel = $('bcCampaign');
+    if (campSel) {
+      const camps = await fetchJson('/api/ses/campaigns').catch(() => null);
+      const rows = (camps && (camps.rows || camps.campaigns || camps)) || [];
+      if (Array.isArray(rows)) {
+        campSel.innerHTML = '<option value="">No campaign</option>' + rows.filter(c => c.active).map(c => `<option value="${c.id}">${esc(c.name || ('campaign ' + c.id))}</option>`).join('');
+      }
+    }
     const hist = await fetchJson('/api/outreach/broadcasts').catch(() => ({rows: []}));
     const box = $('bcHistory');
     if (box) box.innerHTML = (hist.rows || []).slice(0, 5).map(b => `${esc((b.created_at || '').slice(0, 16).replace('T', ' '))} — ${esc(b.template_name || 'template')} → ${esc(b.audience)} (${b.recipients} recipients)`).join('<br>');
@@ -3683,7 +3691,8 @@ window._wsDuplicateCampaign = async function(id) {
     if (!confirm(`Send this template to the "${audience}" segment? This queues real emails.`)) return;
     $('bcSendBtn').disabled = true;
     try {
-      const r = await postJson('/api/outreach/broadcast', {template_id, audience, tag});
+      const campaign_id = Number($('bcCampaign')?.value || 0) || null;
+      const r = await postJson('/api/outreach/broadcast', {template_id, audience, tag, campaign_id});
       showToast(`Broadcast queued: ${r.queued} recipients (${r.skipped} skipped)`);
       loadBroadcastPanel().catch(() => {});
     } catch (e) { showError(e.message); }
