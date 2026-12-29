@@ -473,6 +473,36 @@ def _run_plan_job(job_id: int) -> None:
         conn.close()
 
 
+# Adversarial-review finding (round 25): two near-simultaneous plan/commit requests used to
+# spawn two worker threads on the SAME job — enrollment correctness survived via idempotent
+# dedupe, but counts could double-count and the batch-persisted cursor could regress. This
+# in-process guard makes job execution single-threaded per job id within one process.
+import threading as _threading
+
+_job_threads_lock = _threading.Lock()
+_active_job_ids: set = set()
+
+
+def _spawn_job_thread(job_id: int, target) -> bool:
+    """Start target(job_id) in a daemon thread unless one is already running for this job.
+    Returns False when a thread already owns the job — the caller response is unchanged
+    either way (same job_id, same resume semantics)."""
+    with _job_threads_lock:
+        if int(job_id) in _active_job_ids:
+            return False
+        _active_job_ids.add(int(job_id))
+
+    def runner():
+        try:
+            target(int(job_id))
+        finally:
+            with _job_threads_lock:
+                _active_job_ids.discard(int(job_id))
+
+    _threading.Thread(target=runner, daemon=True).start()
+    return True
+
+
 @router.post("/api/cyber2027/autofill/plan")
 def autofill_plan_endpoint(request: Request):
     """Start (or resume) a read-only mass-eligibility scan. Idempotent per caller key:
@@ -508,8 +538,7 @@ def autofill_plan_endpoint(request: Request):
             )
             conn.commit()
             job_id = cur.lastrowid
-        import threading
-        threading.Thread(target=_run_plan_job, args=(int(job_id),), daemon=True).start()
+        _spawn_job_thread(job_id, _run_plan_job)
         return {"job_id": int(job_id), "resumed": bool(running)}
     finally:
         conn.close()
@@ -602,8 +631,7 @@ async def autofill_commit_endpoint(request: Request):
             conn.commit()
             job_id = cur.lastrowid
             resumed = False
-        import threading
-        threading.Thread(target=_run_commit_job, args=(int(job_id),), daemon=True).start()
+        _spawn_job_thread(job_id, _run_commit_job)
         return {"job_id": int(job_id), "resumed": resumed}
     finally:
         conn.close()
