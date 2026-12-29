@@ -1809,7 +1809,7 @@ def run_due_sending(payload: dict[str, Any], request: Request):
         leads = rows(
             conn,
             """
-            SELECT ol.dot_number,ol.status,ol.sequence_id,ol.current_step,ol.next_follow_up,
+            SELECT ol.dot_number,ol.status,ol.sequence_id,ol.current_step,ol.next_follow_up,ol.campaign_id,
                    l.legal_name,l.company_officer,l.email_address,l.phy_state,l.power_units,l.docket_number
             FROM outreach_leads ol JOIN fmcsa.leads l ON l.dot_number=ol.dot_number
             WHERE ol.sequence_id IS NOT NULL
@@ -1936,6 +1936,7 @@ def run_due_sending(payload: dict[str, Any], request: Request):
                     provider_message_id=message_id, tracking_token=tracking_token,
                     sender_account_id=account_dict["id"] if account_dict else None,
                     rfc_message_id=rfc_id2, created_at=ts,
+                    campaign_id=int(lead["campaign_id"]) if lead.get("campaign_id") else None,
                 )
                 conn.execute(
                     "UPDATE outreach_leads SET status=?,current_step=?,next_follow_up=?,last_contacted_at=?,updated_at=? WHERE dot_number=?",
@@ -2598,6 +2599,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
                 "ALTER TABLE replies ADD COLUMN worked_at TEXT",
         "ALTER TABLE outreach_leads ADD COLUMN duplicate_of TEXT",
         "ALTER TABLE sent_messages ADD COLUMN ooo_at TEXT",
+        "ALTER TABLE sent_messages ADD COLUMN campaign_id INTEGER",
         "CREATE TABLE IF NOT EXISTS email_carrier_counts (email TEXT PRIMARY KEY, carriers INTEGER NOT NULL DEFAULT 0, rebuilt_at TEXT)",
         """CREATE TABLE IF NOT EXISTS hold_deferrals(
             id INTEGER PRIMARY KEY AUTOINCREMENT, hold_key TEXT NOT NULL,
@@ -4051,17 +4053,17 @@ def classify_send_error(error: str) -> tuple[str, bool, int]:
 
 def record_accepted_send(conn, *, dot_number, template_id, sequence_id, step_order, recipient,
                          subject, body, provider_message_id, tracking_token="", sender_account_id=None,
-                         rfc_message_id="", body_hash="", created_at=None):
+                         rfc_message_id="", body_hash="", created_at=None, campaign_id=None):
     """Single persistence path for provider-accepted sends (spec 02.1): named fields make
     column/value mismatches structurally impossible. Every marketing path records acceptance
     through here so provider ID, account, body hash and timestamps are always complete."""
     return conn.execute(
         """INSERT INTO sent_messages(dot_number,template_id,sequence_id,step_order,recipient,subject,body,
-           provider_message_id,tracking_token,status,error,created_at,sender_account_id,rfc_message_id,body_hash)
-           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+           provider_message_id,tracking_token,status,error,created_at,sender_account_id,rfc_message_id,body_hash,campaign_id)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (dot_number, template_id, sequence_id, step_order, recipient, subject, body,
          provider_message_id, tracking_token, "sent", "", created_at or now_iso(),
-         sender_account_id, rfc_message_id or "", body_hash or ""),
+         sender_account_id, rfc_message_id or "", body_hash or "", campaign_id),
     )
 
 
@@ -4992,6 +4994,7 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     step_order=claim["step_order"], recipient=claim["recipient"], subject=final_subject,
                     body=final_body, provider_message_id=message_id, tracking_token=tracking_token,
                     sender_account_id=account_dict["id"], rfc_message_id=rfc_id, body_hash=body_hash, created_at=ts,
+                    campaign_id=int(claim["campaign_id"]) if "campaign_id" in claim.keys() and claim["campaign_id"] else None,
                 )
                 conn.execute(
                     "UPDATE send_queue SET status='sent',sent_message_id=?,error='',updated_at=? WHERE id=?",
@@ -9696,7 +9699,7 @@ def placement_probes_history(page: int = 1, page_size: int = 25, workspace: str 
 
 
 @router.get("/api/ses/analytics")
-def ses_analytics(period: str = "all", workspace: str = ""):
+def ses_analytics(period: str = "all", workspace: str = "", campaign: str = ""):
     since = _period_since(period)
     conn = connect()
     try:
@@ -9704,6 +9707,8 @@ def ses_analytics(period: str = "all", workspace: str = ""):
         # each workspace sees its own analytics. (the legacy honest-empty gate predates
         # row-level attribution on these surfaces.)
         aws_sql, aws_params = workspace_scope(conn, workspace)
+        _csql, _cparams = _campaign_scope(campaign)
+        aws_sql, aws_params = aws_sql + _csql, aws_params + _cparams
         sas_sql, sas_params = _sender_account_scope(workspace)
         per_template = rows(
             conn,
@@ -11837,6 +11842,26 @@ def workspace_scope(conn: sqlite3.Connection, workspace_param: str, column: str 
     return f" AND {column} IN ({placeholders})", ids
 
 
+def _campaign_scope(campaign_param: str) -> tuple[str, list]:
+    """Campaign-level filtering for analytics surfaces: returns (sql_fragment, params)
+    matching sent_messages rows attributed to one campaign. '' or 'all' -> no filtering.
+    The fragment uses the unqualified column deliberately — it composes only into queries
+    where sent_messages is the sole campaign_id-bearing table (same contract as
+    workspace_scope's sender_account_id). rows with NULL campaign_id predate attribution
+    and are excluded when filtering — an explicit campaign view shows only its own mail."""
+    cp = (campaign_param or "").strip()
+    if not cp or cp == "all":
+        return "", []
+    try:
+        cid = int(cp)
+    except Exception:
+        return "", []
+    if cid <= 0:
+        return "", []
+    return " AND campaign_id=?", [cid]
+
+
+
 def _sender_account_scope(workspace_param: str) -> tuple[str, list]:
     """scope sender_accounts enumeration by owning workspace — legacy ws1 includes
     unattributed (NULL workspace_id) accounts, the pre-workspace fleet."""
@@ -11885,12 +11910,14 @@ def workspace_replies_scope(conn: sqlite3.Connection, workspace_param: str, colu
     return f" AND lower({column}) IN ({ph})", emails
 
 @router.get("/api/ses/period-stats")
-def period_stats(period: str = "today", workspace: str = ""):
+def period_stats(period: str = "today", workspace: str = "", campaign: str = ""):
     conn = connect()
     try:
         if os.path.exists(_fmcsa_path_str()):
             ensure_fmcsa_attached(conn)
         ws_sql, ws_params = workspace_scope(conn, workspace)
+        _csql, _cparams = _campaign_scope(campaign)
+        ws_sql, ws_params = ws_sql + _csql, ws_params + _cparams
         offset_hours = round((datetime.now() - datetime.utcnow()).total_seconds() / 3600)
         def ct_midnight(d: date) -> str:
             return (datetime(d.year, d.month, d.day) - timedelta(hours=offset_hours)).isoformat(timespec="seconds") + "Z"
@@ -11926,6 +11953,7 @@ def period_stats(period: str = "today", workspace: str = ""):
         # opens/clicks counted by when they HAPPENED (a click today on a send from
         # yesterday still counts as today's activity), human opens only
         ws_sql2, ws_params2 = workspace_scope(conn, workspace)
+        ws_sql2, ws_params2 = ws_sql2 + _csql, ws_params2 + _cparams
         oc = conn.execute(
             """
             SELECT sum(case when opened_at is not null and opened_at>=? and opened_at<? and coalesce(bot_open,0)=0 then 1 else 0 end) opened,
@@ -12018,12 +12046,14 @@ def ab_test_endpoint(a: int, b: int, workspace: str = ""):
 
 
 @router.get("/api/ses/analytics-trend")
-def analytics_trend(days: int = 14, workspace: str = ""):
+def analytics_trend(days: int = 14, workspace: str = "", campaign: str = ""):
     """Per-day sending activity for dashboard charting plus all-time funnel totals.
     Opens/replies counted when they happened; human-only engagement."""
     conn = connect()
     try:
         ws_sql, ws_params = workspace_scope(conn, workspace)
+        _csql, _cparams = _campaign_scope(campaign)
+        ws_sql, ws_params = ws_sql + _csql, ws_params + _cparams
         rws, rwsp = workspace_replies_scope(conn, workspace)
         days = max(7, min(int(days or 14), 90))
         offset_hours = round((datetime.now() - datetime.utcnow()).total_seconds() / 3600)
@@ -12092,13 +12122,15 @@ def analytics_trend(days: int = 14, workspace: str = ""):
 
 
 @router.get("/api/ses/send-timing")
-def send_timing_analytics(workspace: str = ""):
+def send_timing_analytics(workspace: str = "", campaign: str = ""):
     """Human open/reply rates by send day-of-week and hour, recency-controlled:
     only sends older than 24h, only opens within 24h of send. This isolates
     send-timing effects from open-accumulation bias."""
     conn = connect()
     try:
         stws, stp = workspace_scope(conn, workspace)
+        _csql, _cparams = _campaign_scope(campaign)
+        stws, stp = stws + _csql, stp + _cparams
         rows = conn.execute(
             """SELECT cast(strftime('%w', created_at) as int) dow,
                       cast(strftime('%H', created_at) as int) hr,
@@ -12230,7 +12262,7 @@ def api_ab_stats():
 
 
 @router.get("/api/ses/analytics-by-status")
-def analytics_by_status(days: int = 30, workspace: str = ""):
+def analytics_by_status(days: int = 30, workspace: str = "", campaign: str = ""):
     conn = connect()
     try:
         if not os.path.exists(_fmcsa_path_str()):
@@ -12257,9 +12289,9 @@ def analytics_by_status(days: int = 30, workspace: str = ""):
                       sum(case when sm.complained_at is not null then 1 else 0 end) complaints,
                       sum(case when sm.replied_at is not null then 1 else 0 end) replies
                FROM sent_messages sm JOIN fmcsa.leads l ON l.dot_number = sm.dot_number
-               WHERE sm.status='sent' AND sm.created_at >= clockts(?)""" + workspace_scope(conn, workspace, "sm.sender_account_id")[0] + """
+               WHERE sm.status='sent' AND sm.created_at >= clockts(?)""" + workspace_scope(conn, workspace, "sm.sender_account_id")[0] + (" AND sm.campaign_id=?" if _campaign_scope(campaign)[0] else "") + """
                GROUP BY lower(coalesce(l.authority_status,''))""",
-            (cutoff, *workspace_scope(conn, workspace, "sm.sender_account_id")[1]),
+            (cutoff, *workspace_scope(conn, workspace, "sm.sender_account_id")[1], *_campaign_scope(campaign)[1]),
         ).fetchall():
             sends = int(r["sends"] or 0)
             sk = _status_key(r["st"])

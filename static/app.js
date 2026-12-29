@@ -148,12 +148,29 @@ function currentWorkspaceId() {
   return '';
 }
 
+function currentCampaignId() {
+  try {
+    var el = document.getElementById('wsSelect');
+    var v = (el && el.value) ? String(el.value) : '';
+    if (!v) {
+      try { v = localStorage.getItem('wsContext') || ''; } catch (e2) {}
+    }
+    var m = String(v).match(/:c(\d+)/);
+    if (m) return m[1];
+  } catch (e) {}
+  return '';
+}
+
 async function fetchJson(url, options) {
   try {
     var wid = currentWorkspaceId();
     var method = (options && options.method) ? String(options.method).toUpperCase() : 'GET';
     if (wid && method === 'GET' && url.charAt(0) === '/' && url.indexOf('/api/') === 0 && url.indexOf('workspace=') === -1) {
       url += (url.indexOf('?') >= 0 ? '&' : '?') + 'workspace=' + wid;
+    }
+    var cid = (typeof currentCampaignId === 'function') ? currentCampaignId() : '';
+    if (cid && method === 'GET' && url.charAt(0) === '/' && url.indexOf('/api/') === 0 && url.indexOf('campaign=') === -1) {
+      url += (url.indexOf('?') >= 0 ? '&' : '?') + 'campaign=' + cid;
     }
   } catch (e) {}
   const res = await fetch(url, options);
