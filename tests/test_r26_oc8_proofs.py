@@ -190,7 +190,6 @@ def test_workspace_scoping_enforced(tmp_path):
     assert "D1" in dots_all and "D2" in dots_all
 
 
-@pytest.mark.xfail(strict=True, reason="DEFECT app/ses.py:12130-12147 warm_leads_csv accepts workspace param but never applies workspace_scope; cross-workspace leak")
 def test_warm_leads_csv_respects_workspace_scoping(tmp_path):
     env = _build_env(tmp_path)
     db = _conn(env)

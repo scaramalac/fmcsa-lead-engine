@@ -12174,8 +12174,10 @@ def warm_leads_csv(workspace: str = ""):
             FROM sent_messages sm JOIN fmcsa.leads l ON l.dot_number=sm.dot_number
             WHERE sm.status='sent' AND sm.opened_at IS NOT NULL AND coalesce(sm.bot_open,0)=0 AND sm.replied_at IS NULL AND sm.bounced_at IS NULL
               AND NOT EXISTS (SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=sm.dot_number AND ol.status IN ('do_not_contact','not_interested','positive','signed','closed'))
+            """ + workspace_scope(conn, workspace, "sm.sender_account_id")[0] + """
             GROUP BY sm.dot_number ORDER BY total_opens DESC LIMIT 500
             """,
+            tuple(workspace_scope(conn, workspace, "sm.sender_account_id")[1]),
         )
     finally:
         conn.close()
