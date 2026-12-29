@@ -105,10 +105,6 @@ def test_content_ordering_deterministic_by_kind_step_content_id_regardless_of_in
     assert got2 == got1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="proven defect: content_endpoint does json.loads(subjects_json) with no guard; malformed JSON in one row raises and crashes the whole endpoint (500) instead of skipping/degrading that row",
-)
 def test_malformed_subjects_json_does_not_crash_endpoint_for_other_rows(env):
     client, db = env
     _seed_content(
