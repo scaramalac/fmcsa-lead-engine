@@ -133,6 +133,13 @@ def init_outreach_db() -> None:
                 value TEXT NOT NULL DEFAULT '',
                 updated_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS workspace_settings (
+                workspace_id INTEGER NOT NULL,
+                key TEXT NOT NULL,
+                value TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY(workspace_id, key)
+            );
             CREATE TABLE IF NOT EXISTS sent_messages (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 dot_number TEXT NOT NULL,
