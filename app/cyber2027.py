@@ -1032,3 +1032,57 @@ def autofill_scan_batch(conn: sqlite3.Connection, job_id: int, batch_size: int =
 def autofill_plan_counts_public(counts: dict[str, Any]) -> dict[str, Any]:
     """Strip internal bookkeeping keys before showing counts to operators."""
     return {k: v for k, v in (counts or {}).items() if not k.startswith("_")}
+
+
+def autofill_commit_batch(conn: sqlite3.Connection, job_id: int, batch_size: int = 200,
+                          on_date: date | None = None) -> dict[str, Any]:
+    """One batch of the autofill COMMIT scan: re-evaluates eligibility fresh (decisions at
+    commit time, never stale plan data) and enrolls eligible businesses with the job's
+    recorded blanket attestation. Idempotent through canonical-key dedupe inside
+    enroll_business — reprocessing a batch is safe by construction."""
+    job = conn.execute("SELECT * FROM cyber2027_autofill_job WHERE id=?", (int(job_id),)).fetchone()
+    if not job:
+        return {"ok": False, "error": "job not found"}
+    criteria = json.loads(job["criteria_json"] or "{}")
+    evidence = (criteria.get("permission_evidence") or "").strip()
+    if not evidence:
+        return {"ok": False, "error": "job carries no permission evidence — refusing to enroll"}
+    counts = json.loads(job["counts_json"] or "{}")
+    cursor = job["cursor_dot"] or ""
+    ts = datetime.now(UTC).isoformat()
+    try:
+        rows_batch = conn.execute(
+            """SELECT * FROM fmcsa.leads WHERE power_units >= 50 AND dot_number > ?
+               ORDER BY dot_number LIMIT ?""",
+            (cursor, int(batch_size)),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        conn.execute(
+            "UPDATE cyber2027_autofill_job SET status='failed', error=?, updated_at=? WHERE id=?",
+            ("registry unreadable", ts, int(job_id)),
+        )
+        conn.commit()
+        return {"ok": False, "error": "registry unreadable"}
+    for lead in rows_batch:
+        lead_d = dict(lead)
+        dot = str(lead_d.get("dot_number") or "")
+        counts["scanned"] = counts.get("scanned", 0) + 1
+        try:
+            out = enroll_business(conn, int(job["workspace_id"]), lead_d, evidence,
+                                  "autofill-batch", ts, on_date=on_date)
+            outcome = out.get("outcome") or "error"
+        except Exception as exc:
+            outcome = "error"
+            counts["errors"] = counts.get("errors", 0) + 1
+        if outcome in ("enrolled", "duplicate", "excluded", "held"):
+            counts[outcome] = counts.get(outcome, 0) + 1
+        cursor = dot
+    done = len(rows_batch) < int(batch_size)
+    ts2 = datetime.now(UTC).isoformat()
+    conn.execute(
+        """UPDATE cyber2027_autofill_job SET cursor_dot=?, counts_json=?, status=?, updated_at=?,
+           finished_at=? WHERE id=?""",
+        (cursor, json.dumps(counts), "completed" if done else "running", ts2, ts2 if done else "", int(job_id)),
+    )
+    conn.commit()
+    return {"ok": True, "done": done, "batch": len(rows_batch)}
