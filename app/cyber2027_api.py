@@ -637,3 +637,23 @@ async def autofill_commit_endpoint(request: Request):
         return {"job_id": int(job_id), "resumed": resumed}
     finally:
         conn.close()
+
+
+@router.get("/api/cyber2027/header-scoring-preview")
+def header_scoring_preview(request: Request):
+    """Private feature-flagged preview of the web-security HTTP header subscore.
+    Synthetic demonstration data only — no evidence collection exists yet. Accepts
+    no input: no URLs, no header uploads, no scores. Gated behind the explicit
+    cyber_header_preview settings flag; invisible without it. Workspace isolation
+    enforced through the same cyber-viewer path as every other cyber endpoint."""
+    conn = _conn()
+    try:
+        c27.ensure_cyber2027_schema(conn)
+        _enforce(conn, request, "viewer")
+        flag = conn.execute("SELECT value FROM settings WHERE key='cyber_header_preview'").fetchone()
+        if not flag or str(flag["value"] if isinstance(flag, sqlite3.Row) else flag[0]).strip() != "1":
+            raise HTTPException(status_code=404, detail="not found")
+        from app.cyber2027_scoring_preview import demonstration
+        return demonstration()
+    finally:
+        conn.close()

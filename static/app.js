@@ -5940,8 +5940,42 @@ function wireCyberAutofill() {
   if (cb && !cb.dataset.wired) { cb.dataset.wired = '1'; cb.onclick = () => cyberRunCommit().catch(e => showToast(e.message)); }
 }
 
+
+// feature-flagged private preview: web-security header subscore, synthetic evidence only.
+// invisible unless the server-side flag is on (404); one rendering truth — the server
+// already applied the em-dash rules, the client just displays rows verbatim.
+async function loadCyberHeaderPreview() {
+  const card = $('cyberHeaderPreviewCard');
+  const host = $('cyberHeaderPreview');
+  if (!card || !host) return;
+  const r = await fetch('/api/cyber2027/header-scoring-preview');
+  if (!r.ok) { card.style.display = 'none'; return; }
+  const d = await r.json();
+  card.style.display = '';
+  const escT = (s) => esc(String(s == null ? '' : s));
+  const scenHtml = Object.entries(d.scenarios || {}).map(([name, s]) => {
+    const rows = (s.rows || []).map(row =>
+      `<div class="bd-row"><span style="font-size:12px">${escT(row.title)}</span><span style="font-size:12px"><strong>${escT(row.display)}</strong><span class="muted">/${row.max}</span></span></div>` +
+      (row.decided ? '' : `<div class="bd-row"><span class="muted" style="font-size:11px;padding-left:8px">${escT(row.reason)}</span><span></span></div>`)
+    ).join('');
+    return `<div style="border:1px solid var(--border,#333);border-radius:8px;padding:10px;margin-bottom:10px">
+      <div class="bd-row"><strong>${escT(name)}</strong><strong style="font-size:18px">${escT(s.display)}</strong></div>
+      <div class="muted" style="font-size:11px;margin:2px 0 8px">${escT(s.reason)} · coverage ${s.coverage_pct}/100</div>
+      ${rows}
+    </div>`;
+  }).join('');
+  host.innerHTML =
+    `<div class="muted" style="font-size:11px;margin-bottom:8px">${escT((d.scenarios && d.scenarios.strong && d.scenarios.strong.caveat) || '')}</div>` +
+    scenHtml +
+    `<div style="border-top:1px solid var(--border,#333);padding-top:8px;margin-top:4px">
+      <div class="bd-row"><strong>Overall (draft guard demo)</strong><strong style="font-size:18px">${escT(d.overall_demo.display)}</strong></div>
+      <div class="muted" style="font-size:11px">${escT(d.overall_demo.reason)}</div>
+    </div>`;
+}
+
 async function loadCyberPanel() {
   wireCyberAutofill();
+  loadCyberHeaderPreview().catch(() => {});
   const r = await fetch('/api/cyber2027/panel');
   if (!r.ok) {
     const errEl = $('cyberBreakdown');
