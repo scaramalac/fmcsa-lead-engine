@@ -110,13 +110,15 @@ def real_enqueue(conn, row: dict[str, Any]) -> bool:
     if not acct:
         return False  # no verified sender for this workspace — hold everything
     ts = datetime.now(UTC).isoformat()
+    from app.ses import campaign_id_for_workspace
     cur = conn.execute(
-        """INSERT INTO send_queue(dot_number,recipient,subject,body,status,scheduled_at,attempts,error,created_at,updated_at,logical_id,sender_account_id,cyber2027_series_id)
-           SELECT ?,?,?,?,'pending',?,0,'',?,?,?,?,?
+        """INSERT INTO send_queue(dot_number,recipient,subject,body,status,scheduled_at,attempts,error,created_at,updated_at,logical_id,sender_account_id,cyber2027_series_id,campaign_id)
+           SELECT ?,?,?,?,'pending',?,0,'',?,?,?,?,?,?
            WHERE NOT EXISTS (SELECT 1 FROM send_queue sq WHERE sq.logical_id=? AND sq.status IN ('pending','processing','uncertain','sent'))
              AND NOT EXISTS (SELECT 1 FROM send_attempts sa WHERE sa.logical_id=? AND sa.outcome='accepted')""",
         (row["dot_number"], row["recipient"], row["subject"], row["body"], ts, ts, ts, row["logical_id"],
-         int(acct["id"] if isinstance(acct, sqlite3.Row) else acct[0]), row["series_id"], row["logical_id"], row["logical_id"]),
+         int(acct["id"] if isinstance(acct, sqlite3.Row) else acct[0]), row["series_id"],
+         campaign_id_for_workspace(conn, wsid), row["logical_id"], row["logical_id"]),
     )
     conn.commit()
     return cur.rowcount > 0

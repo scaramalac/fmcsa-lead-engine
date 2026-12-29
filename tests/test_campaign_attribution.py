@@ -58,3 +58,33 @@ def test_inactive_lower_id_does_not_shadow_active_higher():
 def test_missing_campaigns_table_degrades_to_null_not_crash():
     conn = sqlite3.connect(":memory:")  # no campaigns table at all
     assert campaign_id_for_sequence(conn, 2) is None
+
+
+def test_workspace_resolution_active_in_workspace():
+    from app.ses import campaign_id_for_workspace
+    conn = _conn()
+    conn.execute("ALTER TABLE campaigns ADD COLUMN workspace_id INTEGER")
+    conn.execute("INSERT INTO campaigns(name, sequence_id, active, workspace_id) VALUES('Cyber Camp', NULL, 1, 2)")
+    conn.execute("INSERT INTO campaigns(name, sequence_id, active, workspace_id) VALUES('Truck Camp', NULL, 1, 1)")
+    assert campaign_id_for_workspace(conn, 2) == 1
+    assert campaign_id_for_workspace(conn, 1) == 2
+
+
+def test_workspace_resolution_inactive_and_missing():
+    from app.ses import campaign_id_for_workspace
+    conn = _conn()
+    conn.execute("ALTER TABLE campaigns ADD COLUMN workspace_id INTEGER")
+    conn.execute("INSERT INTO campaigns(name, sequence_id, active, workspace_id) VALUES('Dormant', NULL, 0, 2)")
+    assert campaign_id_for_workspace(conn, 2) is None  # inactive never claims
+    assert campaign_id_for_workspace(conn, 99) is None  # unknown workspace honest null
+    assert campaign_id_for_workspace(conn, None) is None
+
+
+def test_workspace_resolution_never_crosses_workspaces():
+    """A campaign in workspace 1 must never claim workspace 2's mail — cross-tenant
+    attribution would corrupt per-campaign analytics worse than none."""
+    from app.ses import campaign_id_for_workspace
+    conn = _conn()
+    conn.execute("ALTER TABLE campaigns ADD COLUMN workspace_id INTEGER")
+    conn.execute("INSERT INTO campaigns(name, sequence_id, active, workspace_id) VALUES('Truck', NULL, 1, 1)")
+    assert campaign_id_for_workspace(conn, 2) is None

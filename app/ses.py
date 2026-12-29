@@ -3568,6 +3568,22 @@ def campaign_id_for_sequence(conn, sequence_id) -> int | None:
         return None
 
 
+def campaign_id_for_workspace(conn, workspace_id) -> int | None:
+    """Campaign attribution for workspace-scoped programs (cyber2027): the active campaign
+    belonging to the workspace, lowest id on ambiguity, NULL when none — same honesty rules
+    as campaign_id_for_sequence. Stan Dec 29: attribution must cover both campaigns."""
+    if not workspace_id:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT id FROM campaigns WHERE workspace_id=? AND active=1 ORDER BY id LIMIT 1",
+            (int(workspace_id),),
+        ).fetchone()
+        return int(row[0] if not hasattr(row, "keys") else row["id"]) if row else None
+    except Exception:
+        return None
+
+
 def logical_step_id(dot_number: str, sequence_id, step_order) -> str:
     """Release audit 1 — durable logical message identity for sequence steps: the intended step
     within a specific enrollment (dot+sequence) and recipient. ONE identity shared by the worker,
