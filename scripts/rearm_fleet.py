@@ -25,17 +25,26 @@ def write(path, text):
 
 
 def main():
+    # parallel-fire: each send blocks minutes on the response-read while the worker
+    # generates, so a serial loop takes over an hour for 20 workers. delivery happens
+    # in the first seconds — threads make the whole rearm a single slowest-worker wait.
+    import threading
+    jobs = []
     for worker, card in STRAGGLERS.items():
         f = f"nudge-{worker}.txt"
         write(f, f"Resume now. Your lane instructions are in the file {card} in this directory - read the file and execute it exactly. If the file is missing or your lane is already complete, reply with status only.")
-        send(worker, f)
-        time.sleep(1)
+        jobs.append((worker, f))
     for n in R26:
         worker = f"OC-{n}"
         f = f"nudge-oc{n}.txt"
         write(f, f"New assignment round-26. Fetch your lane card NOW with: curl -sL https://raw.githubusercontent.com/scaramalac/fmcsa-lead-engine/master/docs/coordination/lanes/r26-oc{n}.md - and execute it exactly. Work in the fmcsa-lead-engine repo. Branch qwen/oc{n}-r26-proofs from current origin/master. Push when green, do not create a PR.")
-        send(worker, f)
-        time.sleep(1)
+        jobs.append((worker, f))
+    threads = [threading.Thread(target=send, args=(w, f), daemon=True) for w, f in jobs]
+    for t in threads:
+        t.start()
+        time.sleep(0.3)  # gentle on the server accept queue
+    for t in threads:
+        t.join()
     print("fleet rearm complete", flush=True)
 
 
