@@ -4118,12 +4118,22 @@ def first_touch_share(conn) -> float:
         share = float(raw if raw not in (None, "") else "0.5")
     except Exception:
         share = 0.5
+    import math
+    if not math.isfinite(share):
+        # nan/inf parse as floats but bypass min/max clamping through IEEE comparison
+        # semantics — a malformed non-finite setting must mean the default, never an
+        # accidental extreme (OC-5 round-23 review)
+        share = 0.5
     return max(0.0, min(1.0, share))
 
 
 def _claim_ordered(conn, ts_now: str, day_start: str, day_end: str, has_link: bool, first_touch_only: bool) -> int | None:
-    ft_filter = "AND step_order=1" if first_touch_only else ""
+    # first-touch means coalesce(step_order,1)<=1 everywhere in this codebase (step_order 0
+    # and NULL are first-touch in the dispatch guards and analytics) — the share mechanism
+    # uses the same definition. SQL functions cannot be table-alias-qualified, so the filter
+    # is spelled out per branch rather than string-substituted.
     if not has_link:
+        ft_filter = "AND coalesce(step_order,1)<=1" if first_touch_only else ""
         row = conn.execute(
             f"""SELECT id FROM send_queue
                WHERE status='pending' AND scheduled_at<=? {ft_filter}
@@ -4131,11 +4141,12 @@ def _claim_ordered(conn, ts_now: str, day_start: str, day_end: str, has_link: bo
             (ts_now,),
         ).fetchone()
         return int(row["id"]) if row else None
+    ft_filter = "AND coalesce(sq.step_order,1)<=1" if first_touch_only else ""
     row = conn.execute(
         f"""
         SELECT sq.id FROM send_queue sq
         LEFT JOIN campaign_workspace_link l ON l.campaign_id = sq.campaign_id
-        WHERE sq.status='pending' AND sq.scheduled_at<=? {ft_filter.replace('AND', 'AND sq.')}
+        WHERE sq.status='pending' AND sq.scheduled_at<=? {ft_filter}
         ORDER BY
           COALESCE((SELECT count(*) FROM send_queue s2
                     LEFT JOIN campaign_workspace_link l2 ON l2.campaign_id = s2.campaign_id
@@ -4171,7 +4182,7 @@ def next_claimable_id(conn, ts_now: str) -> int | None:
     share = first_touch_share(conn)
     if share > 0:
         stat = conn.execute(
-            "SELECT count(*) total, sum(case when step_order=1 then 1 else 0 end) ft FROM send_queue WHERE status='sent' AND updated_at>=? AND updated_at<?",
+            "SELECT count(*) total, sum(case when coalesce(step_order,1)<=1 then 1 else 0 end) ft FROM send_queue WHERE status='sent' AND updated_at>=? AND updated_at<?",
             (day_start, day_end),
         ).fetchone()
         total = int((stat["total"] if stat else 0) or 0)

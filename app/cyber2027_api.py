@@ -192,11 +192,22 @@ def content_endpoint(request: Request):
             "SELECT content_id, kind, arm, step, subjects_json, body, internal_note FROM cyber2027_content WHERE program_key=? ORDER BY kind, step, content_id",
             (c27.PROGRAM_KEY,),
         ).fetchall()
-        return {"records": [{
-            "content_id": r["content_id"], "kind": r["kind"], "arm": r["arm"], "step": r["step"],
-            "subjects": json.loads(r["subjects_json"] or "[]"), "body": r["body"],
-            "internal_note": r["internal_note"] or "",
-        } for r in rows]}
+        out = []
+        for r in rows:
+            try:
+                subjects = json.loads(r["subjects_json"] or "[]")
+                if not isinstance(subjects, list):
+                    subjects = []
+            except Exception:
+                # one corrupted row must never kill the whole copy viewer — degrade that
+                # row's subjects honestly rather than 500 the endpoint (OC-7 round-23 finding)
+                subjects = []
+            out.append({
+                "content_id": r["content_id"], "kind": r["kind"], "arm": r["arm"], "step": r["step"],
+                "subjects": subjects, "body": r["body"],
+                "internal_note": r["internal_note"] or "",
+            })
+        return {"records": out}
     finally:
         conn.close()
 

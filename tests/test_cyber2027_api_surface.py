@@ -288,3 +288,31 @@ def test_content_endpoint_empty_before_import(env):
     r = client.get("/api/cyber2027/content")
     assert r.status_code == 200
     assert r.json()["records"] == []
+
+
+def test_content_endpoint_survives_corrupted_subjects_json(env):
+    """OC-7 round-23 finding: one row with malformed subjects_json must not 500 the whole
+    copy viewer — the row degrades to empty subjects, other rows serve normally."""
+    client, db_path = env
+    import sqlite3 as sq
+    conn = sq.connect(db_path)
+    conn.row_factory = sq.Row
+    from app import cyber2027 as c27
+    c27.ensure_cyber2027_schema(conn)
+    conn.execute(
+        "INSERT INTO cyber2027_content(program_key, content_id, kind, arm, step, subjects_json, body, internal_note, sha256, created_at)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (c27.PROGRAM_KEY, "BROKEN", "intro", "A", 1, "not-json{{{", "body", "", "sha", "2026-12-28T00:00:00Z"),
+    )
+    conn.execute(
+        "INSERT INTO cyber2027_content(program_key, content_id, kind, arm, step, subjects_json, body, internal_note, sha256, created_at)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (c27.PROGRAM_KEY, "HEALTHY", "intro", "A", 2, '["fine"]', "body2", "", "sha", "2026-12-28T00:00:00Z"),
+    )
+    conn.commit()
+    conn.close()
+    r = client.get("/api/cyber2027/content")
+    assert r.status_code == 200, "one corrupted row must never crash the endpoint"
+    recs = {x["content_id"]: x for x in r.json()["records"]}
+    assert recs["BROKEN"]["subjects"] == []
+    assert recs["HEALTHY"]["subjects"] == ["fine"]

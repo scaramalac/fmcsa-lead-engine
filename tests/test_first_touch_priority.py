@@ -133,3 +133,52 @@ def test_no_first_touch_pending_anywhere_falls_through(qseed):
     fu_row = _qrow(db, "followup-due", 101, step_order=4)
     db.commit()
     assert s.next_claimable_id(db, _now_z()) == fu_row
+
+
+def test_step_order_zero_counts_as_first_touch(qseed):
+    """OC-5 round-23 finding: the rest of the codebase treats coalesce(step_order,1)<=1 as
+    first-touch — step_order 0 rows must get the same preference and ratio credit as 1."""
+    s, db = qseed
+    _seed_link(db, 101, 10)
+    for i in range(6):
+        _qrow(db, f"fu{i}", 101, status="sent", step_order=3, updated=_now_z())
+    ft0 = _qrow(db, "new-lead-step0", 101, step_order=0)
+    fu_row = _qrow(db, "followup-due", 101, step_order=4)
+    db.commit()
+    assert s.next_claimable_id(db, _now_z()) == ft0, "step_order=0 rows are first-touch everywhere else in the codebase — they must be preferred under deficit"
+    # and ratio credit: a sent step-0 row counts toward the first-touch share
+    db.execute("UPDATE send_queue SET status='sent', updated_at=? WHERE id=?", (_now_z(), ft0))
+    db.commit()
+    # 1 first-touch (step 0) of 7 total — below 0.5, still deficit; but now seed more ft-0 sends to meet share
+    for i in range(5):
+        _qrow(db, f"ftx{i}", 101, status="sent", step_order=0, updated=_now_z())
+    db.commit()
+    ft_row = _qrow(db, "new-lead-2", 101, step_order=1)
+    fu2 = _qrow(db, "followup-due-2", 101, step_order=4)
+    db.commit()
+    # 6 first-touch (step 0) of 12 total = exactly 0.5 — share met, legacy ordering resumes:
+    # a follow-up (either due step-4 row) is picked over the pending first-touch
+    picked = s.next_claimable_id(db, _now_z())
+    assert picked in (fu_row, fu2) and picked != ft_row, "sent step_order=0 rows must count in the share numerator — 6 of 12 first-touch meets the share, legacy ordering resumes"
+
+
+def test_nan_share_falls_back_to_default(qseed):
+    """OC-5 round-23 finding: float('nan')/inf parse successfully and bypass min/max clamping
+    through IEEE semantics — a non-finite setting must mean the default 0.5, never an extreme."""
+    s, db = qseed
+    for bad in ("nan", "inf", "-inf", "NaN"):
+        db.execute("DELETE FROM settings WHERE key='first_touch_share'")
+        db.execute("INSERT INTO settings(key,value,updated_at) VALUES('first_touch_share',?,'2001-01-01T00:00:00Z')", (bad,))
+        db.commit()
+        share = s.first_touch_share(db)
+        assert share == 0.5, f"{bad}: non-finite or malformed share must fall back to 0.5, got {share}"
+    # sanity: normal values still pass through the clamp
+    db.execute("UPDATE settings SET value='0.9' WHERE key='first_touch_share'")
+    db.commit()
+    assert s.first_touch_share(db) == 0.9
+    db.execute("UPDATE settings SET value='5' WHERE key='first_touch_share'")
+    db.commit()
+    assert s.first_touch_share(db) == 1.0
+    db.execute("UPDATE settings SET value='-2' WHERE key='first_touch_share'")
+    db.commit()
+    assert s.first_touch_share(db) == 0.0
