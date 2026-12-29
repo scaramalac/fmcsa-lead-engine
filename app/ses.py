@@ -7912,6 +7912,26 @@ def poll_inbox_endpoint():
 
 
 def perform_unsubscribe(token: str, kind: str = "confirmed") -> str:
+    """Retry wrapper: an opt-out is a compliance-critical write and must survive transient
+    database lock contention. Production incident Dec 29: during morning send-batch write
+    pressure, unsubscribe POSTs failed with 'database is locked' after the 15s busy timeout
+    and nothing was recorded. The whole transaction is atomic and idempotent (INSERT OR
+    IGNORE throughout), so retrying the unit of work on a fresh connection is safe; a
+    mid-transaction lock failure leaves no partial state behind."""
+    delay = 0.5
+    for attempt in range(4):
+        try:
+            return _perform_unsubscribe_once(token, kind)
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc).lower() or attempt == 3:
+                raise
+            print(f"UNSUB RETRY: database locked on attempt {attempt + 1}, retrying in {delay}s", flush=True)
+            time.sleep(delay)
+            delay *= 3
+    return ""  # unreachable — loop either returns or raises
+
+
+def _perform_unsubscribe_once(token: str, kind: str = "confirmed") -> str:
     """Suppress the individual recipient only. Stan's Dec 22 decision point 10: an individual
     unsubscribe ordinarily suppresses the individual recipient — never the whole domain.
     Intentional organization-wide opt-outs are preserved as existing records; nothing here
