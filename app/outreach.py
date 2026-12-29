@@ -2047,6 +2047,22 @@ def create_broadcast(request: Request, payload: dict):
         conn.execute(
             "CREATE TABLE IF NOT EXISTS broadcasts(id INTEGER PRIMARY KEY AUTOINCREMENT, template_id INTEGER, audience TEXT, tag TEXT, recipients INTEGER, created_at TEXT)"
         )
+        try:
+            conn.execute("ALTER TABLE broadcasts ADD COLUMN campaign_id INTEGER")
+        except Exception:
+            pass
+        # approved item 4b (Dec 29): broadcasts opt into campaign attribution via the picker.
+        # absent/None stays honestly unattributed; an explicit id must reference an ACTIVE
+        # campaign — attributing mail to a campaign that does not exist or is retired would
+        # corrupt analytics silently.
+        campaign_id = payload.get("campaign_id")
+        if campaign_id in ("", 0, "0"):
+            campaign_id = None
+        if campaign_id is not None:
+            crow = conn.execute("SELECT id FROM campaigns WHERE id=? AND active=1", (int(campaign_id),)).fetchone()
+            if not crow:
+                raise HTTPException(status_code=422, detail="campaign_id must reference an active campaign")
+            campaign_id = int(campaign_id)
         template = conn.execute("SELECT * FROM templates WHERE id=? AND active=1", (int(template_id),)).fetchone()
         if not template:
             raise HTTPException(status_code=404, detail="template not found or inactive")
@@ -2108,19 +2124,19 @@ def create_broadcast(request: Request, payload: dict):
             # atomic identity-guarded insert — no separate prior-check race; a re-queued identical
             # broadcast dedupes, a genuinely different template passes as a legitimate later message
             cur = conn.execute(
-                """INSERT INTO send_queue(dot_number,template_id,sequence_id,step_order,recipient,subject,body,scheduled_at,status,created_at,updated_at,logical_id)
-                   SELECT ?,?,?,?,?,?,?,?,?,?,?,?
+                """INSERT INTO send_queue(dot_number,template_id,sequence_id,step_order,recipient,subject,body,scheduled_at,status,created_at,updated_at,logical_id,campaign_id)
+                   SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?
                    WHERE NOT EXISTS (SELECT 1 FROM send_queue sq WHERE sq.logical_id=? AND sq.status IN ('pending','processing','uncertain'))
                      AND NOT EXISTS (SELECT 1 FROM send_attempts sa WHERE sa.logical_id=? AND (sa.outcome='accepted' OR sa.finished_at IS NULL))""",
-                (dot, template_id, None, 98, em, subject, body, ts, "pending", ts, ts, _lb, _lb, _lb),
+                (dot, template_id, None, 98, em, subject, body, ts, "pending", ts, ts, _lb, campaign_id, _lb, _lb),
             )
             if cur.rowcount and cur.rowcount > 0:
                 queued += 1
             else:
                 skipped += 1
         conn.execute(
-            "INSERT INTO broadcasts(template_id,audience,tag,recipients,created_at) VALUES(?,?,?,?,?)",
-            (template_id, audience, tag_filter, queued, ts),
+            "INSERT INTO broadcasts(template_id,audience,tag,recipients,created_at,campaign_id) VALUES(?,?,?,?,?,?)",
+            (template_id, audience, tag_filter, queued, ts, campaign_id),
         )
         conn.execute(
             "INSERT INTO outreach_events(dot_number,event_type,channel,notes,created_at) VALUES(?,?,?,?,?)",
