@@ -2286,12 +2286,56 @@ async function renderSettingsWorkspaceContext() {
     + '<div style="font-size:12px;margin-top:6px">Postal identity: '
     + (postal ? esc(postal) : '<span style="color:#b45309">not configured — the global fallback applies to this workspace\'s mail</span>')
     + '</div>'
-    + '<div style="font-size:12px;margin-top:2px">Signature block: ' + (sig ? 'configured' : '<span class="muted">none</span>') + '</div></div>'
+    + '<div style="font-size:12px;margin-top:2px">Signature block: ' + (sig ? 'configured' : '<span class="muted">none</span>') + '</div>'
+    + '<div style="font-size:12px;margin-top:8px;border-top:1px solid var(--border,#333);padding-top:8px">'
+    + 'Send hours override: <input id="wsWinStart" type="time" style="width:90px;font-size:12px" aria-label="Workspace window start"> &ndash; '
+    + '<input id="wsWinEnd" type="time" style="width:90px;font-size:12px" aria-label="Workspace window end"> '
+    + '<button class="button secondary" id="wsWinSave" style="padding:1px 8px;font-size:11px">save</button> '
+    + '<button class="button secondary" id="wsWinClear" style="padding:1px 8px;font-size:11px">clear override</button>'
+    + '<div class="muted" style="font-size:11px;margin-top:2px" id="wsWinNote">loading&hellip;</div>'
+    + '</div></div>'
     + '<button class="button secondary" id="settingsWsBrandBtn" style="white-space:nowrap">Edit brand identity</button>'
     + '</div>';
   hdr.insertAdjacentElement('afterend', card);
   const btn = $('settingsWsBrandBtn');
   if (btn) btn.onclick = () => window._wsBrandEdit(ws.id);
+  // send-hours override editor — loads effective/override state, writes through the admin-only API
+  (async () => {
+    const note = $('wsWinNote');
+    try {
+      const r = await fetch('/api/ses/workspace-settings/' + ws.id);
+      if (!r.ok) { if (note) note.textContent = 'override state unavailable (' + r.status + ')'; return; }
+      const data = await r.json();
+      const ov = data.overrides || {};
+      const eff = data.effective || {};
+      const gs = $('wsWinStart'), ge = $('wsWinEnd');
+      if (gs) gs.value = ov.send_window_start || '';
+      if (ge) ge.value = ov.send_window_end || '';
+      if (note) note.textContent = (ov.send_window_start || ov.send_window_end)
+        ? 'override active: ' + (ov.send_window_start || '?') + ' - ' + (ov.send_window_end || '?') + ' for this workspace only'
+        : 'no override — the global window applies (' + (eff.send_window_start || '?') + ' - ' + (eff.send_window_end || '?') + ')';
+      const save = $('wsWinSave');
+      if (save) save.onclick = async () => {
+        const payload = {};
+        if (($('wsWinStart') || {}).value) payload.send_window_start = $('wsWinStart').value;
+        if (($('wsWinEnd') || {}).value) payload.send_window_end = $('wsWinEnd').value;
+        if (!Object.keys(payload).length) { if (note) note.textContent = 'set at least one time — or use clear override'; return; }
+        const wr = await fetch('/api/ses/workspace-settings/' + ws.id, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+        });
+        if (note) note.textContent = wr.ok ? 'saved — takes effect on the next dispatch pass' : 'save rejected (' + wr.status + ') — primary admin only';
+        if (wr.ok) renderSettingsWorkspaceContext();
+      };
+      const clr = $('wsWinClear');
+      if (clr) clr.onclick = async () => {
+        const wr = await fetch('/api/ses/workspace-settings/' + ws.id, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ send_window_start: null, send_window_end: null }),
+        });
+        if (wr.ok) { renderSettingsWorkspaceContext(); } else if (note) note.textContent = 'clear rejected (' + wr.status + ')';
+      };
+    } catch (e) { if (note) note.textContent = 'override state unavailable'; }
+  })();
   // everything below this point is shared infrastructure — label it honestly
   const grid = view.querySelector('.template-grid');
   if (grid) {
@@ -5797,7 +5841,81 @@ window._wsSendingToggle = async function(campaignId, enable) {
 };
 
 
+
+// ---- cyber autofill: plan scan + commit UI ----
+async function cyberRunPlan() {
+  const st = $('cyberPlanStatus'), res = $('cyberPlanResults');
+  if (st) st.textContent = 'scanning the registry…';
+  const r = await fetch('/api/cyber2027/autofill/plan', { method: 'POST' });
+  if (!r.ok) { if (st) st.textContent = 'scan failed to start (' + r.status + ')'; return; }
+  const { job_id } = await r.json();
+  for (let i = 0; i < 240; i++) {
+    await new Promise(res2 => setTimeout(res2, 2000));
+    const jr = await fetch('/api/cyber2027/autofill/jobs/' + job_id);
+    if (!jr.ok) continue;
+    const j = await jr.json();
+    const c = j.counts || {};
+    if (st) st.textContent = j.status === 'running'
+      ? 'scanning… ' + (c.scanned || 0) + ' carriers evaluated'
+      : '';
+    if (j.status === 'completed' || j.status === 'failed') {
+      if (j.status === 'failed') { if (st) st.textContent = 'scan failed: ' + (j.error || 'unknown'); return; }
+      const rows = [['eligible — would enroll', c.eligible || 0], ['excluded', c.excluded || 0], ['held for review', c.held || 0],
+                    ['already enrolled', c.already_enrolled_duplicate || 0], ['multi-DOT collapsed', c.multi_dot_collapsed || 0], ['total scanned', c.scanned || 0]];
+      if (res) res.innerHTML = rows.map(([k, v]) => '<div class="bd-row"><span>' + k + '</span><strong>' + v + '</strong></div>').join('');
+      const box = $('cyberCommitBox');
+      if (box) box.style.display = (c.eligible || 0) > 0 ? '' : 'none';
+      return;
+    }
+  }
+  if (st) st.textContent = 'scan still running — reload the panel to check again';
+}
+
+async function cyberRunCommit() {
+  const ev = ($('cyberCommitEvidence') || {}).value || '';
+  const st = $('cyberCommitStatus');
+  if (ev.trim().length < 10) { if (st) st.textContent = 'attestation too short — write the real basis'; return; }
+  const btn = $('cyberCommitBtn');
+  if (btn) btn.disabled = true;
+  const r = await fetch('/api/cyber2027/autofill/commit', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ permission_evidence: ev.trim(), confirm: true }),
+  });
+  if (!r.ok) {
+    if (st) st.textContent = 'commit rejected (' + r.status + ')';
+    if (btn) btn.disabled = false;
+    return;
+  }
+  const { job_id } = await r.json();
+  for (let i = 0; i < 600; i++) {
+    await new Promise(res2 => setTimeout(res2, 2000));
+    const jr = await fetch('/api/cyber2027/autofill/jobs/' + job_id);
+    if (!jr.ok) continue;
+    const j = await jr.json();
+    const c = j.counts || {};
+    if (st) st.textContent = j.status === 'running'
+      ? 'enrolling… ' + (c.enrolled || 0) + ' enrolled of ' + (c.scanned || 0) + ' scanned'
+      : j.status === 'completed'
+        ? 'done — ' + (c.enrolled || 0) + ' enrolled, ' + (c.duplicate || 0) + ' already present, ' + (c.excluded || 0) + ' excluded, ' + (c.held || 0) + ' held'
+        : 'commit failed: ' + (j.error || 'unknown');
+    if (j.status !== 'running') {
+      if (j.status === 'completed') loadCyberPanel().catch(() => {});
+      return;
+    }
+  }
+}
+
+function wireCyberAutofill() {
+  const pb = $('cyberPlanBtn');
+  if (pb && !pb.dataset.wired) { pb.dataset.wired = '1'; pb.onclick = () => cyberRunPlan().catch(e => showToast(e.message)); }
+  const cb = $('cyberCommitBtn');
+  const cf = $('cyberCommitConfirm');
+  if (cf && !cf.dataset.wired) { cf.dataset.wired = '1'; cf.onchange = () => { if (cb) cb.disabled = !cf.checked; }; }
+  if (cb && !cb.dataset.wired) { cb.dataset.wired = '1'; cb.onclick = () => cyberRunCommit().catch(e => showToast(e.message)); }
+}
+
 async function loadCyberPanel() {
+  wireCyberAutofill();
   const r = await fetch('/api/cyber2027/panel');
   if (!r.ok) {
     const errEl = $('cyberBreakdown');

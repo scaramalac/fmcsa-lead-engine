@@ -441,3 +441,169 @@ def pause_endpoint(payload: dict[str, Any], request: Request):
         return {"ok": True, "program_paused": paused, "recorded_by": email}
     finally:
         conn.close()
+
+
+# ---------------------------------------------------------------------------
+# autofill plan — read-only mass-eligibility scan over the registry.
+# The plan phase NEVER enrolls anything; commit is a separate approval-gated surface.
+# ---------------------------------------------------------------------------
+
+def _run_plan_job(job_id: int) -> None:
+    """Background driver: own connection (sqlite connections are thread-bound), batch loop
+    until done or failed. A crash leaves the job row in 'running' — the next plan request
+    can resume it because the cursor is batch-persisted."""
+    conn = _conn()
+    try:
+        from app.ses import ensure_fmcsa_attached
+        ensure_fmcsa_attached(conn)
+        for _ in range(400):  # 400 batches x 500 = 200k scan ceiling — generous over registry size
+            out = c27.autofill_scan_batch(conn, job_id, batch_size=500)
+            if not out.get("ok") or out.get("done"):
+                return
+    except Exception as exc:
+        try:
+            conn.execute(
+                "UPDATE cyber2027_autofill_job SET status='failed', error=?, updated_at=? WHERE id=?",
+                (str(exc)[:300], datetime.now(UTC).isoformat(), int(job_id)),
+            )
+            conn.commit()
+        except Exception:
+            pass
+    finally:
+        conn.close()
+
+
+@router.post("/api/cyber2027/autofill/plan")
+def autofill_plan_endpoint(request: Request):
+    """Start (or resume) a read-only mass-eligibility scan. Idempotent per caller key:
+    the same idempotency_key returns the existing job instead of duplicating the scan."""
+    conn = _conn()
+    try:
+        email, wsid = _enforce(conn, request, "analyst")
+        c27.ensure_cyber2027_schema(conn)
+        from app.ses import ensure_fmcsa_attached
+        if not ensure_fmcsa_attached(conn):
+            raise HTTPException(status_code=503, detail="registry unavailable — cannot scan")
+        idem = request.headers.get("x-idempotency-key") or ""
+        if idem:
+            existing = conn.execute(
+                "SELECT id FROM cyber2027_autofill_job WHERE workspace_id=? AND idempotency_key=? AND mode='plan' ORDER BY id DESC LIMIT 1",
+                (wsid, idem),
+            ).fetchone()
+            if existing:
+                return {"job_id": existing["id"], "resumed": True}
+        # one live plan per workspace — a running job is resumed, never duplicated
+        running = conn.execute(
+            "SELECT id FROM cyber2027_autofill_job WHERE workspace_id=? AND mode='plan' AND status='running' ORDER BY id DESC LIMIT 1",
+            (wsid,),
+        ).fetchone()
+        if running:
+            job_id = running["id"]
+        else:
+            ts = datetime.now(UTC).isoformat()
+            cur = conn.execute(
+                """INSERT INTO cyber2027_autofill_job(workspace_id, idempotency_key, mode, status, actor, created_at, updated_at)
+                   VALUES(?,?,'plan','running',?,?,?)""",
+                (wsid, idem or "", email or "", ts, ts),
+            )
+            conn.commit()
+            job_id = cur.lastrowid
+        import threading
+        threading.Thread(target=_run_plan_job, args=(int(job_id),), daemon=True).start()
+        return {"job_id": int(job_id), "resumed": bool(running)}
+    finally:
+        conn.close()
+
+
+@router.get("/api/cyber2027/autofill/jobs/{job_id}")
+def autofill_job_status(job_id: int, request: Request):
+    conn = _conn()
+    try:
+        email, wsid = _enforce(conn, request, "analyst")
+        c27.ensure_cyber2027_schema(conn)
+        job = conn.execute(
+            "SELECT * FROM cyber2027_autofill_job WHERE id=? AND workspace_id=?",
+            (int(job_id), wsid),
+        ).fetchone()
+        if not job:
+            raise HTTPException(status_code=404, detail="job not found in this workspace")
+        counts = json.loads(job["counts_json"] or "{}")
+        return {
+            "job_id": job["id"], "status": job["status"], "mode": job["mode"],
+            "counts": c27.autofill_plan_counts_public(counts),
+            "samples": json.loads(job["samples_json"] or "{}"),
+            "error": job["error"] or "", "actor": job["actor"] or "",
+            "created_at": job["created_at"], "finished_at": job["finished_at"] or "",
+        }
+    finally:
+        conn.close()
+
+
+def _run_commit_job(job_id: int) -> None:
+    conn = _conn()
+    try:
+        from app.ses import ensure_fmcsa_attached
+        ensure_fmcsa_attached(conn)
+        for _ in range(1000):  # 1000 x 200 = 200k ceiling, generous over registry size
+            out = c27.autofill_commit_batch(conn, job_id, batch_size=200)
+            if not out.get("ok") or out.get("done"):
+                return
+    except Exception as exc:
+        try:
+            conn.execute(
+                "UPDATE cyber2027_autofill_job SET status='failed', error=?, updated_at=? WHERE id=?",
+                (str(exc)[:300], datetime.now(UTC).isoformat(), int(job_id)),
+            )
+            conn.commit()
+        except Exception:
+            pass
+    finally:
+        conn.close()
+
+
+@router.post("/api/cyber2027/autofill/commit")
+async def autofill_commit_endpoint(request: Request):
+    """Mass-enroll the eligible 50+ shortlist with one operator-entered blanket attestation
+    (Stan-approved commit model, 2026-12-28). The same evidence string is recorded on every
+    business row it creates — the per-business audit trail is honest about what it is:
+    one batch attestation, not per-business permission. Fresh eligibility re-evaluation at
+    commit time; enrollment dedupe makes the batch restartable and repeat-safe.
+    campaign_manager+ only, evidence required, explicit confirm required."""
+    conn = _conn()
+    try:
+        email, wsid = _enforce(conn, request, "campaign_manager")
+        c27.ensure_cyber2027_schema(conn)
+        from app.ses import ensure_fmcsa_attached
+        if not ensure_fmcsa_attached(conn):
+            raise HTTPException(status_code=503, detail="registry unavailable — cannot enroll")
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+        evidence = (payload.get("permission_evidence") or "").strip()
+        if len(evidence) < 10:
+            raise HTTPException(status_code=400, detail="permission_evidence is required — the blanket attestation recorded on every enrolled business (min 10 chars)")
+        if payload.get("confirm") is not True:
+            raise HTTPException(status_code=400, detail="confirm must be exactly true — mass enrollment is a deliberate act")
+        running = conn.execute(
+            "SELECT id FROM cyber2027_autofill_job WHERE workspace_id=? AND mode='commit' AND status='running' ORDER BY id DESC LIMIT 1",
+            (wsid,),
+        ).fetchone()
+        if running:
+            job_id = running["id"]
+            resumed = True
+        else:
+            ts = datetime.now(UTC).isoformat()
+            cur = conn.execute(
+                """INSERT INTO cyber2027_autofill_job(workspace_id, idempotency_key, mode, status, criteria_json, actor, created_at, updated_at)
+                   VALUES(?,?,'commit','running',?,?,?,?)""",
+                (wsid, "", json.dumps({"permission_evidence": evidence}), email or "", ts, ts),
+            )
+            conn.commit()
+            job_id = cur.lastrowid
+            resumed = False
+        import threading
+        threading.Thread(target=_run_commit_job, args=(int(job_id),), daemon=True).start()
+        return {"job_id": int(job_id), "resumed": resumed}
+    finally:
+        conn.close()
