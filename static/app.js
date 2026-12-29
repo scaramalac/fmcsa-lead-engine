@@ -2286,12 +2286,56 @@ async function renderSettingsWorkspaceContext() {
     + '<div style="font-size:12px;margin-top:6px">Postal identity: '
     + (postal ? esc(postal) : '<span style="color:#b45309">not configured — the global fallback applies to this workspace\'s mail</span>')
     + '</div>'
-    + '<div style="font-size:12px;margin-top:2px">Signature block: ' + (sig ? 'configured' : '<span class="muted">none</span>') + '</div></div>'
+    + '<div style="font-size:12px;margin-top:2px">Signature block: ' + (sig ? 'configured' : '<span class="muted">none</span>') + '</div>'
+    + '<div style="font-size:12px;margin-top:8px;border-top:1px solid var(--border,#333);padding-top:8px">'
+    + 'Send hours override: <input id="wsWinStart" type="time" style="width:90px;font-size:12px" aria-label="Workspace window start"> &ndash; '
+    + '<input id="wsWinEnd" type="time" style="width:90px;font-size:12px" aria-label="Workspace window end"> '
+    + '<button class="button secondary" id="wsWinSave" style="padding:1px 8px;font-size:11px">save</button> '
+    + '<button class="button secondary" id="wsWinClear" style="padding:1px 8px;font-size:11px">clear override</button>'
+    + '<div class="muted" style="font-size:11px;margin-top:2px" id="wsWinNote">loading&hellip;</div>'
+    + '</div></div>'
     + '<button class="button secondary" id="settingsWsBrandBtn" style="white-space:nowrap">Edit brand identity</button>'
     + '</div>';
   hdr.insertAdjacentElement('afterend', card);
   const btn = $('settingsWsBrandBtn');
   if (btn) btn.onclick = () => window._wsBrandEdit(ws.id);
+  // send-hours override editor — loads effective/override state, writes through the admin-only API
+  (async () => {
+    const note = $('wsWinNote');
+    try {
+      const r = await fetch('/api/ses/workspace-settings/' + ws.id);
+      if (!r.ok) { if (note) note.textContent = 'override state unavailable (' + r.status + ')'; return; }
+      const data = await r.json();
+      const ov = data.overrides || {};
+      const eff = data.effective || {};
+      const gs = $('wsWinStart'), ge = $('wsWinEnd');
+      if (gs) gs.value = ov.send_window_start || '';
+      if (ge) ge.value = ov.send_window_end || '';
+      if (note) note.textContent = (ov.send_window_start || ov.send_window_end)
+        ? 'override active: ' + (ov.send_window_start || '?') + ' - ' + (ov.send_window_end || '?') + ' for this workspace only'
+        : 'no override — the global window applies (' + (eff.send_window_start || '?') + ' - ' + (eff.send_window_end || '?') + ')';
+      const save = $('wsWinSave');
+      if (save) save.onclick = async () => {
+        const payload = {};
+        if (($('wsWinStart') || {}).value) payload.send_window_start = $('wsWinStart').value;
+        if (($('wsWinEnd') || {}).value) payload.send_window_end = $('wsWinEnd').value;
+        if (!Object.keys(payload).length) { if (note) note.textContent = 'set at least one time — or use clear override'; return; }
+        const wr = await fetch('/api/ses/workspace-settings/' + ws.id, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+        });
+        if (note) note.textContent = wr.ok ? 'saved — takes effect on the next dispatch pass' : 'save rejected (' + wr.status + ') — primary admin only';
+        if (wr.ok) renderSettingsWorkspaceContext();
+      };
+      const clr = $('wsWinClear');
+      if (clr) clr.onclick = async () => {
+        const wr = await fetch('/api/ses/workspace-settings/' + ws.id, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ send_window_start: null, send_window_end: null }),
+        });
+        if (wr.ok) { renderSettingsWorkspaceContext(); } else if (note) note.textContent = 'clear rejected (' + wr.status + ')';
+      };
+    } catch (e) { if (note) note.textContent = 'override state unavailable'; }
+  })();
   // everything below this point is shared infrastructure — label it honestly
   const grid = view.querySelector('.template-grid');
   if (grid) {

@@ -206,6 +206,62 @@ DEFAULT_SETTINGS = {
 }
 
 
+# workspace-overridable operational keys — identity/compliance settings (postal, sender
+# identity) are NOT here on purpose: postal/signature already have their own dedicated
+# per-workspace columns and resolution; operational tuning is what this overlay is for.
+WORKSPACE_OVERRIDABLE_KEYS = frozenset({
+    "send_window_start", "send_window_end", "send_weekdays_only",
+    "daily_send_limit", "first_touch_share", "duplicate_window_days",
+    "sched_mon_first_touch", "sched_mon_followup", "sched_tue_first_touch", "sched_tue_followup",
+    "sched_wed_first_touch", "sched_wed_followup", "sched_thu_first_touch", "sched_thu_followup",
+    "sched_fri_first_touch", "sched_fri_followup", "sched_sat_first_touch", "sched_sat_followup",
+    "sched_sun_first_touch", "sched_sun_followup", "sched_we_first_touch", "sched_we_followup",
+    "sched_holidays",
+})
+
+
+def ensure_workspace_settings_schema(conn) -> None:
+    """Additive-only: per-workspace operational settings overrides. A row's presence IS the
+    override — even an empty value is deliberate (e.g. empty window end = window disabled).
+    Missing rows fall through to the global settings layer."""
+    try:
+        conn.execute("""CREATE TABLE IF NOT EXISTS workspace_settings(
+            workspace_id INTEGER NOT NULL,
+            key TEXT NOT NULL,
+            value TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(workspace_id, key)
+        )""")
+        conn.commit()
+    except Exception:
+        pass
+
+
+def workspace_settings_map(conn, workspace_id) -> dict[str, str]:
+    """Raw overrides for one workspace, allowlisted keys only."""
+    if not workspace_id:
+        return {}
+    try:
+        ensure_workspace_settings_schema(conn)
+        rows_out = conn.execute(
+            "SELECT key, value FROM workspace_settings WHERE workspace_id=?", (int(workspace_id),)
+        ).fetchall()
+        return {r["key"] if hasattr(r, "keys") else r[0]: (r["value"] if hasattr(r, "keys") else r[1])
+                for r in rows_out if (r["key"] if hasattr(r, "keys") else r[0]) in WORKSPACE_OVERRIDABLE_KEYS}
+    except Exception:
+        return {}
+
+
+def ses_settings_ws(conn, workspace_id) -> dict[str, str]:
+    """Effective settings for one workspace: global layer overlaid with that workspace's
+    overrides. Resolution order: workspace row present (even empty) wins; otherwise global."""
+    base = ses_settings(conn)
+    overlay = workspace_settings_map(conn, workspace_id)
+    if overlay:
+        base.update(overlay)
+    return base
+
+
 def get_setting(conn: sqlite3.Connection, key: str, default: str = "") -> str:
     try:
         row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
@@ -1140,6 +1196,83 @@ def _audit_denied(request, detail: str) -> None:
             conn.close()
     except Exception:
         pass
+
+
+@router.get("/api/ses/workspace-settings/{workspace_id}")
+def read_workspace_settings(workspace_id: int, request: Request):
+    """Effective settings for one workspace: global base + this workspace's overrides,
+    with the override keys explicitly marked so the UI can show which layer wins."""
+    conn = connect()
+    try:
+        from app.google_auth import current_email
+        from app.workspaces import require_workspace_role
+        email = current_email(request)
+        if not email:
+            raise HTTPException(status_code=401, detail="authentication required")
+        try:
+            require_workspace_role(conn, int(workspace_id), email, "viewer")
+        except PermissionError:
+            raise HTTPException(status_code=403, detail="workspace membership required")
+        base = ses_settings(conn)
+        overlay = workspace_settings_map(conn, int(workspace_id))
+        effective = dict(base)
+        effective.update(overlay)
+        return {
+            "workspace_id": int(workspace_id),
+            "effective": {k: effective.get(k, "") for k in sorted(WORKSPACE_OVERRIDABLE_KEYS)},
+            "overrides": overlay,
+            "overridable_keys": sorted(WORKSPACE_OVERRIDABLE_KEYS),
+        }
+    finally:
+        conn.close()
+
+
+@router.post("/api/ses/workspace-settings/{workspace_id}")
+def write_workspace_settings(workspace_id: int, request: Request, payload: dict[str, Any]):
+    """Write per-workspace operational overrides. Primary-admin only (same gate as global
+    sensitive settings): these change WHEN mail flows for a business — not a casual action.
+    Non-allowlisted keys are rejected, never silently dropped. Deleting an override is
+    setting it to the sentinel value null in the payload."""
+    conn = connect()
+    try:
+        from app.google_auth import current_email
+        email = (current_email(request) or "").strip().lower()
+        primary = (ses_settings(conn).get("primary_admin") or "").strip().lower()
+        if not primary:
+            try:
+                from app import authx
+                allowed = sorted(authx.allowed_emails(conn))
+                primary = allowed[0] if allowed else ""
+            except Exception:
+                primary = ""
+        if not email or email != primary:
+            _audit_denied(request, f"403 non-admin {email} attempted workspace settings write ws{workspace_id}")
+            raise HTTPException(status_code=403, detail=f"only the primary admin ({primary}) can change workspace settings")
+        bad = [k for k in payload if k not in WORKSPACE_OVERRIDABLE_KEYS]
+        if bad:
+            raise HTTPException(status_code=400, detail=f"keys not workspace-overridable: {', '.join(sorted(bad))}")
+        ensure_workspace_settings_schema(conn)
+        ts = now_iso()
+        written = []
+        for key, value in payload.items():
+            if value is None:
+                conn.execute("DELETE FROM workspace_settings WHERE workspace_id=? AND key=?", (int(workspace_id), key))
+                written.append(key + " (cleared)")
+            else:
+                conn.execute(
+                    "INSERT OR REPLACE INTO workspace_settings(workspace_id, key, value, updated_at) VALUES(?,?,?,?)",
+                    (int(workspace_id), key, str(value), ts),
+                )
+                written.append(key)
+        conn.commit()
+        try:
+            from app import authx
+            authx.audit(conn, email, "workspace_settings_write", f"ws{workspace_id}: " + ", ".join(written), request.client.host if request.client else "")
+        except Exception:
+            pass
+        return {"ok": True, "written": written, "effective": ses_settings_ws(conn, int(workspace_id))}
+    finally:
+        conn.close()
 
 
 @router.post("/api/ses/settings")
@@ -3528,8 +3661,14 @@ def execute_authorized_submission(conn, settings, client, *, recipient: str, sub
                     pass
         except Exception:
             raise DispatchRefused("campaign_unknown: campaign state unreadable — fail closed")
+    acct_ws = None
+    try:
+        if account_dict and account_dict.get("workspace_id"):
+            acct_ws = int(account_dict["workspace_id"])
+    except Exception:
+        acct_ws = None
     dec = dispatch_decision(conn, recipient=recipient, dot_number=dot_number,
-                            is_first_touch=is_first_touch, campaign_id=campaign_id)
+                            is_first_touch=is_first_touch, campaign_id=campaign_id, workspace_id=acct_ws)
     if not dec["allow"]:
         raise DispatchRefused(dec["rule"] + ": " + dec.get("reason", ""))
     if queue_id and submission_already_evidenced(conn, queue_id):
@@ -3941,14 +4080,39 @@ def recipient_eligible(conn, contact: str, channel: str = "email") -> tuple[bool
     return True, ""
 
 
+def _workspace_for_campaign(conn, campaign_id) -> int | None:
+    """Resolve a campaign's workspace: direct column first, then the link table. None means
+    legacy/unlinked — the global settings layer applies, never a guess."""
+    if not campaign_id:
+        return None
+    try:
+        row = conn.execute("SELECT workspace_id FROM campaigns WHERE id=?", (int(campaign_id),)).fetchone()
+        if row and (row["workspace_id"] if hasattr(row, "keys") else row[0]):
+            return int(row["workspace_id"] if hasattr(row, "keys") else row[0])
+    except Exception:
+        pass
+    try:
+        row = conn.execute("SELECT workspace_id FROM campaign_workspace_link WHERE campaign_id=?", (int(campaign_id),)).fetchone()
+        if row and (row["workspace_id"] if hasattr(row, "keys") else row[0]):
+            return int(row["workspace_id"] if hasattr(row, "keys") else row[0])
+    except Exception:
+        pass
+    return None
+
+
 def dispatch_decision(conn, recipient: str = "", dot_number: str = "", is_first_touch: bool = False,
-                      campaign_id: int | None = None, when=None) -> dict:
+                      campaign_id: int | None = None, when=None, workspace_id: int | None = None) -> dict:
     """Unified pre-dispatch policy evaluation (spec 01): ONE authorization decision shared by
     immediate sends, manual due sends, the worker, broadcasts, retries and re-engagement.
     Side-effect-free — pure evaluation, safe for previews. Checked at enrollment, scheduling
     and immediately before provider handoff. Returns allow/rule/reason/next_eligible."""
     recipient = (recipient or "").strip().lower()
-    settings = ses_settings(conn)
+    # per-workspace operational settings: campaign-derived workspace wins (the campaign is the
+    # authoritative business context); the caller-supplied workspace (e.g. sender-account-derived)
+    # is the fallback. Neither present = the global layer exactly as before — zero behavior
+    # change until the first override row exists.
+    ws_eff = workspace_id or _workspace_for_campaign(conn, campaign_id)
+    settings = ses_settings_ws(conn, ws_eff) if ws_eff else ses_settings(conn)
     if when is None:
         # policy time comes from the clock abstraction, not a raw datetime.now — production
         # behavior identical (real clock), but tests can pin determinism at one source
@@ -4426,7 +4590,28 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
             try:
                 lead_row = conn.execute("SELECT phy_state FROM fmcsa.leads WHERE dot_number=?", (claim["dot_number"],)).fetchone()
                 state = (lead_row["phy_state"] if lead_row else "") or ""
-                open_now, next_open = recipient_window(settings, state)
+                # per-workspace operational settings: the recipient window is a BUSINESS-hours
+                # concept belonging to the sending business — resolve the row's workspace
+                # (pinned sender account first, campaign second) and overlay its overrides.
+                # No override rows anywhere = byte-identical global behavior (proven in tests).
+                row_settings = settings
+                try:
+                    row_ws = None
+                    pin_ws = int(claim["sender_account_id"] or 0) if "sender_account_id" in claim.keys() else 0
+                    if pin_ws:
+                        aw = conn.execute("SELECT workspace_id FROM sender_accounts WHERE id=?", (pin_ws,)).fetchone()
+                        if aw and aw["workspace_id"]:
+                            row_ws = int(aw["workspace_id"])
+                    if row_ws is None and "campaign_id" in claim.keys() and claim["campaign_id"]:
+                        row_ws = _workspace_for_campaign(conn, claim["campaign_id"])
+                    if row_ws:
+                        ws_overlay = workspace_settings_map(conn, row_ws)
+                        if ws_overlay:
+                            row_settings = dict(settings)
+                            row_settings.update(ws_overlay)
+                except Exception:
+                    row_settings = settings  # overlay failure must never change behavior — fall back to global
+                open_now, next_open = recipient_window(row_settings, state)
                 if not open_now and next_open is not None:
                     conn.execute(
                         "UPDATE send_queue SET status='pending',scheduled_at=?,error='',updated_at=? WHERE id=?",
