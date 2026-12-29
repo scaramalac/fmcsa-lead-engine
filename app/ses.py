@@ -2704,8 +2704,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             withdrawn_ts TEXT NOT NULL DEFAULT '',
             withdrawal_reason TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL DEFAULT '',
-            updated_at TEXT NOT NULL DEFAULT '',
-            UNIQUE(contact, channel, purpose)
+            updated_at TEXT NOT NULL DEFAULT ''
         )""",
         """CREATE TABLE IF NOT EXISTS enrollment_runs(
             id INTEGER PRIMARY KEY AUTOINCREMENT, trigger TEXT, state TEXT,
@@ -2717,6 +2716,35 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             conn.execute(stmt)
         except Exception:
             pass
+
+    # append-only migration (spec 01.4 compliance evidence): pre-migration tables carry
+    # UNIQUE(contact,channel,purpose) with upsert semantics, so every re-withdrawal or
+    # re-import silently overwrote the prior evidence row. rebuild without the constraint;
+    # history rows are preserved verbatim into the append-only shape.
+    try:
+        ddl = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='recipient_permissions'").fetchone()
+        if ddl and "UNIQUE" in (ddl[0] or "").upper():
+            conn.execute("""CREATE TABLE recipient_permissions_appendonly(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                contact TEXT NOT NULL,
+                channel TEXT NOT NULL DEFAULT 'email',
+                purpose TEXT NOT NULL DEFAULT 'recruiting',
+                status TEXT NOT NULL DEFAULT 'unknown',
+                source TEXT NOT NULL DEFAULT '',
+                proof_ref TEXT NOT NULL DEFAULT '',
+                effective_ts TEXT NOT NULL DEFAULT '',
+                expiry_ts TEXT NOT NULL DEFAULT '',
+                withdrawn_ts TEXT NOT NULL DEFAULT '',
+                withdrawal_reason TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL DEFAULT ''
+            )""")
+            conn.execute("INSERT INTO recipient_permissions_appendonly SELECT * FROM recipient_permissions")
+            conn.execute("DROP TABLE recipient_permissions")
+            conn.execute("ALTER TABLE recipient_permissions_appendonly RENAME TO recipient_permissions")
+            conn.commit()
+    except Exception as _mig_exc:
+        print(f"PERMISSION LEDGER MIGRATION ERROR: {_mig_exc}", flush=True)
 
 
 def rebuild_email_counts(conn: sqlite3.Connection) -> int:
@@ -4086,9 +4114,8 @@ def permission_withdraw(conn, contact: str, channel: str, reason: str, source: s
     try:
         conn.execute(
             """INSERT INTO recipient_permissions(contact,channel,purpose,status,source,withdrawn_ts,withdrawal_reason,created_at,updated_at)
-               VALUES(?,?,?,'withdrawn',?,?,?,?,?)
-               ON CONFLICT(contact,channel,purpose) DO UPDATE SET status='withdrawn',withdrawn_ts=?,withdrawal_reason=?,updated_at=?""",
-            ((contact or "").lower(), channel, "recruiting", source, ts, reason[:300], ts, ts, ts, reason[:300], ts),
+               VALUES(?,?,?,'withdrawn',?,?,?,?,?)""",
+            ((contact or "").lower(), channel, "recruiting", source, ts, reason or "", ts, ts),
         )
     except Exception:
         pass
@@ -6704,7 +6731,7 @@ def permission_import_commit_api(request: Request, payload: dict[str, Any]):
                 skipped += 1
                 continue
             conn.execute(
-                """INSERT OR REPLACE INTO recipient_permissions
+                """INSERT INTO recipient_permissions
                 (contact, channel, purpose, status, source, proof_ref, effective_ts, expiry_ts, created_at, updated_at)
                 VALUES (?,?,?,?,?,?,?,?,?,?)""",
                 (v["contact"], v["channel"], v["purpose"], "affirmative", v["source"], v["proof_ref"],

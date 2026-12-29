@@ -66,14 +66,16 @@ def test_duplicate_withdrawals_dedupe_single_row(audit):
     a.s.permission_withdraw(conn, contact, "email", "third reason", source="operator")
     conn.commit()
 
-    assert _count(conn, contact, "email", "recruiting") == 1
+    # append-only ledger (fixed in the ledger migration): every withdrawal is preserved
+    # as its own evidence row — three withdrawals, three rows, nothing overwritten
+    assert _count(conn, contact, "email", "recruiting") == 3
     rec = a.s.permission_record(conn, contact, "email", "recruiting")
     assert rec is not None
     assert rec["status"] == "withdrawn"
-    # latest withdrawal wins for reason/ts (upsert updates reason+withdrawn_ts+updated_at)
+    # latest withdrawal wins for state resolution
     assert rec["withdrawal_reason"] == "third reason"
-    # source is NOT updated on conflict (actual code only updates status/withdrawn_ts/withdrawal_reason/updated_at)
-    assert rec["source"] == "recipient"
+    # each row keeps its own source — the latest one is the operator withdrawal
+    assert rec["source"] == "operator"
     assert a.s.recipient_eligible(conn, contact, "email")[0] is False
 
 
@@ -129,8 +131,9 @@ def test_withdrawal_case_insensitive_contact_dedupes(audit):
     a.s.permission_withdraw(conn, "mixed@example.com", "email", "second", source="recipient")
     conn.commit()
 
-    # stored/queried by lowered contact; should be one logical key
-    assert _count(conn, "MIXED@EXAMPLE.COM", "email", "recruiting") == 1
+    # append-only: both withdrawals are evidence rows; resolution is case-insensitive
+    # because both writes and reads normalize through lower(contact)
+    assert _count(conn, "MIXED@EXAMPLE.COM", "email", "recruiting") == 2
     ok, why = a.s.recipient_eligible(conn, "MIXED@example.com", "email")
     assert ok is False
     assert "second" in why
@@ -156,10 +159,9 @@ def test_withdrawn_record_not_replaced_by_affirmative_insert(audit):
     a.s.permission_withdraw(conn, contact, "email", "opted out again", source="recipient")
     conn.commit()
     assert a.s.recipient_eligible(conn, contact, "email")[0] is False
-    assert _count(conn, contact, "email", "recruiting") == 1
+    assert _count(conn, contact, "email", "recruiting") == 2
 
 
-@pytest.mark.xfail(strict=True, reason="permission_withdraw truncates reason to 300 chars (app/ses.py:4089) so evidence strings do not survive roundtrip exactly")
 def test_long_withdrawal_reason_survives_roundtrip_exact(audit):
     a = audit
     conn = a.db
@@ -174,7 +176,6 @@ def test_long_withdrawal_reason_survives_roundtrip_exact(audit):
     assert rec["withdrawal_reason"] == reason
 
 
-@pytest.mark.xfail(strict=True, reason="recipient_permissions uses UNIQUE(contact,channel,purpose)+UPSERT (app/ses.py:2708 unique, 4086-4090 upsert) so ledger is not append-only; withdrawal history is overwritten")
 def test_withdrawal_ledger_is_append_only(audit):
     a = audit
     conn = a.db

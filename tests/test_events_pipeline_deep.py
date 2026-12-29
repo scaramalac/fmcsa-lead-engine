@@ -126,7 +126,7 @@ def test_complaint_suppresses_immediately_and_permanently(env):
     q = conn.execute("SELECT status, error FROM send_queue WHERE dot_number='DOT1'").fetchone()
     bl = _blocklist(conn, "carrier@example.com")
     perm = conn.execute(
-        "SELECT status, source, withdrawal_reason FROM recipient_permissions WHERE lower(contact)=lower(?)",
+        "SELECT status, source, withdrawal_reason FROM recipient_permissions WHERE lower(contact)=lower(?) ORDER BY id DESC LIMIT 1",
         ("carrier@example.com",),
     ).fetchone()
     # re-apply same complaint: should remain suppressed (idempotent practical effect)
