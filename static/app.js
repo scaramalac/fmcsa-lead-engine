@@ -5955,11 +5955,11 @@ async function loadCyberHeaderPreview() {
   const escT = (s) => esc(String(s == null ? '' : s));
   const scenHtml = Object.entries(d.scenarios || {}).map(([name, s]) => {
     const rows = (s.rows || []).map(row =>
-      `<div class="bd-row"><span style="font-size:12px">${escT(row.title)}</span><span style="font-size:12px"><strong>${escT(row.display)}</strong><span class="muted">/${row.max}</span></span></div>` +
+      `<div class="bd-row" style="display:flex;justify-content:space-between"><span style="font-size:12px">${escT(row.title)}</span><span style="font-size:12px;white-space:nowrap"><strong>${escT(row.display)}</strong><span class="muted"> /${row.max}</span></span></div>` +
       (row.decided ? '' : `<div class="bd-row"><span class="muted" style="font-size:11px;padding-left:8px">${escT(row.reason)}</span><span></span></div>`)
     ).join('');
     return `<div style="border:1px solid var(--border,#333);border-radius:8px;padding:10px;margin-bottom:10px">
-      <div class="bd-row"><strong>${escT(name)}</strong><strong style="font-size:18px">${escT(s.display)}</strong></div>
+      <div class="bd-row" style="display:flex;justify-content:space-between"><strong>${escT(name)}</strong><strong style="font-size:18px">${escT(s.display)}</strong></div>
       <div class="muted" style="font-size:11px;margin:2px 0 8px">${escT(s.reason)} · coverage ${s.coverage_pct}/100</div>
       ${rows}
     </div>`;
@@ -5968,7 +5968,7 @@ async function loadCyberHeaderPreview() {
     `<div class="muted" style="font-size:11px;margin-bottom:8px">${escT((d.scenarios && d.scenarios.strong && d.scenarios.strong.caveat) || '')}</div>` +
     scenHtml +
     `<div style="border-top:1px solid var(--border,#333);padding-top:8px;margin-top:4px">
-      <div class="bd-row"><strong>Overall (draft guard demo)</strong><strong style="font-size:18px">${escT(d.overall_demo.display)}</strong></div>
+      <div class="bd-row" style="display:flex;justify-content:space-between"><strong>Overall (draft guard demo)</strong><strong style="font-size:18px">${escT(d.overall_demo.display)}</strong></div>
       <div class="muted" style="font-size:11px">${escT(d.overall_demo.reason)}</div>
     </div>`;
 }
