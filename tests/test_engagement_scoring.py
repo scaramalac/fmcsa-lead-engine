@@ -78,7 +78,7 @@ def test_positive_reply_keywords_exact_match_implementation():
 
     # pin actual regex source (exact implementation contract)
     assert ses.NEGATIVE_REPLY_RE.pattern == (
-        r"\b(unsubscribe|remove me|not interested|stop emailing|do not contact|don't contact|no thanks|opt.?out|wrong person|leave me alone|stop contacting|take me off|don't email)\b|^\s*stop\s*[.!]*\s*$"
+        r"\b(un-?subscribe|remove (me|us)|not interested|stop emailing|do not contact|don't contact|do not email|no thanks|opt.?out|opt (me|us) out|wrong person|leave (me|us) alone|stop contacting|take (me|us) off|don't email|no more emails?|please stop)\b|^\s*stop\s*[.!]*\s*$"
     )
     assert ses.NEGATIVE_REPLY_RE.flags & __import__("re").IGNORECASE
     assert ses.POSITIVE_REPLY_RE.pattern == (
