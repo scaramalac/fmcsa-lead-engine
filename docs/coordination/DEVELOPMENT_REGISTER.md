@@ -2,7 +2,7 @@
 
 Per the 2026-12-24 master directive. Evidence-linked; statuses reflect verified behavior,
 not intent. Legend: ✅ verified-complete · ◐ partial · ⬜ open.
-Owners: D=Devin · Q=Qwen (shelved — OpenCode not yet operational).
+Owners: D=Devin · F=free-model fleet workers (OpenCode, 20 lanes) · Q=Qwen (shelved).
 
 ## Milestone 1 — Make sending dependable
 
@@ -54,6 +54,17 @@ Owners: D=Devin · Q=Qwen (shelved — OpenCode not yet operational).
 | P24 A/B testing | ◐ | Thompson bandit live since early builds; head-to-head comparison endpoint + significance UI (PR #33) | interactive comparison UI (marginal) |
 | P25 revenue/profitability intelligence | ◐ | profitability module + per-status conversion analytics exist |
 | P26–P40 | ⬜ | API, integrations, industry modules, AI assistant (reply-drafting foundation exists), predictive scoring, observability, analytics infra, high-volume sending, governance, partitioning, white-label, i18n, DR, marketplace, performance certification |
+
+
+## FleetScore cybersecurity vertical (P28 industry module — active track, added Dec 30)
+
+| surface | status | evidence | remaining |
+|---|---|---|---|
+| P0-A domain score (/score) | ✅ deployed ~92% | consent+Turnstile gate, six-signal engine, honest indeterminate degradation, live in production | Turnstile keys (Stan's input), live DNS/Cloudflare validation harness run |
+| P0-B video-first booking (/book) | ✅ deployed ~85% | coverage verification + wall-clock pacing hardening (PR #293), honest unconfigured degradation, rate-limited endpoints (PR #299/#302) | Calendly/CallRail/Higgsfield video (Stan's inputs) |
+| PDF reporting engine | ✅ deployed ~95% | full 9-section ReportLab engine (PR #289), analytics (PR #291), fonts embedded (PR #294), injection hardening (PR #295/#296), QR implementation w/ visual verification, /book-path booking enforcement (PR #298), perf benchmark all targets pass 42x headroom (PR #301) | multi-template selection (n2 lane in flight) |
+| adversarial verification program | ◐ continuous | round n1: 16 lanes, 4 real defects found+fixed same-night (videogate bypass HIGH, font embedding, injection leaks, booking-gate bypass); round n2: 6 lanes probing the fixes themselves | continuous — now standard practice |
+| HaloPSA/EFROS referral | ⬜ parked by design | docs/coordination/HALOPSA_BACKLOG.md — feature flag OFF, implementation gates documented | Stan + EFROS written authorization required before any work |
 
 ## Outstanding defects / risks
 
