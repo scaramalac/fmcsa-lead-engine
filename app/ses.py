@@ -2339,10 +2339,16 @@ def _norm_for_intent_match(text: str) -> str:
     - common Cyrillic/Greek homoglyphs folded to ASCII lookalikes
     Matching only — the stored reply text is never modified."""
     import unicodedata
+    import html as _htmlmod
     if not text:
         return ""
-    t = unicodedata.normalize("NFKC", text)
-    t = "".join(ch for ch in t if unicodedata.category(ch) != "Cf")
+    t = _htmlmod.unescape(text)  # unsub&#115;cribe -> unsubscribe (n5-06 OC-19 B5)
+    t = unicodedata.normalize("NFKC", t)
+    # strip invisible format chars (Cf) AND non-whitespace control chars (Cc) —
+    # NUL/embedded controls split opt-out words past the matcher (n5-06 OC-19 B4)
+    t = "".join(ch for ch in t
+                if unicodedata.category(ch) != "Cf"
+                and (unicodedata.category(ch) != "Cc" or ch in "\t\n\r\x0b\x0c"))
     t = re.sub(r"\s+", " ", t)
     homo = str.maketrans({
         "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c",
@@ -2355,6 +2361,69 @@ def _norm_for_intent_match(text: str) -> str:
     })
     return t.translate(homo)
 
+
+
+
+def _decode_part_text(part) -> str:
+    """Decode one MIME part to text with transport-parity rules (n5-06 OC-19):
+    - base64 CTE strictly validated: a LYING base64 declaration over plaintext
+      falls back to scanning the raw payload instead of decoding to garbage (B3)
+    - charset honored with utf-8 fallback"""
+    import base64
+    import binascii
+    payload = part.get_payload(decode=False)
+    if payload is None:
+        return ""
+    if isinstance(payload, list):
+        return ""
+    cte = (part.get("Content-Transfer-Encoding") or "").lower().strip()
+    raw = b""
+    if cte == "base64":
+        try:
+            raw = base64.b64decode(re.sub(r"\s+", "", payload), validate=True)
+        except (binascii.Error, ValueError):
+            raw = payload.encode("utf-8", "ignore")  # lying CTE — scan as plain text
+    else:
+        try:
+            raw = part.get_payload(decode=True)
+            if raw is None:
+                raw = payload.encode("utf-8", "ignore")
+        except Exception:
+            raw = payload.encode("utf-8", "ignore")
+    if isinstance(raw, str):
+        return raw
+    charset = part.get_content_charset() or "utf-8"
+    try:
+        return raw.decode(charset, "ignore")
+    except (LookupError, TypeError):
+        return raw.decode("utf-8", "ignore")
+
+
+def _extract_reply_text(msg) -> str:
+    """Classifier-visible text of an inbound message, shared by IMAP and S3 paths.
+    text/plain parts concatenated; when NO plain part exists, text/html parts are
+    tag-stripped as fallback — an opt-out the sender wrote must be scannable
+    regardless of their mail client's structure (n5-06 OC-19 B2)."""
+    import html as _htmlmod
+    plain_parts: list[str] = []
+    html_parts: list[str] = []
+    if msg.is_multipart():
+        for part in msg.walk():
+            ctype = part.get_content_type()
+            if ctype == "text/plain":
+                plain_parts.append(_decode_part_text(part))
+            elif ctype == "text/html":
+                html_parts.append(_decode_part_text(part))
+    else:
+        if msg.get_content_type() == "text/html":
+            html_parts.append(_decode_part_text(msg))
+        else:
+            plain_parts.append(_decode_part_text(msg))
+    text = "\n".join(pp for pp in plain_parts if pp)
+    if not text.strip() and html_parts:
+        stripped = re.sub(r"<[^>]*>", " ", "\n".join(html_parts))
+        text = _htmlmod.unescape(stripped)
+    return text
 
 # broadened n5-01 (OC-1 pins): covers "opt me out", "do not email", "remove us",
 # "no more emails", "please stop", hyphenated un-subscribe — missing a real opt-out
@@ -2383,8 +2452,28 @@ def _match_variants(text: str):
     yield zw
 
 
+def _squash_pattern(pat: str) -> str:
+    """Remove literal spaces and word-boundary anchors so the pattern can match
+    text whose whitespace was entirely removed — catches word-internal splits a
+    wrapped/plaintext reply produces naturally: 'unsubscri\nbe', 'unsubscri be'
+    (n5-06 OC-19 B5). Additional pass only; never replaces the anchored match."""
+    return pat.replace(" ", "").replace("\\b", "")
+
+
+NEGATIVE_REPLY_RE_SQ = re.compile(_squash_pattern(NEGATIVE_REPLY_RE.pattern), re.IGNORECASE)
+POSITIVE_REPLY_RE_SQ = re.compile(_squash_pattern(POSITIVE_REPLY_RE.pattern), re.IGNORECASE)
+
+
+def _squashed(text: str) -> str:
+    return re.sub(r"\s+", "", text or "")
+
+
 def _neg_search(text: str) -> bool:
-    return any(NEGATIVE_REPLY_RE.search(v) for v in _match_variants(text))
+    variants = list(_match_variants(text))
+    if any(NEGATIVE_REPLY_RE.search(v) for v in variants):
+        return True
+    sq = _squashed(variants[0] if variants else "")
+    return bool(sq) and bool(NEGATIVE_REPLY_RE_SQ.search(sq))
 
 
 def _neg_search_combined(fresh_text: str, subject: str) -> bool:
@@ -2396,7 +2485,11 @@ def _neg_search_combined(fresh_text: str, subject: str) -> bool:
 
 
 def _pos_search(text: str) -> bool:
-    return any(POSITIVE_REPLY_RE.search(v) for v in _match_variants(text))
+    variants = list(_match_variants(text))
+    if any(POSITIVE_REPLY_RE.search(v) for v in variants):
+        return True
+    sq = _squashed(variants[0] if variants else "")
+    return bool(sq) and bool(POSITIVE_REPLY_RE_SQ.search(sq))
 
 def _ambiguous_quoted_chain(fresh_text: str) -> bool:
     """True when positive intent is in the FIRST blank-line-separated block but
@@ -3186,17 +3279,8 @@ def imap_poll_once() -> dict[str, Any]:
                         conn.execute("INSERT OR IGNORE INTO imap_processed(message_id,processed_at) VALUES(?,?)", (message_id, now_iso()))
                         sender = parseaddr(msg.get("From") or "")[1].lower()
                         subject = decode_mime_header(msg.get("Subject") or "").lower()
-                        payload_text = ""
                         try:
-                            if msg.is_multipart():
-                                for part in msg.walk():
-                                    if part.get_content_type() == "text/plain":
-                                        payload_text += part.get_payload(decode=True).decode("utf-8", "ignore")
-                            else:
-                                payload_text = msg.get_payload(decode=True).decode("utf-8", "ignore")
-                            # single TOTAL bound identical to the S3 path (n5-06 OC-18) — per-part caps
-                            # were bypassable via multipart and diverged classification by transport
-                            payload_text = payload_text[:MAX_INGEST_BODY_CHARS]
+                            payload_text = _extract_reply_text(msg)
                         except Exception:
                             payload_text = ""
                         is_bounce_source = "mailer-daemon" in sender or "postmaster" in sender or "delivery status notification" in subject or "undeliverable" in subject or "failure notice" in subject
@@ -3373,7 +3457,7 @@ def imap_poll_once() -> dict[str, Any]:
                                     pass
                                 if auto_negative:
                                     ts_neg = now_iso()
-                                    conn.execute("UPDATE outreach_leads SET status='not_interested',updated_at=? WHERE dot_number=?", (ts_neg, reply_dot))
+                                    conn.execute("UPDATE outreach_leads SET status='do_not_contact',updated_at=? WHERE dot_number=?", (ts_neg, reply_dot))
                                     conn.execute("UPDATE send_queue SET status='cancelled',error='negative reply auto-detected',updated_at=? WHERE dot_number=? AND status='pending'", (ts_neg, reply_dot))
                                     record_event(conn, reply_dot, "negative_reply_auto", "email", None, None, f"Negative keywords in reply from {sender}")
                                     if "@" in sender:
@@ -8980,7 +9064,11 @@ def record_inbound_message(conn: sqlite3.Connection, sender: str, subject: str, 
     if not sender:
         return False
     settings = ses_settings(conn)
-    payload_text = (payload_text or "")[:MAX_INGEST_BODY_CHARS]
+    # scan the FULL decoded text for intent — compliance-first: an opt-out past any
+    # scan cap is a missed legal obligation (n5-06 OC-19 huge-body pin). storage is
+    # still capped at the INSERT below; scanning costs nothing extra because the
+    # decoded bytes are already in memory and the regexes are linear.
+    payload_text = payload_text or ""
     fresh_text_early = strip_quoted_reply(payload_text)
     ooo_early = bool(OOO_REPLY_RE.search(fresh_text_early or "") or OOO_REPLY_RE.search(subject or ""))
     reply_dot = mark_reply_ooo(conn, sender, fresh_text_early) if ooo_early else mark_reply(conn, sender)
@@ -9031,6 +9119,10 @@ def record_inbound_message(conn: sqlite3.Connection, sender: str, subject: str, 
             record_event(conn, reply_dot, "negative_reply_suppressed", "email", None, None, f"Auto-suppressed {sender} — negative reply")
         except Exception:
             pass
+        try:
+            conn.execute("UPDATE outreach_leads SET status='do_not_contact',updated_at=? WHERE dot_number=?", (now_iso(), reply_dot))
+        except Exception:
+            pass
     elif review_negative and "@" in (sender or ""):
         if auth_suspect:
             # auth-failed negative: the mail may be forged — suppressing would let an attacker
@@ -9044,6 +9136,10 @@ def record_inbound_message(conn: sqlite3.Connection, sender: str, subject: str, 
             try:
                 suppress_email(conn, sender, "ambiguous opt-out language — suppressed compliance-first, held for operator review")
                 record_event(conn, reply_dot, "negative_reply_review", "email", None, None, f"Ambiguous negative reply from {sender} — suppressed compliance-first; un-suppress if quoted junk")
+            except Exception:
+                pass
+            try:
+                conn.execute("UPDATE outreach_leads SET status='do_not_contact',updated_at=? WHERE dot_number=?", (now_iso(), reply_dot))
             except Exception:
                 pass
     try:
@@ -9070,6 +9166,12 @@ def poll_s3_inbound(settings: dict[str, str], conn: sqlite3.Connection, max_obje
     except Exception as exc:
         result["errors"].append(f"list: {str(exc)[:120]}")
         return result
+    # the dedupe table is created by the IMAP poll historically — on a fresh DB the
+    # S3 poll crashed before processing anything (n5-06 OC-19 B6). create-if-missing here.
+    try:
+        conn.execute("CREATE TABLE IF NOT EXISTS imap_processed(message_id TEXT PRIMARY KEY, processed_at TEXT NOT NULL)")
+    except Exception:
+        pass
     objects = sorted(resp.get("Contents", []), key=lambda o: o.get("LastModified"))
     processed_keys = {r["message_id"] for r in conn.execute("SELECT message_id FROM imap_processed WHERE message_id LIKE 's3:%'").fetchall()}
     for obj in objects[-max_objects:]:
@@ -9077,31 +9179,21 @@ def poll_s3_inbound(settings: dict[str, str], conn: sqlite3.Connection, max_obje
         if not key or ("s3:" + key) in processed_keys:
             continue
         result["scanned"] += 1
-        conn.execute("INSERT OR IGNORE INTO imap_processed(message_id,processed_at) VALUES(?,?)", ("s3:" + key, now_iso()))
         try:
             raw = s3.get_object(Bucket="fmcsa-inbound-mail", Key=key)["Body"].read()
             msg = message_from_bytes(raw)
             sender = parseaddr(decode_mime_header(msg.get("From") or ""))[1].lower()
             subject = decode_mime_header(msg.get("Subject") or "")
-            parts = []
-            if msg.is_multipart():
-                for p in msg.walk():
-                    if p.get_content_type() == "text/plain":
-                        try:
-                            parts.append(p.get_payload(decode=True).decode("utf-8", "ignore"))
-                        except Exception:
-                            pass
-            else:
-                try:
-                    parts.append(msg.get_payload(decode=True).decode("utf-8", "ignore"))
-                except Exception:
-                    pass
-            body_text = "\n".join(parts)
+            body_text = _extract_reply_text(msg)
             mid = (msg.get("Message-ID") or "").strip()[:200]
             # skip bounce noise (SES events already cover those) and empty senders
             if sender and "mailer-daemon" not in sender and "postmaster" not in sender:
                 if record_inbound_message(conn, sender, subject, body_text, mid, key.split("/")[1] if "/" in key else "s3-inbound", auth_header=(msg.get("Authentication-Results") or "")[:2000]):
                     result["replies"] += 1
+            conn.commit()
+            # mark processed only AFTER success — a transient read/parse failure must
+            # leave the key unmarked so the next poll retries it (n5-06 OC-19 pin)
+            conn.execute("INSERT OR IGNORE INTO imap_processed(message_id,processed_at) VALUES(?,?)", ("s3:" + key, now_iso()))
             conn.commit()
         except Exception as exc:
             result["errors"].append(f"{key}: {str(exc)[:100]}")

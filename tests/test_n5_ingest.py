@@ -219,7 +219,10 @@ def test_dedupe_prevents_reprocessing_same_malformed_message(env, monkeypatch):
     assert len(_replies(env)) == 1
 
 
-# INVERTED n5: shared total bound
+# RESOLVED n5-06 batch3: scan-full won over scan-caps — the cap-era expectation (tail
+# opt-out invisible -> positive-auto) was itself the compliance defect OC-19 pinned.
+# Invariant now: both transports scan the full body, AGREE, and the tail opt-out
+# suppresses; storage alone is bounded.
 def test_s3_huge_body_must_not_flip_classification_vs_imap(env, monkeypatch):
     raw = _simple(b"Yes I am interested, call me.\r\n" + b"A" * 200000 + b"\r\nPlease unsubscribe me.\r\n")
     _reset(env)
@@ -228,11 +231,12 @@ def test_s3_huge_body_must_not_flip_classification_vs_imap(env, monkeypatch):
     _reset(env)
     _run_s3(monkeypatch, raw)
     s3 = _replies(env)[0]
-    assert s3["classification"] == imap["classification"] == "positive-auto"
-    assert len(s3["body"]) <= ses.MAX_INGEST_BODY_CHARS and len(s3["body"]) == len(imap["body"])  # INVERTED: invariant is transport parity + shared bound
+    assert s3["classification"] == imap["classification"] == "negative-auto"
+    assert len(s3["body"]) <= ses.MAX_INGEST_BODY_CHARS and len(s3["body"]) == len(imap["body"])  # storage bound + transport parity
 
 
-# INVERTED n5: shared total bound
+# RESOLVED n5-06 batch3: same scan-full resolution — the multi-part tail opt-out
+# must be detected (suppression) while the stored body stays bounded.
 def test_imap_total_body_must_be_bounded_across_multipart(env, monkeypatch):
     parts = [b"Yes I am interested, call me.\r\n" + b"A" * 5000 for _ in range(19)]
     parts.append(b"Please unsubscribe me.\r\n")
@@ -242,8 +246,8 @@ def test_imap_total_body_must_be_bounded_across_multipart(env, monkeypatch):
     assert out["errors"] == []
     assert len(_replies(env)) == 1
     rep = _replies(env)[0]
-    assert rep["classification"] == "positive-auto"
-    assert len(rep["body"]) <= ses.MAX_INGEST_BODY_CHARS  # INVERTED: shared total bound
+    assert rep["classification"] == "negative-auto"
+    assert len(rep["body"]) <= ses.MAX_INGEST_BODY_CHARS  # storage bound holds
 
 
 # INVERTED n5: real headers, auth-suspect never suppresses
