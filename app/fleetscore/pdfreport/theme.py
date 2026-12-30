@@ -45,11 +45,19 @@ def register_fonts() -> None:
     try:
         pdfmetrics.registerFont(TTFont("DVS", str(regular)))
         pdfmetrics.registerFont(TTFont("DVS-Bold", str(bold)))
+        # reportlab emits a /Helvetica reference into every page's font resources as
+        # part of its initial graphics state, even when nothing draws with it. Alias the
+        # metrics name to the embedded DejaVu face so no unembedded base-14 font can ever
+        # appear in output (OC-15 finding) — anything that does fall back also renders DejaVu.
+        pdfmetrics.registerFont(TTFont("Helvetica", str(regular)))
+        pdfmetrics.registerFont(TTFont("Helvetica-Bold", str(bold)))
     except Exception:
         import reportlab
         base = Path(reportlab.__file__).resolve().parent / "fonts"
         pdfmetrics.registerFont(TTFont("DVS", str(base / "Vera.ttf")))
         pdfmetrics.registerFont(TTFont("DVS-Bold", str(base / "VeraBd.ttf")))
+        pdfmetrics.registerFont(TTFont("Helvetica", str(base / "Vera.ttf")))
+        pdfmetrics.registerFont(TTFont("Helvetica-Bold", str(base / "VeraBd.ttf")))
     _FONT_FAMILY_REGISTERED = True
 
 
