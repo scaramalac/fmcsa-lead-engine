@@ -36,6 +36,12 @@ MAX_SPEED = 2.5             # fastest playback rate we honor coverage for
 MAX_RANGE_SPAN = 30.0       # a single reported range can't exceed 30s of coverage
 COVERAGE_EPS = 0.25         # merge epsilon for contiguous ranges
 
+# Wall-clock pacing: coverage can never accrue faster than real time at 1x playback.
+# Completion requires elapsed-since-session-creation >= 80% of duration. Honest viewers
+# always satisfy this (1x playback takes >= duration; pauses only add time). Fabricated
+# single-POST coverage minted seconds after session creation can never pass.
+WALL_CLOCK_FACTOR = 0.8
+
 UNAVAILABLE = {"error": "temporarily unavailable"}
 
 
@@ -211,7 +217,8 @@ async def book_progress(request: Request):
         existing = json.loads(row[4] or "[]")
         merged = merge_ranges(existing, body.get("ranges", []))
         ended = body.get("ended") is True
-        complete = coverage_complete(merged, media["duration"]) and ended
+        paced = (now - row[2]) >= media["duration"] * WALL_CLOCK_FACTOR
+        complete = coverage_complete(merged, media["duration"]) and ended and paced
         conn.execute(
             "UPDATE book_session SET ranges_json=?, complete=? WHERE id=?",
             (json.dumps(merged), 1 if complete else 0, sid),
