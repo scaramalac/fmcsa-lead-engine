@@ -91,6 +91,15 @@ Evidence-backed % per phase (integrator-assessed):
 2. Postmaster zero-sync — needs Stan's OAuth re-consent (user action)
 3. census power_units self-reported noise — mitigated by driver-ratio plausibility filter in fill; inherent to source
 4. 6 uncertain queue rows in production — quarantined mid-handoff around deploy windows; awaiting Stan's reconcile-vs-accept decision
+6. From-less thread-matched replies never suppress — ACCEPTED RISK (2026-12-30): a From-less message is unauthenticated by definition; thread-match-only suppression would reopen the forgery vector closed in n5-06 (fabricated In-Reply-To suppresses a victim carrier). Pin restored as documented xfail.
+7. scan-full vs scan-cap tension — RESOLVED for scanning (2026-12-30): both ingest transports scan the full decoded body for intent; only STORAGE is capped at 20000 chars. Tail opt-outs can never be missed; memory exposure unchanged (bytes already fetched). Tradeoff: hostile tail content can flip classification — mitigated by quote-stripping + ambiguity routing, accepted per compliance-first.
+
+## Round n5 closure (2026-12-30 afternoon)
+
+- All 6 lanes delivered convergent coverage (2-3 workers each): compliance regex escapes, reviewhold clean bill, classifyrace, backup rounds 2-3, unsub round 2, ingest robustness
+- 20+ strict-xfail pins inverted into permanent regression tests; suite 2708 passed
+- Round n6 armed: scanfull-attack, posguard (squashed-matching collateral measurement), queue round 2, restore drill round 2, unsub round 3, template/placeholder probe
+
 5. classify_reply lock-contention 500s under concurrency — ACCEPTED RISK (2026-12-30): first-wins SQL protects correctness; failure mode is a retriable 500 on a low-frequency operator action. Not wrapped in db_write_retry because the function has non-atomic side effects (best-effort task insertion, background drafting) that make blind retries unsafe — correct quarantine behavior, not a defect
 
 ## Current production state (updated 2026-12-26 — 11 deploys this day, suite 1119 passed; see METRICS.md for the daily log)
