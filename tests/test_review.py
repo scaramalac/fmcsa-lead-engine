@@ -353,12 +353,19 @@ def test_control_original_allocation_regression(audit):
     assert allocation == {"P":75, "W":25}
 
 
-def test_control_reputation_hold_blocks_selected_status(audit):
+def test_control_reputation_hold_defers_active_behind_unheld(audit):
+    """Pre-dec-30 this pinned holds as hard exclusions. Operator directive dec 30: capacity
+    never idles — held pools backfill remaining capacity after unheld pools are exhausted.
+    Strict pin: with capacity scarce (1 slot), the enrolled lead is NEVER the held status —
+    unheld priority wins; the hold also stays visible as a recorded restriction."""
     a = audit
-    a.s.save_settings({"send_status_active":"1", "status_hold_active":"synthetic hold"})
+    a.s.save_settings({"send_status_active":"1", "status_hold_active":"synthetic hold",
+                       "auto_queue_daily": "1"})
     a.s.auto_queue_leads()
     assert a.s.get_setting(a.db,"send_status_active") == "1"
-    assert not a.db.execute("select count(*) from outreach_leads where dot_number in ('A1','A2')").fetchone()[0]
+    enrolled = [r[0] for r in a.db.execute("select dot_number from outreach_leads").fetchall()]
+    assert enrolled, "capacity must still be used despite the hold"
+    assert not any(d in ("A1","A2") for d in enrolled), f"held active must defer to unheld inventory: {enrolled}"
 
 
 def test_control_transient_error_records_retry(audit, monkeypatch):
