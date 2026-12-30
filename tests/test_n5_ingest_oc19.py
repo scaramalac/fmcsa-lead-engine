@@ -174,7 +174,7 @@ def run_imap(env, monkeypatch, raws, fail_header_nums=()):
     c.commit()
     monkeypatch.setattr(ses, "dec_password", lambda v: "pw")
     monkeypatch.setattr(ses.imaplib, "IMAP4_SSL",
-                        lambda host, port: FakeIMAP(raws, fail_header_nums))
+                        lambda *a, **k: FakeIMAP(raws, fail_header_nums))
     try:
         res = ses.imap_poll_once()
         return res, _state(c)
