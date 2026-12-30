@@ -68,7 +68,7 @@ def _good_gpg_runner(calls):
 
 def test_happy_path_encrypts_all_artifacts_no_plaintext(tmp_path, monkeypatch):
     mod, backup_dir = _base_env(tmp_path, monkeypatch, docs=True, leads=True, weekday=6)  # Sunday
-    monkeypatch.setenv("BACKUP_GPG_PASSPHRASE", "pw")
+    monkeypatch.setenv("BACKUP_GPG_PASSPHRASE", "passphrase-xq9-unique")
     calls=[]
     monkeypatch.setattr(mod.subprocess, "run", _good_gpg_runner(calls))
     rc = mod.main()
@@ -82,8 +82,8 @@ def test_happy_path_encrypts_all_artifacts_no_plaintext(tmp_path, monkeypatch):
     assert not list(backup_dir.glob("leads-*.db"))
     # passphrase passed via stdin fd, not argv
     for c in calls:
-        assert "pw" not in " ".join(c["cmd"])
-        assert c["input"] == b"pw"
+        assert "passphrase-xq9-unique" not in " ".join(c["cmd"])
+        assert c["input"] == b"passphrase-xq9-unique"
         assert "--passphrase-fd" in c["cmd"]
 
 def test_missing_passphrase_fail_closed_no_plaintext_left(tmp_path, monkeypatch):
@@ -112,7 +112,7 @@ def test_whitespace_only_passphrase_accepted_currently(tmp_path, monkeypatch):
 def test_gpg_missing_leaves_plaintext_outreach_gz(tmp_path, monkeypatch):
     # FINDING: if gpg binary missing, subprocess.run raises before unlink -> plaintext .gz remains
     mod, backup_dir = _base_env(tmp_path, monkeypatch)
-    monkeypatch.setenv("BACKUP_GPG_PASSPHRASE", "pw")
+    monkeypatch.setenv("BACKUP_GPG_PASSPHRASE", "passphrase-xq9-unique")
     def boom(cmd, **kw): raise FileNotFoundError("gpg not found")
     monkeypatch.setattr(mod.subprocess, "run", boom)
     with pytest.raises(FileNotFoundError):
@@ -125,7 +125,7 @@ def test_gpg_missing_leaves_plaintext_outreach_gz(tmp_path, monkeypatch):
 def test_gpg_failure_midstream_leaves_plaintext_outreach_gz(tmp_path, monkeypatch):
     # FINDING: gpg nonzero/CalledProcessError before unlink -> plaintext .gz remains
     mod, backup_dir = _base_env(tmp_path, monkeypatch)
-    monkeypatch.setenv("BACKUP_GPG_PASSPHRASE", "pw")
+    monkeypatch.setenv("BACKUP_GPG_PASSPHRASE", "passphrase-xq9-unique")
     def fail(cmd, **kw):
         raise subprocess.CalledProcessError(2, cmd, b"", b"gpg: fatal error")
     monkeypatch.setattr(mod.subprocess, "run", fail)
@@ -138,7 +138,7 @@ def test_gpg_failure_midstream_leaves_plaintext_outreach_gz(tmp_path, monkeypatc
 def test_gpg_failure_during_docs_leaves_plaintext_docs_tar(tmp_path, monkeypatch):
     # FINDING: outreach encrypted ok, then docs encrypt fails -> plaintext lead-docs tar remains
     mod, backup_dir = _base_env(tmp_path, monkeypatch, docs=True)
-    monkeypatch.setenv("BACKUP_GPG_PASSPHRASE", "pw")
+    monkeypatch.setenv("BACKUP_GPG_PASSPHRASE", "passphrase-xq9-unique")
     calls=[]
     def selective(cmd, **kw):
         args=list(cmd); inp=args[-1]; out=args[args.index("--output")+1]
@@ -159,7 +159,7 @@ def test_gpg_failure_during_docs_leaves_plaintext_docs_tar(tmp_path, monkeypatch
 def test_gpg_failure_during_leads_leaves_plaintext_leads_gz(tmp_path, monkeypatch):
     # FINDING: leads registry encrypt fails on Sunday -> plaintext leads .db.gz remains
     mod, backup_dir = _base_env(tmp_path, monkeypatch, leads=True, weekday=6)
-    monkeypatch.setenv("BACKUP_GPG_PASSPHRASE", "pw")
+    monkeypatch.setenv("BACKUP_GPG_PASSPHRASE", "passphrase-xq9-unique")
     def selective(cmd, **kw):
         args=list(cmd); inp=args[-1]; out=args[args.index("--output")+1]
         if inp.endswith("leads-20270103-120000.db.gz") or "leads-" in inp:
@@ -189,7 +189,7 @@ def test_passphrase_not_in_logs_or_exception_text(tmp_path, monkeypatch, caplog)
 
 def test_rotation_removes_legacy_plaintext(tmp_path, monkeypatch):
     mod, backup_dir = _base_env(tmp_path, monkeypatch)
-    monkeypatch.setenv("BACKUP_GPG_PASSPHRASE", "pw")
+    monkeypatch.setenv("BACKUP_GPG_PASSPHRASE", "passphrase-xq9-unique")
     monkeypatch.setattr(mod.subprocess, "run", _good_gpg_runner([]))
     backup_dir.mkdir(exist_ok=True)
     (backup_dir / "outreach-20260101-000000.db.gz").write_bytes(b"old")
@@ -204,7 +204,7 @@ def test_rotation_mixed_states_leaves_unmanaged_plaintext_names(tmp_path, monkey
     # FINDING: rotation only removes legacy *.db.gz / *.tar.gz exact patterns and rotates *.gz.gpg names.
     # A stray plaintext file with odd name is unmanaged; also .db.tmp etc not cleaned.
     mod, backup_dir = _base_env(tmp_path, monkeypatch)
-    monkeypatch.setenv("BACKUP_GPG_PASSPHRASE", "pw")
+    monkeypatch.setenv("BACKUP_GPG_PASSPHRASE", "passphrase-xq9-unique")
     monkeypatch.setattr(mod.subprocess, "run", _good_gpg_runner([]))
     backup_dir.mkdir(exist_ok=True)
     stray = backup_dir / "outreach-20260101-000000.db"  # uncompressed stray
@@ -216,7 +216,7 @@ def test_rotation_mixed_states_leaves_unmanaged_plaintext_names(tmp_path, monkey
 def test_leads_gpg_rotation_only_on_sunday(tmp_path, monkeypatch):
     # FINDING: leads encrypted backups are only rotated on Sunday branch; non-Sunday accumulates
     mod, backup_dir = _base_env(tmp_path, monkeypatch, weekday=1)  # Tuesday
-    monkeypatch.setenv("BACKUP_GPG_PASSPHRASE", "pw")
+    monkeypatch.setenv("BACKUP_GPG_PASSPHRASE", "passphrase-xq9-unique")
     monkeypatch.setattr(mod.subprocess, "run", _good_gpg_runner([]))
     backup_dir.mkdir(exist_ok=True)
     for i in range(10):
