@@ -4,13 +4,14 @@
   "proposed_replacements": [
     {
       "id": "C1A",
-      "body": "On December 13, 2026, Mississippi’s transportation department reported a cybersecurity incident. The agency said it caught the attack early and its systems were operating.\n\nWho would notice a problem on a dispatch computer at 2 a.m.?\n\nI represent a cybersecurity team specializing in transportation and logistics. I can arrange a consultation and provide you with a customized proposal for protecting your business. Coverage can include 24/7 monitoring, email protection and incident response.\n\nUse your company domain to get a free score for six public email and domain settings.",
+      "body": "A dispatcher arrives Monday morning to find the inbox full of replies to messages nobody sent. Somewhere over the weekend, someone logged in and read everything — delivery instructions, driver settlements, customer contacts.\n\nWho would notice a problem on a dispatch computer at 2 a.m.?\n\nI represent a cybersecurity team specializing in transportation and logistics. I can arrange a consultation and provide you with a customized proposal for protecting your business. Coverage can include 24/7 monitoring, email protection and incident response.\n\nUse your company domain to get a free score for six public email and domain settings.",
       "subjects": [
-        "What a December cyber incident means for dispatch",
-        "Mississippi DOT’s December cybersecurity incident",
-        "Cybersecurity for dispatch after a DOT incident",
+        "Who checks dispatch email after hours?",
+        "A weekend inbox problem nobody noticed",
+        "Cybersecurity for dispatch while you sleep",
         "Would dispatch spot a cyberattack after hours?"
-      ]
+      ],
+      "revision_note": "2026-12-30: rewritten per Stan — Mississippi DOT incident hook removed; replaced with an original fictional weekend-intrusion scenario in the style of C1B. No real-world incident claims remain."
     },
     {
       "id": "C1B",
