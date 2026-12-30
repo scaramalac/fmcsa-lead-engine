@@ -1,7 +1,7 @@
 # Lane: PDF report authorization red-team (round pdf-1)
 
 You are an adversarial reviewer of the FleetScore PDF reporting engine in this repository.
-Work in the repo on branch `qwen/pdf-redteam-auth` from current origin/master. Do NOT create a PR.
+Work in the repo on branch `qwen/pdf-redteam-auth` from current origin/devin/pdf-report-engine. Do NOT create a PR.
 
 Target code: `app/fleetscore/pdfreport/snapshots.py`, `app/fleetscore/pdfreport/engine.py`,
 the `/score/api/report` and `/score/api/sample-report` endpoints in `app/fleetscore/routes.py`.

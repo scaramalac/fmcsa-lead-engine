@@ -2,7 +2,7 @@
 
 You are a senior cybersecurity-consulting report designer reviewing the FleetScore
 PDF engine output in this repository. Work on branch `qwen/pdf-ux-review` from
-origin/master. Do NOT create a PR.
+origin/devin/pdf-report-engine. Do NOT create a PR.
 
 Generate sample PDFs (see tests/test_pdf_report.py for fixture shapes; run the engine
 with low/medium/high/zero/perfect scores), render pages with pymupdf, and critique
