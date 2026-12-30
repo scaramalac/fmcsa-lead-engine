@@ -2485,11 +2485,13 @@ def _neg_search_combined(fresh_text: str, subject: str) -> bool:
 
 
 def _pos_search(text: str) -> bool:
-    variants = list(_match_variants(text))
-    if any(POSITIVE_REPLY_RE.search(v) for v in variants):
-        return True
-    sq = _squashed(variants[0] if variants else "")
-    return bool(sq) and bool(POSITIVE_REPLY_RE_SQ.search(sq))
+    # NO squashed pass here — asymmetry is deliberate (self-analysis n5 batch3):
+    # a missed negative is a compliance violation, so negative matching gets the
+    # aggressive squashed pass. A missed positive costs little (reply stays neutral
+    # for operator triage), while a squashed FALSE positive flips status/branching/
+    # notifications — e.g. "Keyes, Inc" squashed contains "yes," — so positive
+    # matching stays boundary-anchored only.
+    return any(POSITIVE_REPLY_RE.search(v) for v in _match_variants(text))
 
 def _ambiguous_quoted_chain(fresh_text: str) -> bool:
     """True when positive intent is in the FIRST blank-line-separated block but
