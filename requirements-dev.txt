@@ -1,0 +1,4 @@
+# test/measurement-only dependencies — never installed in production
+# (pymupdf pulls onnxruntime/numpy/networkx transitively: heavy, test-only)
+-r requirements.txt
+pymupdf==2.3
