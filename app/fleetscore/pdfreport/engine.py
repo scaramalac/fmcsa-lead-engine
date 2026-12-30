@@ -147,7 +147,15 @@ def build_report(snapshot: dict, branding: dict | None = None) -> bytes:
     snapshot["rows"] = validate_rows(snapshot.get("rows"))
     snapshot["score"] = score_from_rows(snapshot["rows"])
     snapshot["domain"] = strip_invisible(snapshot.get("domain", ""))[:250]
-    branding = dict(branding or {})
+    # OC-3 finding: operator-configured branding also reaches raw canvas paths —
+    # strip the same invisible/control classes centrally; length-capped per field
+    branding = {k: strip_invisible(v)[:300] if isinstance(v, str) else v for k, v in (branding or {}).items()}
+    # link annotations must never carry non-https schemes — the settings API validates,
+    # but env-fallback branding bypasses it; enforce at render time (defense in depth)
+    for urlkey in ("booking_url", "score_url", "website"):
+        v = branding.get(urlkey)
+        if isinstance(v, str) and v.strip() and not v.strip().lower().startswith("https://"):
+            branding[urlkey] = ""
     advisor_name = branding.get("advisor_name", "Stan C")
     advisor_title = branding.get("advisor_title", "Cybersecurity Advisor")
     booking_url = (branding.get("booking_url") or "").strip()
