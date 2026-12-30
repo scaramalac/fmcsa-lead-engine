@@ -152,7 +152,7 @@ def test_partial_gpg_write_on_exception_removed(tmp_path, monkeypatch):
 
 # 4) symlink attacks on backup dir
 
-@pytest.mark.xfail(strict=True, reason="confirmed vuln: backup follows symlink on gz output and overwrites victim with plaintext gzipped DB; cleanup removes symlink but leaked plaintext remains at victim path")
+# INVERTED n5 integration: fix verified — victim never overwritten (temp-backed writes + rename-over)
 def test_symlinked_gz_target_does_not_overwrite_victim_with_plaintext(tmp_path, monkeypatch):
     """CONFIRMED VULN (n5-04/OC-12): pre-created gz symlink is followed by gzip.open('wb'),
     overwriting victim with gzipped DB plaintext before encryption. On gpg failure cleanup

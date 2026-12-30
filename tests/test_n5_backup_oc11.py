@@ -226,25 +226,17 @@ def test_disk_full_during_gpg_output_no_plaintext(monkeypatch, tmp_path):
     assert _plaintext_leftovers(paths["bkdir"]) == []
 
 
-@pytest.mark.xfail(strict=True, reason="backup_outreach.main() leaves raw plaintext .db behind on disk-full during gzip write (scripts/backup_outreach.py:76-92) - raw.unlink() never reached")
+# INVERTED n5 integration
 def test_disk_full_during_gzip_write_no_plaintext(monkeypatch, tmp_path):
     """Disk full before encryption (during gzip creation) must not leave plaintext gz/raw behind."""
     paths = _patch_env(monkeypatch, tmp_path, passphrase="secret")
 
-    class BoomGzip:
-        def __enter__(self):
-            return self
-        def __exit__(self, *a):
-            return False
-        def write(self, data):
-            raise OSError(28, "No space left on device")
+    # INVERTED n5 integration: post-fix the gz target has an unpredictable temp name,
+    # so filename-keyed patching cannot trigger — patch the copy loop instead (same failure class)
+    def boom_copy(*a, **k):
+        raise OSError(28, "No space left on device")
 
-    def fake_gzip_open(path, *a, **k):
-        if str(path).endswith(".db.gz") and "wb" in a[:1]:
-            return BoomGzip()
-        return gzip.GzipFile(path, *a, **k) if a else gzip.GzipFile(path, **k)
-
-    monkeypatch.setattr(bo.gzip, "open", fake_gzip_open)
+    monkeypatch.setattr(bo.shutil, "copyfileobj", boom_copy)
     fake = FakeGPG(mode="ok")
     monkeypatch.setattr(bo.subprocess, "run", fake)
     with pytest.raises(OSError):
@@ -327,7 +319,7 @@ def test_symlink_bkdir_not_refused_but_no_plaintext(monkeypatch, tmp_path):
     assert _plaintext_leftovers(real_bkdir) == []
 
 
-@pytest.mark.xfail(strict=True, reason="backup_outreach.main() follows pre-existing symlink for raw/gz backup file paths (scripts/backup_outreach.py:76-92) - arbitrary file overwrite/read via symlink")
+# INVERTED n5 integration: fix verified
 def test_symlinked_backup_target_file_is_not_followed(monkeypatch, tmp_path):
     if not _can_symlink(tmp_path):
         pytest.skip("symlinks not supported/permitted in this environment")
@@ -345,7 +337,7 @@ def test_symlinked_backup_target_file_is_not_followed(monkeypatch, tmp_path):
     assert victim.read_text() == "ORIGINAL", "symlinked backup target was overwritten"
 
 
-@pytest.mark.xfail(strict=True, reason="backup_outreach._encrypt() follows symlinked .gpg output path (scripts/backup_outreach.py:53-65) - gpg writes through symlink")
+# INVERTED n5 integration: fix verified
 def test_symlinked_gpg_output_not_followed(monkeypatch, tmp_path):
     if not _can_symlink(tmp_path):
         pytest.skip("symlinks not supported/permitted in this environment")
