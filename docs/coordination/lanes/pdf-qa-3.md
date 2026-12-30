@@ -1,7 +1,7 @@
 # Lane: PDF layout QA automation (round pdf-3)
 
 You are a QA engineer for the FleetScore PDF reporting engine in this repository.
-Work on branch `qwen/pdf-qa-layout` from origin/master. Do NOT create a PR.
+Work on branch `qwen/pdf-qa-layout` from origin/devin/pdf-report-engine. Do NOT create a PR.
 
 The spec requires: no clipped text, no overlapping elements, no unexpected blank pages,
 correct page numbering — verified programmatically where possible.
