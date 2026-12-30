@@ -218,14 +218,16 @@ def test_classify_reply_has_no_lock_retry_and_can_conflict_with_resolve():
     assert "db_write_retry" in resolve_block
 
 
-def test_reopen_has_no_lock_retry_source_level():
+def test_reopen_has_lock_retry_source_level():
+    # INVERTED (n4 integration): pinned the vulnerable pattern pre-fix; now pins the fix —
+    # reopen MUST route through db_write_retry so concurrent resolves never 500.
     from pathlib import Path
 
     src = Path("app/ses.py").read_text(encoding="utf-8")
     r_start = src.find("def reopen_reply(")
     r_end = src.find("def thread_sla_map(", r_start)
     block = src[r_start:r_end]
-    assert "db_write_retry" not in block
+    assert "db_write_retry" in block
     assert "UPDATE replies SET resolved_at=NULL" in block
 
 
