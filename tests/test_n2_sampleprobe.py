@@ -22,10 +22,16 @@ from app.main import app
 
 @pytest.fixture(autouse=True)
 def _reset_sample_cache():
+    # integrator adaptation: n2-06 replaced the legacy global with a per-template cache
     old = routes._SAMPLE_CACHE
     routes._SAMPLE_CACHE = None
+    from app.fleetscore.routes import sample_report as _sr
+    old_cache = getattr(_sr, "_cache", None)
+    _sr._cache = {}
     yield
     routes._SAMPLE_CACHE = old
+    if old_cache is not None:
+        _sr._cache = old_cache
 
 
 @pytest.fixture
@@ -60,7 +66,7 @@ def test_sample_report_get_returns_pdf_and_caches_bytes(client, monkeypatch):
     calls = {"n": 0}
     real = pdf_engine.build_report
 
-    def counted(snapshot, branding):
+    def counted(snapshot, branding, **kw):  # integrator: template kwarg added by n2-06
         calls["n"] += 1
         return real(snapshot, branding)
 
@@ -71,12 +77,13 @@ def test_sample_report_get_returns_pdf_and_caches_bytes(client, monkeypatch):
     assert r1.headers["content-type"].startswith("application/pdf")
     assert r1.content.startswith(b"%PDF")
     assert calls["n"] == 1
-    assert routes._SAMPLE_CACHE == r1.content
+    from app.fleetscore.routes import sample_report as _sr
+    assert _sr._cache.get("standard") == r1.content  # per-template cache post n2-06
 
     r2 = client.get("/score/api/sample-report")
     assert r2.status_code == 200
     assert r2.content == r1.content
-    # second request served from module-global _SAMPLE_CACHE: no regeneration/CPU
+    # second request served from the per-template cache: no regeneration/CPU
     assert calls["n"] == 1
 
 
@@ -126,7 +133,7 @@ def test_sample_report_cached_vs_uncached_header_inconsistency(client, monkeypat
     calls = {"n": 0}
     real = pdf_engine.build_report
 
-    def counted(snapshot, branding):
+    def counted(snapshot, branding, **kw):  # integrator: template kwarg added by n2-06
         calls["n"] += 1
         return real(snapshot, branding)
 
@@ -182,7 +189,7 @@ def test_operator_branding_leaks_into_sample_but_title_overridden(client, monkey
 
     real = pdf_engine.build_report
 
-    def capture(snapshot, branding):
+    def capture(snapshot, branding, **kw):  # integrator: template kwarg added by n2-06
         captured["snapshot"] = snapshot
         captured["branding"] = dict(branding)
         return real(snapshot, branding)
@@ -202,7 +209,7 @@ def test_operator_branding_leaks_into_sample_but_title_overridden(client, monkey
     assert branding.get("phone") == "555-000-1111"
     assert branding.get("email") == "jane@example.com"
     # ...except report_title is explicitly forced to SAMPLE.
-    assert branding.get("report_title") == "SAMPLE — Cybersecurity Assessment Report"
+    assert branding.get("report_title") == "SAMPLE - Cybersecurity Assessment Report"
     assert branding.get("report_title") != "REAL CUSTOMER REPORT"
 
     text = _pdf_text(r.content)
@@ -215,7 +222,7 @@ def test_no_user_controlled_input_reaches_generation(client, monkeypatch):
     captured = {}
     real = pdf_engine.build_report
 
-    def capture(snapshot, branding):
+    def capture(snapshot, branding, **kw):  # integrator: template kwarg added by n2-06
         captured["snapshot"] = dict(snapshot)
         captured["branding_keys"] = sorted((branding or {}).keys())
         return real(snapshot, branding)
