@@ -627,6 +627,18 @@ def domain_dead_no_mx(conn: sqlite3.Connection, domain: str) -> bool:
     return dead
 
 
+def _lead_quality_sql(alias: str = "l") -> str:
+    """SQL predicate mirroring the in-loop role/typo deterministic-quality pre-filter. Production
+    defect dec 30: engagement-score ordering surfaced role-addresses first (they dominate reply
+    history), the in-loop filter then killed ~97% of every top-LIMIT batch — thousands of eligible
+    leads sat below the cutoff while intake enrolled nothing. The filter must live in the query
+    itself so ordering/LIMIT only ever see genuinely eligible leads."""
+    roles = ",".join("'%s'" % r.replace("'", "") for r in sorted(ROLE_ADDRESSES))
+    typos = ",".join("'%s'" % t.replace("'", "") for t in sorted(TYPO_DOMAINS))
+    return ("AND lower(substr(trim({a}.email_address),1,instr(trim({a}.email_address),'@')-1)) NOT IN ({roles}) "
+            "AND lower(substr(trim({a}.email_address),instr(trim({a}.email_address),'@')+1)) NOT IN ({typos})").format(a=alias, roles=roles, typos=typos)
+
+
 def email_syntax_invalid(email: str) -> str:
     """Cheap structural validation — catches FMCSA data-entry garbage that can only bounce:
     whitespace anywhere, missing TLD, misplaced dots, placeholder literals. Deliberately
@@ -6581,6 +6593,7 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
                 if provider_scores:
                     prov_parts = " ".join("WHEN '%s' THEN %.5f" % (pv, sc) for pv, sc in provider_scores.items())
                     prov_case = "(CASE " + provider_bucket_sql() + " " + prov_parts + " ELSE 0 END)"
+                quality_sql = _lead_quality_sql("l")
                 if state_case and prov_case:
                     # multiplicative: both are engagement-rate evidence on the same scale;
                     # a dead provider can't be rescued by a hot state and vice versa
@@ -6608,6 +6621,7 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
                         OR (SELECT count(DISTINCT smh.recipient) FROM sent_messages smh
                         WHERE smh.bounced_at IS NOT NULL AND smh.bounced_at >= clockts('-90 days')
                           AND lower(substr(smh.recipient, instr(smh.recipient,'@')+1)) = lower(substr(l.email_address, instr(l.email_address,'@')+1))) < 2)
+                  {quality_sql}
                 ORDER BY {state_order_sql}l.qualifying_date DESC LIMIT ?
                 """,
                 (excl_params + [shared_threshold, budget * 3]) if excl_params else (shared_threshold, budget * 3),
@@ -11535,6 +11549,7 @@ def compute_allocation_plan(conn, settings, overrides: dict | None = None) -> di
     if len(inventory) < len(fine_keys):
         inventory = {}
         snap_rows = []
+        inv_quality_sql = _lead_quality_sql("l")
         for fine in fine_keys:
             try:
                 # CTE-materialized exclusion sets (production timing dec 23: the correlated
@@ -11564,6 +11579,7 @@ def compute_allocation_plan(conn, settings, overrides: dict | None = None) -> di
                       AND lower(trim(l.email_address)) NOT IN (SELECT c FROM withdrawn_contacts)
                       AND (lower(substr(l.email_address, instr(l.email_address,'@')+1)) IN ('aol.com','att.net','comcast.net','gmail.com','googlemail.com','hotmail.com','icloud.com','live.com','mac.com','mail.com','me.com','msn.com','outlook.com','proton.me','protonmail.com','sbcglobal.net','verizon.net','yahoo.com','ymail.com','zoho.com')
                         OR coalesce((SELECT n FROM bounced_domains bd WHERE bd.d = lower(substr(l.email_address, instr(l.email_address,'@')+1))), 0) < 2)
+                      {inv_quality_sql}
                 """
                 inventory[fine] = int(conn.execute(q, excl_params + [shared_threshold] if excl_params else (shared_threshold,)).fetchone()[0] or 0)
             except Exception:
