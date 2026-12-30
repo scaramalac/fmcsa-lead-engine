@@ -147,7 +147,9 @@ def build_report(snapshot: dict, branding: dict | None = None) -> bytes:
     snapshot["rows"] = validate_rows(snapshot.get("rows"))
     snapshot["score"] = score_from_rows(snapshot["rows"])
     snapshot["domain"] = strip_invisible(snapshot.get("domain", ""))[:250]
-    branding = dict(branding or {})
+    # OC-3 finding: operator-configured branding also reaches raw canvas paths —
+    # strip the same invisible/control classes centrally; length-capped per field
+    branding = {k: strip_invisible(v)[:300] if isinstance(v, str) else v for k, v in (branding or {}).items()}
     advisor_name = branding.get("advisor_name", "Stan C")
     advisor_title = branding.get("advisor_title", "Cybersecurity Advisor")
     booking_url = (branding.get("booking_url") or "").strip()
