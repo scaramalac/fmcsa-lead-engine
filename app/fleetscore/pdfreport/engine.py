@@ -689,7 +689,10 @@ def _methodology(st, snapshot, generated, report_id, disclaimer):
 def _consultation(st, advisor_name, advisor_title, booking_url, score_url, phone, email, website, branding):
     out = []
     from app.fleetscore.pdfreport.qr import qr_for_branding
-    qr_drawing = qr_for_branding(branding, size=70)
+    try:
+        qr_drawing = qr_for_branding(branding, size=70)
+    except Exception:
+        qr_drawing = None  # QR is decorative — never let it fail report generation
 
     class FinalPaint(Flowable):
         def wrap(self, aw, ah):

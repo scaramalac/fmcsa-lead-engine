@@ -114,3 +114,20 @@ def test_pdf_still_valid_with_qr_enabled():
     assert len(r.pages) >= 5
     for page in r.pages:
         assert page.mediabox.width == 612 and page.mediabox.height == 792
+
+
+def test_qr_failure_never_breaks_report():
+    """n2-02 F3: an unexpected QR-path exception must degrade to no-QR, never 500."""
+    import app.fleetscore.pdfreport.qr as qrmod
+    import app.fleetscore.pdfreport.engine as eng
+    orig = qrmod.qr_for_branding
+    def boom(*a, **k):
+        raise RuntimeError("synthetic qr failure")
+    # engine imports the symbol inside the function — patch the module attribute
+    qrmod.qr_for_branding = boom
+    try:
+        pdf = eng.build_report({"domain": "example.test", "rows": [], "generated": "x", "report_id": "t"},
+                               {"booking_url": "https://x.test/book", "qr_enabled": True})
+        assert pdf[:5] == b"%PDF-"
+    finally:
+        qrmod.qr_for_branding = orig
