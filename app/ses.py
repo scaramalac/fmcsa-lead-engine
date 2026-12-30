@@ -8081,11 +8081,11 @@ async def staggered_sender_loop() -> None:
 
     while True:
         try:
-            await asyncio.to_thread(enqueue_due_funnel_steps, 6)
+            await asyncio.to_thread(enqueue_due_funnel_steps, 12)
         except Exception as exc:
             _log_worker_error("enqueue_due_funnel_steps", exc)
         try:
-            await asyncio.to_thread(enqueue_due_enrollment_steps, 25)
+            await asyncio.to_thread(enqueue_due_enrollment_steps, 40)
         except Exception as exc:
             _log_worker_error("enqueue_due_enrollment_steps", exc)
         try:
@@ -8093,7 +8093,7 @@ async def staggered_sender_loop() -> None:
         except Exception as exc:
             _log_worker_error("recover_orphaned_processing", exc)
         try:
-            await asyncio.to_thread(process_send_queue, 3)
+            await asyncio.to_thread(process_send_queue, 12)
         except Exception as exc:
             _log_worker_error("process_send_queue", exc)
         if time.time() - _last_imap_poll > 60:
