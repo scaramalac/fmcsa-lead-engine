@@ -31,17 +31,20 @@ def make_qr_drawing(url: str, size: float = 70):
     if not matrix:
         return None
     modules = len(matrix)
-    scale = size / float(modules)
+    # ISO quiet zone: 4 modules of margin on every side, required for reliable scanning
+    quiet = 4
+    scale = size / float(modules + quiet * 2)
     drawing = Drawing(size, size)
     drawing.add(Rect(0, 0, size, size, fillColor=colors.white, strokeColor=None, strokeWidth=0))
     dark = colors.HexColor("#0B1A2B")
+    off = quiet * scale
     for ry, row in enumerate(matrix):
-        y = size - ((ry + 1) * scale)
+        y = size - ((ry + 1) * scale) - off
         for cx, cell in enumerate(row):
             if cell:
                 drawing.add(
                     Rect(
-                        cx * scale,
+                        cx * scale + off,
                         y,
                         scale,
                         scale,

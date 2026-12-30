@@ -767,7 +767,7 @@ def _consultation(st, advisor_name, advisor_title, booking_url, score_url, phone
                 c.linkURL(score_url, (290, by, 490, by + 40), relative=0)
             if qr_drawing and booking_url:
                 qr_x = 430
-                qr_y = by - 20
+                qr_y = by - 90
                 renderPDF.draw(drawing=qr_drawing, canvas=c, x=qr_x, y=qr_y, showBoundary=0)
                 c.linkURL(booking_url, (qr_x, qr_y, qr_x + 70, qr_y + 70), relative=0)
                 c.setFillColor(TEAL_LIGHT)
