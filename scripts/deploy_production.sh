@@ -8,6 +8,7 @@ cp data/outreach.db "data/pre-deploy-backup-$STAMP.db"
 ls -t data/pre-deploy-backup-*.db 2>/dev/null | tail -n +4 | while read f; do gzip -5 "$f" 2>/dev/null || true; done
 find data -name 'pre-deploy-backup-*.db.gz' -mtime +7 -delete 2>/dev/null || true
 git fetch -q origin && git reset -q --hard origin/master
+venv/bin/pip install -r requirements.txt
 sudo systemctl restart fmcsa.service
 sleep 4
 systemctl is-active fmcsa.service
