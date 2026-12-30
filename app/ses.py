@@ -11508,6 +11508,28 @@ def compute_allocation_plan(conn, settings, overrides: dict | None = None) -> di
         try:
             for sr in conn.execute("SELECT status, eligible_count FROM inventory_snapshot").fetchall():
                 inventory[sr["status"]] = int(sr["eligible_count"] or 0)
+            # the snapshot freezes never-enrolled inventory at compute time — but intake keeps
+            # draining it through the day (production dec 30: morning run consumed the pending
+            # pool, the reused snapshot still counted it, planner allocated passes into empty
+            # inventory and execution found NO_ELIGIBLE_INVENTORY with fallback never engaging).
+            # subtract per-status enrollments since the snapshot was computed.
+            snap_ts = ""
+            try:
+                snap_ts = conn.execute("SELECT max(computed_at) FROM inventory_snapshot").fetchone()[0] or ""
+            except Exception:
+                snap_ts = ""
+            if snap_ts and inventory:
+                drained: dict[str, int] = {}
+                for dr in conn.execute(
+                    """SELECT lower(coalesce(l.authority_status,'')) st, count(*) n
+                       FROM outreach_leads ol JOIN fmcsa.leads l ON l.dot_number = ol.dot_number
+                       WHERE ol.created_at >= ? GROUP BY 1""",
+                    (snap_ts,),
+                ).fetchall():
+                    drained[_status_key(dr["st"])] = int(dr["n"] or 0)
+                for dk, dn in drained.items():
+                    if dk in inventory:
+                        inventory[dk] = max(0, inventory[dk] - dn)
         except Exception:
             inventory = {}
     if len(inventory) < len(fine_keys):
