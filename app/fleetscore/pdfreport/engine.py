@@ -350,7 +350,8 @@ def _executive_summary(st, snapshot, score, grade, findings, report_id):
     hero = Table([[DrawingFlowable(gauge(score, size=64, label=""), width=64, height=64),
                    Paragraph('<font size="22"><b>%d</b></font><font size="11"> / 100</font><br/><font size="10" color="#5a6b7d">Grade %s — public policy score</font>' % (int(round(score)), grade), st["body"])]],
                  colWidths=[80, CONTENT_WIDTH - 80])
-    hero.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
+    hero.setStyle(TableStyle([
+            ("FONTNAME", (0, 0), (-1, -1), FONT),("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
                               ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
     out = [SectionBanner(2, "Executive Summary", dest="sec2"), Spacer(1, 10), hero, Spacer(1, 8)]
     counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
@@ -382,7 +383,8 @@ def _executive_summary(st, snapshot, score, grade, findings, report_id):
                   _exec_card("High + Critical", str(counts.get("high", 0) + counts.get("critical", 0)), "priority attention", RED if counts.get("high") or counts.get("critical") else GREEN),
                   _exec_card("Recoverable points", str(sum(f["points_recoverable"] for f in findings)), "if all corrections verified", BLUE)]],
                 colWidths=[(CONTENT_WIDTH - 24) / 3 + 8] * 3)
-    row.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
+    row.setStyle(TableStyle([
+            ("FONTNAME", (0, 0), (-1, -1), FONT),("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
                              ("RIGHTPADDING", (0, 0), (-1, -1), 4)]))
     out.append(row)
     out.append(Spacer(1, 10))
@@ -432,6 +434,7 @@ def _scorecard(st, snapshot, score, rows):
                            bar])
     t = Table(table_rows, colWidths=[104, 180, 66, 154])
     t.setStyle(TableStyle([
+            ("FONTNAME", (0, 0), (-1, -1), FONT),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("ROWBACKGROUNDS", (0, 1), (-1, -1), [WHITE, FOG]),
         ("LINEBELOW", (0, 0), (-1, 0), 0.8, NAVY),
@@ -466,6 +469,7 @@ def _scorecard(st, snapshot, score, rows):
                          Paragraph("—", st["small"])])
     t2 = Table(cov_rows, colWidths=[130, 290, 90])
     t2.setStyle(TableStyle([
+            ("FONTNAME", (0, 0), (-1, -1), FONT),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("ROWBACKGROUNDS", (0, 0), (-1, -1), [FOG, WHITE]),
         ("TOPPADDING", (0, 0), (-1, -1), 5),
@@ -498,14 +502,16 @@ def _detailed_findings(st, findings):
         header = Table([[chip(f["severity"].upper(), SEVERITY_COLORS.get(f["severity"], SLATE)),
                          Paragraph("<b>%s — %s</b>" % (f["id"], esc(f["title"])), st["h3"])]],
                        colWidths=[70, CONTENT_WIDTH - 70])
-        header.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LEFTPADDING", (0, 0), (-1, -1), 0)]))
+        header.setStyle(TableStyle([
+            ("FONTNAME", (0, 0), (-1, -1), FONT),("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LEFTPADDING", (0, 0), (-1, -1), 0)]))
         block.append(header)
         meta = Table([[Paragraph("<b>Category:</b> %s" % esc(f["category"]), st["small"]),
                        Paragraph("<b>Suggested owner:</b> %s" % esc(f["owner"]), st["small"]),
                        Paragraph("<b>Effort:</b> %s" % esc(f["effort"]), st["small"]),
                        Paragraph("<b>Timeline:</b> %s" % esc(f["timeline"]), st["small"])]],
                      colWidths=[120, 170, 120, CONTENT_WIDTH - 410])
-        meta.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 2),
+        meta.setStyle(TableStyle([
+            ("FONTNAME", (0, 0), (-1, -1), FONT),("LEFTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 2),
                                   ("BOTTOMPADDING", (0, 0), (-1, -1), 2), ("VALIGN", (0, 0), (-1, -1), "TOP"),
                                   ("LINEABOVE", (0, 0), (-1, 0), 0.5, LINE),
                                   ("LINEBELOW", (0, 0), (-1, -1), 0.5, LINE)]))
@@ -575,6 +581,7 @@ def _roadmap(st, findings):
                          Paragraph(dep, st["small"])])
         t = Table(rows, colWidths=[18, 268, 92, 78, CONTENT_WIDTH - 456])
         t.setStyle(TableStyle([
+            ("FONTNAME", (0, 0), (-1, -1), FONT),
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
             ("ROWBACKGROUNDS", (0, 1), (-1, -1), [WHITE, FOG]),
             ("LINEBELOW", (0, 0), (-1, 0), 0.8, NAVY),
@@ -615,6 +622,7 @@ def _projection_section(st, score, proj):
                      Paragraph("%d / 100" % p["cumulative_after"], st["small"]), bar])
     t = Table(rows, colWidths=[70, 150, 140, CONTENT_WIDTH - 360])
     t.setStyle(TableStyle([
+            ("FONTNAME", (0, 0), (-1, -1), FONT),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("ROWBACKGROUNDS", (0, 1), (-1, -1), [WHITE, FOG]),
         ("LINEBELOW", (0, 0), (-1, 0), 0.8, NAVY),

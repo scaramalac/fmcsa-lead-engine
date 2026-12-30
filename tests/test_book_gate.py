@@ -44,7 +44,18 @@ def _session(client):
     return r.json()["session"]
 
 
+def _backdate(sid, seconds=3600):
+    """Simulate elapsed wall-clock watching time — honest viewers always have it,
+    so completion-logic tests backdate rather than tripping the pacing guard."""
+    import sqlite3
+    conn = sqlite3.connect(os.environ["SCORE_DB"], timeout=10)
+    conn.execute("UPDATE book_session SET created = created - ? WHERE id=?", (seconds, sid))
+    conn.commit()
+    conn.close()
+
+
 def _complete(client, sid):
+    _backdate(sid)
     r = client.post("/book/api/progress", json={"session": sid, "ranges": full_coverage(), "ended": True})
     assert r.status_code == 200, r.text
     return r.json().get("authorization")
@@ -101,6 +112,7 @@ def test_seek_gap_breaks_completion(env):
 
 def test_tail_tolerance_allows_small_end_gap(env):
     sid = _session(env)
+    _backdate(sid)
     r = env.post("/book/api/progress", json={"session": sid, "ranges": [[0.0, 19.0]], "ended": True})
     # 19 of 20s — within the 1.5s end tolerance, one contiguous span
     assert r.json().get("authorization")
@@ -109,6 +121,7 @@ def test_tail_tolerance_allows_small_end_gap(env):
 def test_incremental_coverage_accumulates(env):
     """Pausing/resuming across many progress posts still completes."""
     sid = _session(env)
+    _backdate(sid)
     env.post("/book/api/progress", json={"session": sid, "ranges": [[0.0, 5.0]], "ended": False})
     env.post("/book/api/progress", json={"session": sid, "ranges": [[5.0, 12.0]], "ended": False})
     r = env.post("/book/api/progress", json={"session": sid, "ranges": [[12.0, 20.0]], "ended": True})
@@ -118,6 +131,7 @@ def test_incremental_coverage_accumulates(env):
 def test_rewind_replay_still_counts_once(env):
     """Replayed segments don't double-count but don't hurt either."""
     sid = _session(env)
+    _backdate(sid)
     env.post("/book/api/progress", json={"session": sid, "ranges": [[0.0, 10.0], [2.0, 8.0]], "ended": False})
     r = env.post("/book/api/progress", json={"session": sid, "ranges": [[10.0, 20.0]], "ended": True})
     assert r.json().get("authorization")
@@ -207,3 +221,35 @@ def test_page_never_contains_phone_or_booking_url(env):
     assert r.status_code == 200
     assert "tel:" not in r.text and "calendly.com" not in r.text.lower()
     assert "autoplay" not in r.text.lower()
+
+
+# ---------------- wall-clock pacing (OC-6 finding hardening) ----------------
+
+def test_instant_fabricated_coverage_denied_by_pacing(env):
+    """The OC-6 attack: single POST with full fabricated coverage seconds after
+    session creation must NOT complete — coverage cannot accrue faster than real time."""
+    sid = _session(env)
+    r = env.post("/book/api/progress", json={"session": sid, "ranges": full_coverage(), "ended": True})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["complete"] is False
+    assert "authorization" not in data
+
+
+def test_pacing_boundary(env):
+    """Elapsed >= 80% of duration passes; less does not."""
+    sid = _session(env)
+    _backdate(sid, seconds=int(DURATION * 0.79))  # just under — still denied
+    r = env.post("/book/api/progress", json={"session": sid, "ranges": full_coverage(), "ended": True})
+    assert r.json().get("complete") is False
+    sid2 = _session(env)
+    _backdate(sid2, seconds=int(DURATION * 0.81) + 2)  # over — allowed
+    r2 = env.post("/book/api/progress", json={"session": sid2, "ranges": full_coverage(), "ended": True})
+    assert r2.json().get("complete") is True
+    assert r2.json().get("authorization")
+
+
+def test_honest_elapsed_completion_unaffected(env):
+    sid = _session(env)
+    token = _complete(env, sid)  # _complete backdates — honest elapsed path
+    assert token and len(token) > 20
