@@ -197,13 +197,9 @@ def test_no_span_overlaps_cover_score_digits(name):
 
 # ---------------- card check: every text span within 36pt margins ----------------
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="header/footer/disclaimer text sits inside the 36pt margin in every render: "
-           "engine.py:113,115 header baseline PAGE_H-19 -> span y0~12.5; engine.py:125,127 "
-           "footer baseline y=22 -> span y1~771.8; engine.py:310 cover disclaimer line 2 "
-           "baseline y=35 -> span y1~758.9; page/coordinates in "
-           "docs/coordination/findings/n1-extreme-layout-OC-20.md")
+# Fixed in round n3 integration: header/footer furniture and cover disclaimer moved
+# outside the 36pt quiet zone (header baseline PAGE_H-44, footer baseline y=39,
+# cover disclaimer baseline y=47). This is now a permanent post-fix regression test.
 @pytest.mark.parametrize("name", SCENARIO_IDS)
 def test_every_text_span_within_36pt_margins(name):
     doc = _doc(name)
