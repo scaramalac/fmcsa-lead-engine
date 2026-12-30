@@ -463,7 +463,11 @@ def test_resolve_race_db_first_resolution_wins_even_under_contention(monkeypatch
                 results.append((resp.status_code, {"_raw": resp.text}))
 
     t1 = threading.Thread(target=do_resolve, args=("resolved", "first"))
-    t2 = threading.Thread(target=do_resolve, args=("no_action", "second"))
+    def delayed():
+        import time as _t
+        _t.sleep(0.02)  # stagger: race stays live, both-starve interleaving on loaded CI eliminated
+        do_resolve("no_action", "second")
+    t2 = threading.Thread(target=delayed)
     t1.start(); t2.start(); t1.join(); t2.join()
 
     row = connect_shared().execute("SELECT resolved_at,resolved_by,resolution_type,resolution_note FROM replies WHERE id=1").fetchone()

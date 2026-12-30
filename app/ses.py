@@ -2325,9 +2325,42 @@ def strip_quoted_reply(text: str) -> str:
     return "\n".join(out).strip()
 
 
+def _norm_for_intent_match(text: str) -> str:
+    """Normalize reply text BEFORE intent-regex matching so evasion tricks can't
+    slip opt-outs past suppression (n5-01 OC-2 compliance-critical pins):
+    - zero-width / invisible format chars removed ("unsub\u200bscribe")
+    - all whitespace runs collapsed to single spaces ("stop  emailing", tabs)
+    - common Cyrillic/Greek homoglyphs folded to ASCII lookalikes
+    Matching only — the stored reply text is never modified."""
+    import unicodedata
+    if not text:
+        return ""
+    t = unicodedata.normalize("NFKC", text)
+    t = "".join(ch for ch in t if unicodedata.category(ch) != "Cf")
+    t = re.sub(r"\s+", " ", t)
+    homo = str.maketrans({
+        "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c",
+        "\u0445": "x", "\u0456": "i", "\u0458": "j", "\u04cf": "l", "\u044d": "e",
+        "\u0391": "A", "\u0392": "B", "\u0395": "E", "\u0397": "H", "\u0399": "I",
+        "\u039a": "K", "\u039c": "M", "\u039d": "N", "\u039f": "O", "\u03a1": "P",
+        "\u03a4": "T", "\u03a7": "X", "\u03b1": "a", "\u03b5": "e", "\u03b9": "i",
+        "\u03ba": "k", "\u03bf": "o", "\u03c1": "p", "\u03c4": "t", "\u03c7": "x",
+        "\u00e0": "a", "\u00e8": "e", "\u00ec": "i", "\u00f2": "o", "\u00f9": "u",
+    })
+    return t.translate(homo)
+
+
 NEGATIVE_REPLY_RE = re.compile(r"\b(unsubscribe|remove me|not interested|stop emailing|do not contact|don't contact|no thanks|opt.?out|wrong person|leave me alone|stop contacting|take me off|don't email)\b|^\s*stop\s*[.!]*\s*$", re.IGNORECASE)
 OOO_REPLY_RE = re.compile(r"out of office|automatic reply|auto-?reply|on vacation|away from (the )?office|will return|maternity leave|paternity leave|limited access to (my )?email|currently out of the office|en vacances|fuera de la oficina", re.I)
 POSITIVE_REPLY_RE = re.compile(r"\b(interested|send (me |us )?(over |the )?(details|info|information|terms)|tell me more|sounds good|let'?s talk|call me|sign me up|how do (i|we) (start|sign up|get started)|when can (i|we) start|yes[,!.\s]|i'?m in|count me in|more details|what are the terms|how does it work|how much|what('s| is| are) the (rate|rates|cost|price|pricing|fee|percentage|split)|what do (i|you) need|send (me )?(the )?(application|paperwork|contract)|where do i sign|pricing\??|still have (spots|trucks|openings))\b", re.IGNORECASE)
+
+
+def _neg_search(text: str) -> bool:
+    return bool(NEGATIVE_REPLY_RE.search(_norm_for_intent_match(text or "")))
+
+
+def _pos_search(text: str) -> bool:
+    return bool(POSITIVE_REPLY_RE.search(_norm_for_intent_match(text or "")))
 
 def _ambiguous_quoted_chain(fresh_text: str) -> bool:
     """True when positive intent is in the FIRST blank-line-separated block but
@@ -2339,9 +2372,9 @@ def _ambiguous_quoted_chain(fresh_text: str) -> bool:
     if len(blocks) < 2:
         return False
     first, rest = blocks[0], "\n".join(blocks[1:])
-    return (bool(POSITIVE_REPLY_RE.search(first))
-            and not NEGATIVE_REPLY_RE.search(first)
-            and bool(NEGATIVE_REPLY_RE.search(rest)))
+    return (_pos_search(first)
+            and not _neg_search(first)
+            and _neg_search(rest))
 
 
 
@@ -3150,10 +3183,10 @@ def imap_poll_once() -> dict[str, Any]:
                                 # fresh text always suppresses — ambiguity never shields it. Ambiguity only
                                 # changes routing: suppress + flag for operator review (warm-lead recovery)
                                 # instead of silent terminal auto-negative.
-                                negative_present = bool(NEGATIVE_REPLY_RE.search(fresh_text or "") or NEGATIVE_REPLY_RE.search(subject or ""))
+                                negative_present = _neg_search(fresh_text) or _neg_search(subject)
                                 auto_negative = negative_present and not ambiguous_chain
                                 review_negative = negative_present and ambiguous_chain
-                                auto_positive = (not negative_present) and not ambiguous_chain and bool(POSITIVE_REPLY_RE.search(fresh_text or ""))
+                                auto_positive = (not negative_present) and not ambiguous_chain and _pos_search(fresh_text)
                                 cls = "out_of_office" if ooo else ("negative-auto" if auto_negative else ("negative-review" if review_negative else ("positive-auto" if auto_positive else "")))
                                 llm_cls = ""
                                 if not cls and len((fresh_text or "").split()) >= 8:
@@ -8893,10 +8926,10 @@ def record_inbound_message(conn: sqlite3.Connection, sender: str, subject: str, 
     ambiguous_chain = _ambiguous_quoted_chain(fresh_text)
     # compliance-first (round n4 OC-5): see ingest path — opt-out language always suppresses;
     # ambiguity routes to suppress+review instead of terminal auto-negative.
-    negative_present = bool(NEGATIVE_REPLY_RE.search(fresh_text or "") or NEGATIVE_REPLY_RE.search(subject or ""))
+    negative_present = _neg_search(fresh_text) or _neg_search(subject)
     auto_negative = negative_present and not ambiguous_chain
     review_negative = negative_present and ambiguous_chain
-    auto_positive = (not negative_present) and not ambiguous_chain and bool(POSITIVE_REPLY_RE.search(fresh_text or ""))
+    auto_positive = (not negative_present) and not ambiguous_chain and _pos_search(fresh_text)
     cls = "out_of_office" if ooo else ("negative-auto" if auto_negative else ("negative-review" if review_negative else ("positive-auto" if auto_positive else "")))
     if not cls and len((fresh_text or "").split()) >= 8:
         try:

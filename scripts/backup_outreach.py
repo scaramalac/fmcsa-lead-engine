@@ -39,7 +39,8 @@ def _encrypt(path: Path, pw: str) -> Path:
     (never on the command line, so it cannot leak via process listings).
     Fail-closed: if gpg fails or is missing, the plaintext source AND any partial
     .gpg are removed — plaintext never survives at rest (round n4 probe finding)."""
-    out = path.with_name(path.name + ".gpg")
+    final = path.with_name(path.name + ".gpg")
+    out = _fresh_temp(final)
     try:
         subprocess.run(
             ["gpg", "--batch", "--yes", "--symmetric", "--cipher-algo", "AES256",
@@ -52,8 +53,20 @@ def _encrypt(path: Path, pw: str) -> Path:
             except OSError:
                 pass
         raise
+    os.replace(out, final)  # rename over a symlink never follows it (n5-04)
     path.unlink()
-    return out
+    return final
+
+
+def _fresh_temp(target: Path) -> Path:
+    """Unpredictable temp file in the target's dir for intermediate artifacts.
+    Symlink attacks pre-create the PREDICTABLE final path; a random mkstemp name
+    cannot be pre-created, and os.replace() renames over a symlink rather than
+    following it — so victim files are never written through. (n5-04 OC-11/OC-12)"""
+    import tempfile
+    fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix=".bk-tmp-")
+    os.close(fd)
+    return Path(tmp)
 
 
 def main() -> int:
@@ -62,7 +75,7 @@ def main() -> int:
         return 0
     BKDIR.mkdir(exist_ok=True)
     stamp = datetime.utcnow().strftime("%Y%m%d-%H%M%S")
-    raw = BKDIR / f"outreach-{stamp}.db"
+    raw = _fresh_temp(BKDIR / "outreach.db")
     src = sqlite3.connect(str(DATA))
     try:
         dst = sqlite3.connect(str(raw))
@@ -71,10 +84,23 @@ def main() -> int:
         dst.close()
     finally:
         src.close()
-    gz = raw.with_suffix(".db.gz")
-    with open(raw, "rb") as f_in, gzip.open(gz, "wb", compresslevel=9) as f_out:
-        shutil.copyfileobj(f_in, f_out)
+    gz_final = BKDIR / f"outreach-{stamp}.db.gz"
+    gz = _fresh_temp(gz_final)
+    try:
+        with open(raw, "rb") as f_in, gzip.open(gz, "wb", compresslevel=9) as f_out:
+            shutil.copyfileobj(f_in, f_out)
+    except Exception:
+        # fail-closed pre-encrypt: plaintext raw AND partial gz never survive a
+        # disk-full/write failure (n5-04 OC-11 strict pin)
+        for victim in (raw, gz):
+            try:
+                victim.unlink()
+            except OSError:
+                pass
+        raise
     raw.unlink()
+    os.replace(gz, gz_final)
+    gz = gz_final
     pw = _passphrase()
     if not pw:
         logger.error("BACKUP_GPG_PASSPHRASE unavailable — refusing plaintext backup; no backup written")
@@ -88,16 +114,25 @@ def main() -> int:
     docs_dir = DOCS_DIR
     if docs_dir.exists() and any(docs_dir.iterdir()):
         import tarfile
-        docs_gz = BKDIR / f"lead-docs-{stamp}.tar.gz"
-        with tarfile.open(docs_gz, "w:gz") as tar:
-            tar.add(str(docs_dir), arcname="lead_documents")
-        docs_gz = _encrypt(docs_gz, pw)
+        docs_gz_final = BKDIR / f"lead-docs-{stamp}.tar.gz"
+        docs_gz = _fresh_temp(docs_gz_final)
+        try:
+            with tarfile.open(docs_gz, "w:gz") as tar:
+                tar.add(str(docs_dir), arcname="lead_documents")
+        except Exception:
+            try:
+                docs_gz.unlink()
+            except OSError:
+                pass
+            raise
+        os.replace(docs_gz, docs_gz_final)
+        docs_gz = _encrypt(docs_gz_final, pw)
         logger.info("documents backup (encrypted): %s (%s KB)", docs_gz.name, docs_gz.stat().st_size // 1024)
 
     # fmcsa registry db — weekly (sundays); re-derivable from public data but slow
     leads_db = LEADS_DB
     if datetime.utcnow().weekday() == 6 and leads_db.exists():
-        raw2 = BKDIR / f"leads-{stamp}.db"
+        raw2 = _fresh_temp(BKDIR / "leads.db")
         src2 = sqlite3.connect(str(leads_db))
         try:
             dst2 = sqlite3.connect(str(raw2))
@@ -106,11 +141,21 @@ def main() -> int:
             dst2.close()
         finally:
             src2.close()
-        gz2 = raw2.with_suffix(".db.gz")
-        with open(raw2, "rb") as f_in, gzip.open(gz2, "wb", compresslevel=6) as f_out:
-            shutil.copyfileobj(f_in, f_out)
+        gz2_final = BKDIR / f"leads-{stamp}.db.gz"
+        gz2 = _fresh_temp(gz2_final)
+        try:
+            with open(raw2, "rb") as f_in, gzip.open(gz2, "wb", compresslevel=6) as f_out:
+                shutil.copyfileobj(f_in, f_out)
+        except Exception:
+            for victim in (raw2, gz2):
+                try:
+                    victim.unlink()
+                except OSError:
+                    pass
+            raise
         raw2.unlink()
-        gz2 = _encrypt(gz2, pw)
+        os.replace(gz2, gz2_final)
+        gz2 = _encrypt(gz2_final, pw)
         logger.info("registry backup (encrypted): %s (%s MB)", gz2.name, gz2.stat().st_size // 1024 // 1024)
 
     backups = sorted(BKDIR.glob("outreach-*.db.gz.gpg"))
