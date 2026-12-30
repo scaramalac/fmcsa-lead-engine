@@ -219,7 +219,7 @@ def test_dedupe_prevents_reprocessing_same_malformed_message(env, monkeypatch):
     assert len(_replies(env)) == 1
 
 
-@pytest.mark.xfail(strict=True, reason="S3 body_text is unbounded before classification; diverges from IMAP 5000-char cap")
+# INVERTED n5: shared total bound
 def test_s3_huge_body_must_not_flip_classification_vs_imap(env, monkeypatch):
     raw = _simple(b"Yes I am interested, call me.\r\n" + b"A" * 200000 + b"\r\nPlease unsubscribe me.\r\n")
     _reset(env)
@@ -229,10 +229,10 @@ def test_s3_huge_body_must_not_flip_classification_vs_imap(env, monkeypatch):
     _run_s3(monkeypatch, raw)
     s3 = _replies(env)[0]
     assert s3["classification"] == imap["classification"] == "positive-auto"
-    assert len(s3["body"]) <= 5000
+    assert len(s3["body"]) <= ses.MAX_INGEST_BODY_CHARS and len(s3["body"]) == len(imap["body"])  # INVERTED: invariant is transport parity + shared bound
 
 
-@pytest.mark.xfail(strict=True, reason="IMAP truncates 5000 chars PER PART, not per message; multipart bypasses the cap")
+# INVERTED n5: shared total bound
 def test_imap_total_body_must_be_bounded_across_multipart(env, monkeypatch):
     parts = [b"Yes I am interested, call me.\r\n" + b"A" * 5000 for _ in range(19)]
     parts.append(b"Please unsubscribe me.\r\n")
@@ -243,10 +243,10 @@ def test_imap_total_body_must_be_bounded_across_multipart(env, monkeypatch):
     assert len(_replies(env)) == 1
     rep = _replies(env)[0]
     assert rep["classification"] == "positive-auto"
-    assert len(rep["body"]) <= 5000
+    assert len(rep["body"]) <= ses.MAX_INGEST_BODY_CHARS  # INVERTED: shared total bound
 
 
-@pytest.mark.xfail(strict=True, reason="parse_auth_results scans body text, not real Authentication-Results headers")
+# INVERTED n5: real headers, auth-suspect never suppresses
 def test_auth_header_failure_must_hold_optout_for_review(env, monkeypatch):
     raw = (
         f"From: {SENDER}\r\nTo: {MAILBOX}\r\nSubject: Re: offer\r\n"
