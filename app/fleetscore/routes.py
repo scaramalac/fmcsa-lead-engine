@@ -318,6 +318,36 @@ async def check(request: Request):
     return _strict(response)
 
 
+# in-memory sliding-window rate limiting for the report endpoint — bounded maps,
+# per-token (stops hammering one snapshot) and global (stops aggregate CPU burn)
+_RATE_TOKEN: dict = {}
+_RATE_GLOBAL: list = []
+
+
+def _report_rate_ok() -> bool:
+    now = time.time()
+    global _RATE_GLOBAL
+    _RATE_GLOBAL = [t for t in _RATE_GLOBAL if now - t < 3600]
+    if len(_RATE_GLOBAL) >= 120:  # 120 reports/hour fleet-wide — far above honest use
+        return False
+    _RATE_GLOBAL.append(now)
+    return True
+
+
+def _token_rate_ok(token: str) -> bool:
+    now = time.time()
+    hits = [t for t in _RATE_TOKEN.get(token, []) if now - t < 600]
+    if len(hits) >= 10:  # 10 downloads per 10min per assessment — generous for retries
+        _RATE_TOKEN[token] = hits
+        return False
+    hits.append(now)
+    _RATE_TOKEN[token] = hits
+    if len(_RATE_TOKEN) > 5000:  # bound memory
+        for k in list(_RATE_TOKEN)[:1000]:
+            _RATE_TOKEN.pop(k, None)
+    return True
+
+
 @router.get("/score/api/report")
 async def report_pdf(token: str = ""):
     """Server-authorized professional PDF — generated in memory from the stored
@@ -327,6 +357,10 @@ async def report_pdf(token: str = ""):
     if not engine_enabled():
         return JSONResponse({"error": "not found"}, status_code=404)
     record_metric("report_requests")
+    if not _report_rate_ok():
+        return JSONResponse({"error": "too many report requests — please retry in a few minutes"}, status_code=429)
+    if not _token_rate_ok(token):
+        return JSONResponse({"error": "too many report requests — please retry in a few minutes"}, status_code=429)
     snap = load_snapshot(token)
     if snap is None:
         return JSONResponse({"error": "report access expired or unknown — run the check again"}, status_code=403)

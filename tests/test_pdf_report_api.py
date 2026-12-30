@@ -114,3 +114,21 @@ def test_client_can_never_supply_score(env):
     no such route by attempting obvious forgery paths."""
     r = env.post("/score/api/report", json={"score": 100, "domain": "forged.com"})
     assert r.status_code in (404, 405, 422)
+
+
+def test_per_token_rate_limit(env, token):
+    import app.fleetscore.routes as routes
+    routes._RATE_TOKEN.clear()
+    routes._RATE_GLOBAL.clear()
+    codes = [env.get("/score/api/report", params={"token": token}).status_code for _ in range(12)]
+    assert 429 in codes, codes
+    assert codes.count(200) <= 10
+
+
+def test_global_rate_limit(env, token):
+    import app.fleetscore.routes as routes
+    routes._RATE_TOKEN.clear()
+    routes._RATE_GLOBAL.clear()
+    routes._RATE_GLOBAL.extend([__import__("time").time()] * 120)
+    assert env.get("/score/api/report", params={"token": token}).status_code == 429
+    routes._RATE_GLOBAL.clear()
