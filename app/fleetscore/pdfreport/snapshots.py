@@ -171,7 +171,14 @@ def load_operator_settings() -> dict:
             return {}
         conn = _sql.connect(db)
         try:
-            rows = conn.execute("SELECT key, value FROM settings WHERE key LIKE 'pdf_report_settings_w%'").fetchall()
+            # isolation fix: the report surface must use ONLY the cybersecurity workspace's
+            # settings — merging every w% row bled other workspaces' branding in undefined
+            # order (cross-tenant leak class). Resolve the workspace id by slug deterministically.
+            wsid_row = conn.execute("SELECT id FROM workspaces WHERE slug='cybersecurity'").fetchone()
+            if wsid_row is None:
+                return {}
+            rows = conn.execute("SELECT key, value FROM settings WHERE key=?",
+                                ("pdf_report_settings_w%d" % wsid_row[0],)).fetchall()
         finally:
             conn.close()
         merged: dict = {}
