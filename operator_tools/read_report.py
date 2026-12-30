@@ -4,6 +4,7 @@ import json
 from datetime import date
 from pathlib import Path
 import re
+from pypdf import PdfReader  # lazy: offline operator dependency, not required by the app or tests
 from pypdf import PdfReader
 
 NAMES=('DNS Security','Email Security','Web Security','Brand Protection',
