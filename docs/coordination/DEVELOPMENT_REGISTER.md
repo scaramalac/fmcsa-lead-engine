@@ -66,6 +66,25 @@ Owners: D=Devin · F=free-model fleet workers (OpenCode, 20 lanes) · Q=Qwen (sh
 | adversarial verification program | ◐ continuous | round n1: 16 lanes, 4 real defects found+fixed same-night (videogate bypass HIGH, font embedding, injection leaks, booking-gate bypass); round n2: 6 lanes probing the fixes themselves | continuous — now standard practice |
 | HaloPSA/EFROS referral | ⬜ parked by design | docs/coordination/HALOPSA_BACKLOG.md — feature flag OFF, implementation gates documented | Stan + EFROS written authorization required before any work |
 
+## Program completion snapshot (2026-12-30 — post night rounds n1–n4, suite 2529 passed, deploy #47)
+
+Evidence-backed % per phase (integrator-assessed):
+
+**Milestone 1 — sending dependability: 100%** (P01–P04 100%; P05 95% — rehearsal cadence open)
+**Milestone 2 — multi-business campaigns: ~98%** (P06–P08 100%; P09/P10 95% — cyber activation awaits business decisions)
+**Milestone 3 — multi-tenant SaaS architecture: ~55%** (P11 70%, P12 30% correctly deferred at scale, P13 65%, P14 60%, P15 70%)
+**Milestone 4 — commercial pilot: ~70%** (P16 75%, P17 70%, P18 90%, P19 75% — 13 consecutive inbox placements in warmup, P20 50%)
+**Milestones 5–8: ~25%** (P21 15%, P22 95%, P23 65%, P24 90%, P25 55%, P26 5%, P27 10% — blocked on operator inputs, P28 30% — FleetScore active, P29 20%, P30 25%, P31 35%, P32 40%, P33 45%, P34 50%, P35 5%, P36 10%, P37 0%, P38 40%, P39 0%, P40 30%)
+
+**Weighted overall: ~62%.** Critical path is no longer engineering: operator inputs (Turnstile keys, Calendly, Higgsfield video, CallRail forwarding, branded domain) + commercial decisions.
+
+### Dec 29/30 night-shift program (rounds n1–n4 — 16 fleet lanes/round, 20 workers)
+
+- PDF reporting engine shipped + hardened (PRs #289–#315): videogate pacing, font embedding, injection stripping, booking-gate enforcement, rate limiting, QR, compact template, analytics
+- Round n3: backup AES256 encryption (convergent HIGH), inbox warm-lead protection, resolve race fix
+- Round n4: compliance-first inbox redesign — opt-out language anywhere always suppresses; ambiguous routes suppress+review; reopen race fix
+- Verification loop tally: 7+ real defects found by fleet probes and fixed same-night; pins inverted to regression tests
+
 ## Outstanding defects / risks
 
 1. deliverability placement ~28% inbox — domain reputation warming; mailbox-probe VPS option documented, needs Stan's AWS decision
