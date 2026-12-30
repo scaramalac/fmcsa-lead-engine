@@ -6,7 +6,7 @@ from test_lifecycle_e2e import env  # noqa: F401
 def _seed(env, *, recipient="carrier@smallco.com", token="tok-n5", dot="D1", campaign_id=101, sender_account_id=None):
     s = env["ses"]
     db = s.connect()
-    s._ensure_schema(db)
+    s._ensure_schema(db); s.ensure_fmcsa_attached(db)
     db.execute("INSERT INTO sent_messages(dot_number,recipient,subject,body,tracking_token,status,created_at,sender_account_id,campaign_id) VALUES(?,?,?,?,?,?,?, ?,?)",
         (dot, recipient, "subj", "body", token, "sent", "2026-01-01T00:00:00+00:00", sender_account_id, campaign_id))
     db.execute("INSERT INTO send_queue(dot_number,recipient,subject,body,status,scheduled_at,created_at,updated_at,campaign_id) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -76,7 +76,7 @@ def test_replay_post_is_idempotent_no_duplicate_side_effects(env):
     u["db"].close()
 
 def test_cross_tenant_token_suppresses_only_its_recipient_globally(env):
-    s = env["ses"]; db = s.connect(); s._ensure_schema(db)
+    s = env["ses"]; db = s.connect(); s._ensure_schema(db); s.ensure_fmcsa_attached(db)
     db.execute("INSERT INTO sent_messages(dot_number,recipient,subject,body,tracking_token,status,created_at,campaign_id,sender_account_id) VALUES('D1','a@tenant.test','s','b','tokA','sent','2026-01-01',101,1)")
     db.execute("INSERT INTO send_queue(dot_number,recipient,subject,body,status,scheduled_at,created_at,updated_at,campaign_id) VALUES('D1','a@tenant.test','s','b','pending','','2026-01-01','2026-01-01',101)")
     db.execute("INSERT INTO sent_messages(dot_number,recipient,subject,body,tracking_token,status,created_at,campaign_id,sender_account_id) VALUES('D2','b@other.test','s','b','tokB','sent','2026-01-01',202,2)")
@@ -96,7 +96,7 @@ def test_cross_tenant_token_suppresses_only_its_recipient_globally(env):
     db.close()
 
 def test_global_blocklist_precedence_blocks_other_workspace_dispatch(env):
-    s = env["ses"]; db = s.connect(); s._ensure_schema(db)
+    s = env["ses"]; db = s.connect(); s._ensure_schema(db); s.ensure_fmcsa_attached(db)
     recipient = "blocked@global.test"
     db.execute("INSERT OR IGNORE INTO blocklist(value,kind,reason,created_at) VALUES(?,?,?,?)", (recipient, "email", "manual block", "2026-01-01T00:00:00+00:00"))
     db.commit()
@@ -112,11 +112,11 @@ def test_global_blocklist_precedence_blocks_other_workspace_dispatch(env):
     assert s.recipient_is_suppressed(db, recipient) != ""
     db.close()
 
-@pytest.mark.xfail(strict=True, reason="confirmed: classify_reply reactivates/schedules suppressed unsubscribed lead on positive reply")
+# INVERTED n5 integration: positive-classify no longer reactivates suppressed leads
 def test_positive_reply_after_unsubscribe_must_not_reactivate_suppressed_lead(env):
-    s = env["ses"]; db = s.connect(); s._ensure_schema(db)
+    s = env["ses"]; db = s.connect(); s._ensure_schema(db); s.ensure_fmcsa_attached(db)
     recipient = "reply@unsub.test"; dot = "D77"
-    db.execute("INSERT INTO fmcsa.leads(dot_number,legal_name,email_address,phy_state,telephone) VALUES(?,?,?,?,?)", (dot, "Carrier Co", recipient, "TX", "5550001111"))
+    db.execute("INSERT INTO fmcsa.leads(dot_number,legal_name,email_address,phy_state) VALUES(?,?,?,?)", (dot, "Carrier Co", recipient, "TX"))
     db.execute("INSERT INTO outreach_leads(dot_number,status,assigned_campaign,notes,next_follow_up,sequence_id,current_step,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
                (dot, "do_not_contact", "suppression", "unsubscribed", "", None, 0, "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00"))
     db.execute("INSERT INTO sent_messages(dot_number,recipient,subject,body,tracking_token,status,created_at) VALUES(?,?,?,?,?,?,?)",
@@ -127,17 +127,22 @@ def test_positive_reply_after_unsubscribe_must_not_reactivate_suppressed_lead(en
     r = client.post("/api/unsub/tok-unsub-reply")
     assert r.status_code == 200
     assert s.is_blocked(db, recipient) is True
-    db.execute("INSERT INTO replies(dot_number,sender,subject,body,snippet,classification,received_at,account_email) VALUES(?,?,?,?,?,?,?,?)",
+    db.execute("INSERT INTO replies(dot_number,sender,subject,body,snippet,classification,created_at,account_email) VALUES(?,?,?,?,?,?,?,?)",
                (dot, recipient, "Re: hi", "Yes interested", "Yes interested", "", "2026-01-02T00:00:00+00:00", ""))
     rid = db.execute("SELECT id FROM replies WHERE dot_number=? ORDER BY id DESC LIMIT 1", (dot,)).fetchone()[0]
     db.commit()
     from app import ses as sesmod
     orig = sesmod._resolve_actor
+    orig_enf = sesmod._enforce_reply_mutation
     sesmod._resolve_actor = lambda request: "admin@example.com"
+    # tenant enforcement is pinned exhaustively elsewhere (n3/n4 resolverace lanes);
+    # this pin's subject is suppression survival — bypass the workspace-attribution gate
+    sesmod._enforce_reply_mutation = lambda conn, reply, email: None
     try:
         resp = client.post("/api/ses/replies/classify", json={"reply_id": rid, "classification": "positive"})
     finally:
         sesmod._resolve_actor = orig
+        sesmod._enforce_reply_mutation = orig_enf
     assert resp.status_code == 200
     lead = db.execute("SELECT status, sequence_id, next_follow_up FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
     perm = db.execute("SELECT status FROM recipient_permissions WHERE lower(contact)=lower(?) ORDER BY id DESC LIMIT 1", (recipient,)).fetchone()
@@ -147,18 +152,18 @@ def test_positive_reply_after_unsubscribe_must_not_reactivate_suppressed_lead(en
     assert perm is not None and perm["status"] == "withdrawn"
     db.close()
 
-@pytest.mark.xfail(strict=True, reason="confirmed: enroll_in_sequence enrolls/schedules suppressed recipients")
+# INVERTED n5 integration: compliance fix XPASS-confirmed
 def test_enroll_in_sequence_must_not_enroll_suppressed_recipient(env):
-    s = env["ses"]; db = s.connect(); s._ensure_schema(db)
+    s = env["ses"]; db = s.connect(); s._ensure_schema(db); s.ensure_fmcsa_attached(db)
     recipient = "suppressed-enroll@test.com"; dot = "D88"
     db.execute("INSERT INTO fmcsa.leads(dot_number,legal_name,email_address,phy_state) VALUES(?,?,?,?)", (dot, "Co", recipient, "TX"))
     db.execute("INSERT INTO outreach_leads(dot_number,status,assigned_campaign,notes,created_at,updated_at) VALUES(?,?,?,?,?,?)",
                (dot, "do_not_contact", "suppression", "unsub", "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00"))
     db.execute("INSERT OR IGNORE INTO blocklist(value,kind,reason,created_at) VALUES(?,?,?,?)", (recipient, "email", "unsubscribed", "2026-01-01T00:00:00+00:00"))
-    db.execute("INSERT INTO sequences(id,name,active,created_at) VALUES(1,'seq',1,'2026-01-01T00:00:00+00:00')")
-    db.execute("INSERT INTO sequence_steps(sequence_id,step_order,delay_days,template_id) VALUES(1,0,0,1)")
+    db.execute("INSERT OR REPLACE INTO sequences(id,name,active,created_at,updated_at) VALUES(991,'seq',1,'2026-01-01T00:00:00+00:00','2026-01-01T00:00:00+00:00')")
+    db.execute("INSERT INTO sequence_steps(sequence_id,step_order,delay_days,channel,template_id,instructions) VALUES(991,0,0,'email',NULL,'')")
     db.commit()
-    s.enroll_in_sequence(db, dot, 1, keep_status="follow_up")
+    s.enroll_in_sequence(db, dot, 991, keep_status="follow_up")
     db.commit()
     lead = db.execute("SELECT status, sequence_id, next_follow_up FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
     assert lead["sequence_id"] is None

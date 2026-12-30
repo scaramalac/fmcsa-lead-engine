@@ -228,7 +228,7 @@ def test_unsubscribed_lead_reply_does_not_make_recipient_sendable(tmp_path, monk
     conn.close()
 
 
-@pytest.mark.xfail(strict=True, reason="mark_reply resurrects unsubscribed/do_not_contact lead to replied status (suppression state corruption) even though blocklist still blocks send")
+# INVERTED n5 integration: compliance fix XPASS-confirmed
 def test_unsubscribed_lead_reply_must_not_resurrect_status(tmp_path, monkeypatch):
     ses, outreach, ws, conn, ids = _mk_env(tmp_path, monkeypatch)
     _seed_lead(conn, "DTP", "contacted")
@@ -245,14 +245,14 @@ def test_unsubscribed_lead_reply_must_not_resurrect_status(tmp_path, monkeypatch
 
 # --- re-enrollment / send path ---
 
-@pytest.mark.xfail(strict=True, reason="enroll_in_sequence overwrites do_not_contact/unsubscribed lead status to follow_up with no suppression guard")
+# INVERTED n5 integration: compliance fix XPASS-confirmed
 def test_enroll_in_sequence_must_not_resurrect_suppressed_lead(tmp_path, monkeypatch):
     ses, outreach, ws, conn, ids = _mk_env(tmp_path, monkeypatch)
     _seed_lead(conn, "DTP", "do_not_contact")
     # also on blocklist (real unsub path)
     conn.execute("INSERT OR IGNORE INTO blocklist(value,kind,reason,created_at) VALUES('lead@carrier.test','email','unsubscribed','2026-01-01')")
     conn.execute("INSERT INTO sequences(id,name,description,active,created_at,updated_at) VALUES(99,'s','',1,'2026-01-01','2026-01-01')")
-    conn.execute("INSERT INTO sequence_steps(id,sequence_id,step_order,delay_days,channel,template_id,instructions) VALUES(1,99,1,0,'email',NULL,'')")
+    conn.execute("INSERT INTO sequence_steps(sequence_id,step_order,delay_days,channel,template_id,instructions) VALUES(99,1,0,'email',NULL,'')")
     conn.commit()
 
     ses.enroll_in_sequence(conn, "DTP", 99)

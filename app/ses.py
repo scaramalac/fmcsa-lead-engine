@@ -2206,8 +2206,14 @@ def enroll_in_sequence(conn: sqlite3.Connection, dot: str, sequence_id: int, kee
     step = conn.execute("SELECT delay_days FROM sequence_steps WHERE sequence_id=? ORDER BY step_order LIMIT 1", (sequence_id,)).fetchone()
     follow = (date.today() + timedelta(days=int(step["delay_days"] if step else 0))).isoformat()
     ts = now_iso()
-    existing = conn.execute("SELECT dot_number FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
+    existing = conn.execute("SELECT dot_number, status FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
     if existing:
+        # compliance-first (n5-05 unsub pins): enrollment NEVER overwrites terminal
+        # suppression statuses — no sequence, no follow-up scheduling, no status flip.
+        if (existing["status"] or "") in ("unsubscribed", "do_not_contact", "suppressed"):
+            record_event(conn, dot, "enroll_suppressed_skip", "email", None, sequence_id,
+                         f"enrollment refused — lead is {existing['status']}")
+            return
         conn.execute(
             "UPDATE outreach_leads SET sequence_id=?,current_step=0,next_follow_up=?,status=?,updated_at=? WHERE dot_number=?",
             (sequence_id, follow, keep_status, ts, dot),
@@ -3018,9 +3024,15 @@ def mark_reply_by_dot(conn: sqlite3.Connection, dot: str, sender: str, ooo: bool
         record_event(conn, dot, "ooo_auto", "email", match["template_id"], match["sequence_id"], f"Out-of-office from {sender} (thread-matched) — paused, {n} steps shifted")
         return dot
     conn.execute("UPDATE sent_messages SET replied_at=? WHERE id=? AND replied_at IS NULL", (ts, match["id"]))
-    existing = conn.execute("SELECT dot_number FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
+    existing = conn.execute("SELECT dot_number, status FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
     if existing:
-        conn.execute("UPDATE outreach_leads SET status='replied',updated_at=? WHERE dot_number=?", (ts, dot))
+        # compliance-first (n5-05 unsub pins): a reply NEVER resurrects compliance-terminal
+        # statuses — unsubscribed/do_not_contact survive any inbound mail; only an operator
+        # can reverse them.
+        if (existing["status"] or "") not in ("unsubscribed", "do_not_contact", "suppressed"):
+            conn.execute("UPDATE outreach_leads SET status='replied',updated_at=? WHERE dot_number=?", (ts, dot))
+        else:
+            conn.execute("UPDATE outreach_leads SET updated_at=? WHERE dot_number=?", (ts, dot))
     else:
         conn.execute(
             "INSERT INTO outreach_leads(dot_number,status,assigned_campaign,notes,created_at,updated_at) VALUES(?,?,?,?,?,?)",
@@ -3042,9 +3054,15 @@ def mark_reply(conn: sqlite3.Connection, sender: str) -> str:
     ts = now_iso()
     dot = match["dot_number"]
     conn.execute("UPDATE sent_messages SET replied_at=? WHERE id=? AND replied_at IS NULL", (ts, match["id"]))
-    existing = conn.execute("SELECT dot_number FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
+    existing = conn.execute("SELECT dot_number, status FROM outreach_leads WHERE dot_number=?", (dot,)).fetchone()
     if existing:
-        conn.execute("UPDATE outreach_leads SET status='replied',updated_at=? WHERE dot_number=?", (ts, dot))
+        # compliance-first (n5-05 unsub pins): a reply NEVER resurrects compliance-terminal
+        # statuses — unsubscribed/do_not_contact survive any inbound mail; only an operator
+        # can reverse them.
+        if (existing["status"] or "") not in ("unsubscribed", "do_not_contact", "suppressed"):
+            conn.execute("UPDATE outreach_leads SET status='replied',updated_at=? WHERE dot_number=?", (ts, dot))
+        else:
+            conn.execute("UPDATE outreach_leads SET updated_at=? WHERE dot_number=?", (ts, dot))
     else:
         conn.execute(
             "INSERT INTO outreach_leads(dot_number,status,assigned_campaign,notes,created_at,updated_at) VALUES(?,?,?,?,?,?)",
@@ -9509,11 +9527,18 @@ def classify_reply(request: Request, payload: dict[str, Any]):
         if lead:
             seq = conn.execute("SELECT * FROM sequences WHERE id=?", (lead["sequence_id"],)).fetchone() if lead["sequence_id"] else None
             if classification == "positive":
-                conn.execute("UPDATE outreach_leads SET status='positive',updated_at=? WHERE dot_number=?", (ts, dot))
-                branch = seq["positive_sequence_id"] if seq else None
-                if branch:
-                    enroll_in_sequence(conn, dot, int(branch), keep_status="positive")
-                    enrolled = int(branch)
+                # compliance-first (n5-05 OC-16 pin): a positive classification NEVER reactivates
+                # a compliance-terminal lead — suppression statuses survive mis-clicks; only an
+                # explicit operator un-suppress can reverse them. Enrollment already refuses too.
+                if (lead["status"] or "") in ("unsubscribed", "do_not_contact", "suppressed"):
+                    record_event(conn, dot, "positive_classify_suppressed_keep", "email", None, None,
+                                 f"positive classification recorded but lead stays {lead['status']} — explicit un-suppress required")
+                else:
+                    conn.execute("UPDATE outreach_leads SET status='positive',updated_at=? WHERE dot_number=?", (ts, dot))
+                    branch = seq["positive_sequence_id"] if seq else None
+                    if branch:
+                        enroll_in_sequence(conn, dot, int(branch), keep_status="positive")
+                        enrolled = int(branch)
             elif classification == "negative":
                 branch = seq["negative_sequence_id"] if seq else None
                 if branch:
