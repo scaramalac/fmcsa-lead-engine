@@ -477,7 +477,8 @@ def test_resolve_race_db_first_resolution_wins_even_under_contention(monkeypatch
     shared.close()
 
 
-@pytest.mark.xfail(strict=True, reason="concurrent resolve race returns 500 for one caller")
+# Fixed in round n3 integration: resolve unit-of-work wrapped in db_write_retry —
+# concurrent resolves no longer surface 500. Permanent regression test.
 def test_resolve_race_both_callers_get_clean_coalesced_response(monkeypatch):
     """DEFECT: two concurrent resolve calls race on the same reply. Expected: both return 200
     with the same coalesced (first-wins) resolution. Actual: one caller gets 500 Internal Server

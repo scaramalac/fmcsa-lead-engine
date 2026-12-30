@@ -420,8 +420,10 @@ def require_sender(settings: dict[str, str]) -> None:
 
 def db_write_retry(fn, attempts: int = 3, base_delay: float = 0.7):
     """Run a write block with retry on sqlite lock contention — tracking endpoints
-    were losing open/click events when send batches held the write lock."""
+    were losing open/click events when send batches held the write lock. Backoff is
+    jittered so concurrent callers don't retry in lockstep and re-collide."""
     import time as _time
+    import random as _rnd
     last = None
     for i in range(attempts):
         try:
@@ -430,7 +432,7 @@ def db_write_retry(fn, attempts: int = 3, base_delay: float = 0.7):
             last = e
             if "locked" not in str(e).lower():
                 raise
-            _time.sleep(base_delay * (i + 1))
+            _time.sleep(base_delay * (i + 1) * (0.5 + _rnd.random()))
     raise last
 
 
@@ -9546,28 +9548,47 @@ def resolve_reply(reply_id: int, request: Request, payload: dict[str, Any]):
     if resolution not in _RESOLUTION_TYPES:
         raise HTTPException(status_code=400, detail=f"resolution must be one of {sorted(_RESOLUTION_TYPES)}")
     note = (payload.get("note") or "").strip()[:500]
-    conn = connect()
-    _ensure_schema(conn)
+    def _unit():
+        conn = connect()
+        _ensure_schema(conn)
+        try:
+            reply = conn.execute("SELECT id, resolved_at, account_email FROM replies WHERE id=?", (reply_id,)).fetchone()
+            if not reply:
+                raise HTTPException(status_code=404, detail="Reply not found")
+            _enforce_reply_mutation(conn, reply, email)
+            ts = now_iso()
+            conn.execute(
+                """UPDATE replies SET
+                   resolved_at=coalesce(resolved_at,?),
+                   resolved_by=CASE WHEN resolved_at IS NULL THEN ? ELSE resolved_by END,
+                   resolution_type=CASE WHEN resolved_at IS NULL THEN ? ELSE resolution_type END,
+                   resolution_note=CASE WHEN resolved_at IS NULL THEN ? ELSE resolution_note END
+                   WHERE id=?""",
+                (ts, email, resolution, note, reply_id),
+            )
+            conn.commit()
+            row = conn.execute("SELECT id, resolved_at, resolved_by, resolution_type, resolution_note FROM replies WHERE id=?", (reply_id,)).fetchone()
+            return dict(row)
+        finally:
+            conn.close()
+
+    # concurrent resolves race on the sqlite write lock — retry the unit of work
+    # (idempotent: first-resolution-wins coalesce) instead of surfacing a 500 (OC-6)
     try:
-        reply = conn.execute("SELECT id, resolved_at, account_email FROM replies WHERE id=?", (reply_id,)).fetchone()
-        if not reply:
-            raise HTTPException(status_code=404, detail="Reply not found")
-        _enforce_reply_mutation(conn, reply, email)
-        ts = now_iso()
-        conn.execute(
-            """UPDATE replies SET
-               resolved_at=coalesce(resolved_at,?),
-               resolved_by=CASE WHEN resolved_at IS NULL THEN ? ELSE resolved_by END,
-               resolution_type=CASE WHEN resolved_at IS NULL THEN ? ELSE resolution_type END,
-               resolution_note=CASE WHEN resolved_at IS NULL THEN ? ELSE resolution_note END
-               WHERE id=?""",
-            (ts, email, resolution, note, reply_id),
-        )
-        conn.commit()
-        row = conn.execute("SELECT id, resolved_at, resolved_by, resolution_type, resolution_note FROM replies WHERE id=?", (reply_id,)).fetchone()
-        return dict(row)
-    finally:
-        conn.close()
+        return db_write_retry(_unit, attempts=5)
+    except sqlite3.OperationalError:
+        # retries exhausted: if the winning resolve has landed, the correct answer for
+        # the loser is the current first-wins state — it never would have changed anything
+        conn2 = connect()
+        try:
+            row = conn2.execute(
+                "SELECT id, resolved_at, resolved_by, resolution_type, resolution_note FROM replies WHERE id=?",
+                (reply_id,)).fetchone()
+        finally:
+            conn2.close()
+        if row and row["resolved_at"]:
+            return dict(row)
+        raise HTTPException(status_code=409, detail="resolution conflict — retry")
 
 
 @router.post("/api/ses/replies/{reply_id}/reopen")
