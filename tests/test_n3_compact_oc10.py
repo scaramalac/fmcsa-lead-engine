@@ -201,10 +201,8 @@ def test_compact_no_span_overlaps_cover_score_digits(name):
     assert not overlaps, "cover digit overlaps: %s" % overlaps
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="compact template still renders header/footer/confidential text inside 36pt margin (engine.py:121-158 compact path uses footer_y=16/header_h=22 but text baselines land below/above 36pt safe area; same class as n1 extreme-layout margin violation). Measured by pymupdf."
-)
+# Fixed in round n3 integration (same commit as the standard-template fix):
+# header/footer furniture moved outside the 36pt quiet zone. Permanent regression test.
 @pytest.mark.parametrize("name", SCENARIO_IDS)
 def test_compact_every_text_span_within_36pt_margins(name):
     doc = _doc(name, "compact")
