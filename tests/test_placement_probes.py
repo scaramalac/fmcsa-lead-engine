@@ -191,7 +191,7 @@ def test_check_classifies_inbox_and_spam_exactly(env, monkeypatch):
         "INBOX": ["Placement check tok-inbox"],
         "[Gmail]/Spam": ["Placement check tok-spam"],
     })
-    monkeypatch.setattr(env["ses"].imaplib, "IMAP4_SSL", lambda host, port: fake)
+    monkeypatch.setattr(env["ses"].imaplib, "IMAP4_SSL", lambda *a, **k: fake)
     monkeypatch.setattr(env["ses"], "dec_password", lambda v: "pw")
 
     found = env["ses"].check_placement_probes(conn, {})
@@ -218,7 +218,7 @@ def test_never_answered_probe_stays_pending_then_times_out_as_lost_not_inbox(env
     conn.commit()
 
     fake = FakeMailbox({"INBOX": [], "[Gmail]/Spam": []})
-    monkeypatch.setattr(env["ses"].imaplib, "IMAP4_SSL", lambda host, port: fake)
+    monkeypatch.setattr(env["ses"].imaplib, "IMAP4_SSL", lambda *a, **k: fake)
     monkeypatch.setattr(env["ses"], "dec_password", lambda v: "pw")
 
     # First check: probe is not found, but must remain pending (honest undetermined) - NOT inbox/spam
@@ -260,7 +260,7 @@ def test_probe_attribution_preserved_for_distinct_senders(env, monkeypatch):
         "INBOX": ["Placement check tok-b"],
         "[Gmail]/Spam": [],
     })
-    monkeypatch.setattr(env["ses"].imaplib, "IMAP4_SSL", lambda host, port: fake)
+    monkeypatch.setattr(env["ses"].imaplib, "IMAP4_SSL", lambda *a, **k: fake)
     monkeypatch.setattr(env["ses"], "dec_password", lambda v: "pw")
 
     found = env["ses"].check_placement_probes(conn, {})

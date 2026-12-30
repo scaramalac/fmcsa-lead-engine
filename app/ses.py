@@ -2331,6 +2331,28 @@ def strip_quoted_reply(text: str) -> str:
     return "\n".join(out).strip()
 
 
+def _build_invisible_translate_tables():
+    """One-time enumeration of invisible/non-printing characters into str.translate
+    tables — the per-message normalization then runs at C speed instead of a python
+    char-by-char loop, which cost ~1.6s per 10MB of body and stalled production
+    ingest/dispatch on oversized mail (2026-12-30 incident)."""
+    import unicodedata
+    strip: dict[int, None] = {}
+    zw_space: dict[int, str] = {}
+    for cp in range(0x110000):
+        cat = unicodedata.category(chr(cp))
+        if cat == "Cf":
+            strip[cp] = None
+            zw_space[cp] = " "
+        elif cat == "Cc" and chr(cp) not in "\t\n\r\x0b\x0c":
+            strip[cp] = None
+            zw_space[cp] = None
+    return strip, zw_space
+
+
+_INVISIBLE_STRIP_TABLE, _INVISIBLE_ZW_TABLE = _build_invisible_translate_tables()
+
+
 def _norm_for_intent_match(text: str) -> str:
     """Normalize reply text BEFORE intent-regex matching so evasion tricks can't
     slip opt-outs past suppression (n5-01 OC-2 compliance-critical pins):
@@ -2346,9 +2368,7 @@ def _norm_for_intent_match(text: str) -> str:
     t = unicodedata.normalize("NFKC", t)
     # strip invisible format chars (Cf) AND non-whitespace control chars (Cc) —
     # NUL/embedded controls split opt-out words past the matcher (n5-06 OC-19 B4)
-    t = "".join(ch for ch in t
-                if unicodedata.category(ch) != "Cf"
-                and (unicodedata.category(ch) != "Cc" or ch in "\t\n\r\x0b\x0c"))
+    t = t.translate(_INVISIBLE_STRIP_TABLE)
     t = re.sub(r"\s+", " ", t)
     homo = str.maketrans({
         "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c",
@@ -2447,7 +2467,7 @@ def _match_variants(text: str):
     import unicodedata
     base = _norm_for_intent_match(text or "")
     yield base
-    zw = "".join(ch if unicodedata.category(ch) != "Cf" else " " for ch in unicodedata.normalize("NFKC", text or ""))
+    zw = unicodedata.normalize("NFKC", text or "").translate(_INVISIBLE_ZW_TABLE)
     zw = re.sub(r"\s+", " ", zw)
     yield zw
 
@@ -3255,7 +3275,7 @@ def imap_poll_once() -> dict[str, Any]:
             try:
                 imap_host = (account["imap_host"] or "").strip() or "imap.gmail.com"
                 imap_port = int(account["imap_port"] or 0) or 993
-                mailbox = imaplib.IMAP4_SSL(imap_host, imap_port)
+                mailbox = imaplib.IMAP4_SSL(imap_host, imap_port, timeout=45)
                 mailbox.login(username, password)
                 mailbox.select("INBOX")
                 # scan recent messages regardless of \Seen state: relying on UNSEEN meant
@@ -7309,7 +7329,7 @@ def check_placement_probes(conn: sqlite3.Connection, settings: dict[str, str]) -
     found = 0
     rescued = 0
     try:
-        mailbox = imaplib.IMAP4_SSL(imap_host, imap_port)
+        mailbox = imaplib.IMAP4_SSL(imap_host, imap_port, timeout=45)
         mailbox.login(username, password)
         try:
             folders = {"inbox": "INBOX", "spam": "[Gmail]/Spam"}
