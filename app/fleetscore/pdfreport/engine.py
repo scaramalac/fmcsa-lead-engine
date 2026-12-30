@@ -114,7 +114,12 @@ def _footer_header(canv, doc, confidential_text, branding):
     canv.rect(0, 34, PAGE_W, 0.7, fill=1, stroke=0)
     canv.setFillColor(SLATE)
     canv.setFont(FONT, 7.6)
-    canv.drawString(PAGE_MARGIN, 22, confidential_text)
+    ct = confidential_text
+    while len(ct) > 20 and stringWidth(ct, FONT, 7.6) > CONTENT_WIDTH - 70:
+        ct = ct[:-2]
+    if ct != confidential_text:
+        ct = ct.rstrip(" .") + "…"
+    canv.drawString(PAGE_MARGIN, 22, ct)
     canv.setFont(FONT, 7.6)
     canv.drawRightString(PAGE_W - PAGE_MARGIN, 22, "Page %d" % doc.page)
     canv.restoreState()
@@ -234,7 +239,12 @@ def _cover_page(snapshot, score, grade, report_id, generated, report_title, bran
             c.setFillColor(WHITE)
             c.setFont(FONT_BOLD, 15)
             c.drawString(PAGE_MARGIN, y - 78, "Assessed domain")
-            c.setFont(FONT, 15)
+            from reportlab.pdfbase.pdfmetrics import stringWidth as _sw2
+            dsize = 15
+            # width limited to the space left of the gauge — the disc is opaque
+            while dsize > 9 and _sw2(snapshot["domain"], FONT, dsize) > PAGE_W - 2 * PAGE_MARGIN - 185:
+                dsize -= 0.5
+            c.setFont(FONT, dsize)
             c.drawString(PAGE_MARGIN, y - 100, snapshot["domain"])
             meta = [
                 ("Assessment date", generated[:19].replace("T", " ") + " UTC"),
@@ -328,7 +338,12 @@ def _exec_card(title, value, note, color):
 
 
 def _executive_summary(st, snapshot, score, grade, findings, report_id):
-    out = [SectionBanner(2, "Executive Summary", dest="sec2"), Spacer(1, 12)]
+    hero = Table([[DrawingFlowable(gauge(score, size=64, label=""), width=64, height=64),
+                   Paragraph('<font size="22"><b>%d</b></font><font size="11"> / 100</font><br/><font size="10" color="#5a6b7d">Grade %s — public policy score</font>' % (int(round(score)), grade), st["body"])]],
+                 colWidths=[80, CONTENT_WIDTH - 80])
+    hero.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                              ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
+    out = [SectionBanner(2, "Executive Summary", dest="sec2"), Spacer(1, 10), hero, Spacer(1, 8)]
     counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
     for f in findings:
         counts[f["severity"]] = counts.get(f["severity"], 0) + 1
@@ -406,7 +421,7 @@ def _scorecard(st, snapshot, score, rows):
                            Paragraph(stat, st["small"]),
                            Paragraph("%d / %d" % (value, maximum), st["body"]),
                            bar])
-    t = Table(table_rows, colWidths=[110, 190, 70, 160])
+    t = Table(table_rows, colWidths=[104, 180, 66, 154])
     t.setStyle(TableStyle([
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("ROWBACKGROUNDS", (0, 1), (-1, -1), [WHITE, FOG]),
@@ -481,8 +496,10 @@ def _detailed_findings(st, findings):
                        Paragraph("<b>Effort:</b> %s" % esc(f["effort"]), st["small"]),
                        Paragraph("<b>Timeline:</b> %s" % esc(f["timeline"]), st["small"])]],
                      colWidths=[120, 170, 120, CONTENT_WIDTH - 410])
-        meta.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 1),
-                                  ("BOTTOMPADDING", (0, 0), (-1, -1), 1)]))
+        meta.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 2),
+                                  ("BOTTOMPADDING", (0, 0), (-1, -1), 2), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                                  ("LINEABOVE", (0, 0), (-1, 0), 0.5, LINE),
+                                  ("LINEBELOW", (0, 0), (-1, -1), 0.5, LINE)]))
         block.append(meta)
         for label, key in (("Evidence", "evidence"), ("Business impact", "impact"),
                            ("Technical explanation", "technical"), ("Recommended corrective action", "action"),
@@ -541,13 +558,13 @@ def _roadmap(st, findings):
             continue
         any_items = True
         rows = [["", Paragraph("<b>Action</b>", st["tiny"]), Paragraph("<b>Owner</b>", st["tiny"]),
-                 Paragraph("<b>Effort</b>", st["tiny"]), Paragraph("<b>Depends on</b>", st["tiny"])]]
+                 Paragraph("<b>Effort</b>", st["tiny"]), Paragraph("<b>Depends</b>", st["tiny"])]]
         for f in items:
             dep = "verified sending inventory" if f["indicator"] in ("DMARC", "SPF") and f["timeline"] != "0–7 days" else "—"
             rows.append(["☐", Paragraph("%s — %s" % (f["id"], esc(f["action"])), st["small"]),
                          Paragraph(esc(f["owner"]), st["small"]), Paragraph(esc(f["effort"]), st["small"]),
                          Paragraph(dep, st["small"])])
-        t = Table(rows, colWidths=[18, 300, 90, 60, CONTENT_WIDTH - 468])
+        t = Table(rows, colWidths=[18, 268, 92, 78, CONTENT_WIDTH - 456])
         t.setStyle(TableStyle([
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
             ("ROWBACKGROUNDS", (0, 1), (-1, -1), [WHITE, FOG]),
@@ -587,7 +604,7 @@ def _projection_section(st, score, proj):
         rows.append([Paragraph(p["finding_id"], st["small"]),
                      Paragraph("+%d pts" % p["gain"], st["small"]),
                      Paragraph("%d / 100" % p["cumulative_after"], st["small"]), bar])
-    t = Table(rows, colWidths=[60, 120, 110, 140])
+    t = Table(rows, colWidths=[70, 150, 140, CONTENT_WIDTH - 360])
     t.setStyle(TableStyle([
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("ROWBACKGROUNDS", (0, 1), (-1, -1), [WHITE, FOG]),
