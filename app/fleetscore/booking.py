@@ -44,6 +44,30 @@ WALL_CLOCK_FACTOR = 0.8
 
 UNAVAILABLE = {"error": "temporarily unavailable"}
 
+# Abuse throttling (per-IP, in-memory, single-process deployment): the global
+# middleware cap is deliberately loose; session minting and progress posting get
+# tighter dedicated caps. Process-local state — documented single-process deploy.
+_BOOK_RATE: dict = {}
+SESSION_CAP = int(os.environ.get("BOOK_RATE_SESSION", "20"))     # per 10 min per IP
+SESSION_WINDOW = 600
+PROGRESS_CAP = int(os.environ.get("BOOK_RATE_PROGRESS", "90"))   # per minute per IP
+PROGRESS_WINDOW = 60
+
+
+def _rate_ok(kind: str, ip: str, cap: int, window: int) -> bool:
+    now = time.time()
+    key = (kind, ip)
+    count, start = _BOOK_RATE.get(key, (0, now))
+    if now - start >= window:
+        count, start = 0, now
+    count += 1
+    _BOOK_RATE[key] = (count, start)
+    return count <= cap
+
+
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
 
 def _db_path() -> str:
     return os.environ.get("SCORE_DB", str(Path.cwd() / "data" / "score.db"))
@@ -167,6 +191,8 @@ async def book_session(request: Request):
     media = load_media_config()
     if media is None:
         return JSONResponse(UNAVAILABLE, status_code=503)
+    if not _rate_ok("session", _client_ip(request), SESSION_CAP, SESSION_WINDOW):
+        return JSONResponse({"error": "rate limited"}, status_code=429)
     sid = secrets.token_urlsafe(24)
     now = _now()
     conn = _conn()
@@ -203,6 +229,8 @@ async def book_progress(request: Request):
     media = load_media_config()
     if media is None:
         return JSONResponse(UNAVAILABLE, status_code=503)
+    if not _rate_ok("progress", _client_ip(request), PROGRESS_CAP, PROGRESS_WINDOW):
+        return JSONResponse({"error": "rate limited"}, status_code=429)
     err = validate_ranges(body.get("ranges", []), media["duration"])
     if err:
         return JSONResponse({"error": err}, status_code=400)

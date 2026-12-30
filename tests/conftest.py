@@ -19,6 +19,16 @@ def _reset_rate_limit_buckets():
         _rate_buckets.clear()
     except Exception:
         pass
+    try:
+        from app.fleetscore import booking as _bk
+        _bk._BOOK_RATE.clear()
+    except Exception:
+        pass
+    try:
+        from app.fleetscore import booking as _bk
+        _bk._BOOK_RATE.clear()
+    except Exception:
+        pass
     yield
     try:
         from app.main import _rate_buckets
