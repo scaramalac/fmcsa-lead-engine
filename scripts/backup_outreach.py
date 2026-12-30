@@ -168,6 +168,8 @@ def main() -> int:
     for old_docs in sorted(BKDIR.glob("lead-docs-*.tar.gz.gpg"))[:-KEEP_LOCAL]:
         old_docs.unlink()
         logger.info("rotated out: %s", old_docs.name)
+    for legacy_leads in sorted(BKDIR.glob("fmcsa_leads-*.db.gz.gpg"))[:-2]:
+        legacy_leads.unlink()
     for old2 in sorted(BKDIR.glob("leads-*.db.gz.gpg"))[:-4]:
         old2.unlink()
         logger.info("rotated out: %s", old2.name)
