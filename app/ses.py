@@ -3146,9 +3146,15 @@ def imap_poll_once() -> dict[str, Any]:
                                 fresh_text = strip_quoted_reply(payload_text)
                                 ooo = bool(OOO_REPLY_RE.search(fresh_text or "") or OOO_REPLY_RE.search(subject or ""))
                                 ambiguous_chain = _ambiguous_quoted_chain(fresh_text)
-                                auto_negative = not ambiguous_chain and bool(NEGATIVE_REPLY_RE.search(fresh_text or "") or NEGATIVE_REPLY_RE.search(subject or ""))
-                                auto_positive = (not auto_negative) and not ambiguous_chain and bool(POSITIVE_REPLY_RE.search(fresh_text or ""))
-                                cls = "out_of_office" if ooo else ("negative-auto" if auto_negative else ("positive-auto" if auto_positive else ""))
+                                # compliance-first (round n4 OC-5): explicit opt-out language ANYWHERE in the
+                                # fresh text always suppresses — ambiguity never shields it. Ambiguity only
+                                # changes routing: suppress + flag for operator review (warm-lead recovery)
+                                # instead of silent terminal auto-negative.
+                                negative_present = bool(NEGATIVE_REPLY_RE.search(fresh_text or "") or NEGATIVE_REPLY_RE.search(subject or ""))
+                                auto_negative = negative_present and not ambiguous_chain
+                                review_negative = negative_present and ambiguous_chain
+                                auto_positive = (not negative_present) and not ambiguous_chain and bool(POSITIVE_REPLY_RE.search(fresh_text or ""))
+                                cls = "out_of_office" if ooo else ("negative-auto" if auto_negative else ("negative-review" if review_negative else ("positive-auto" if auto_positive else "")))
                                 llm_cls = ""
                                 if not cls and len((fresh_text or "").split()) >= 8:
                                     try:
@@ -3280,6 +3286,14 @@ def imap_poll_once() -> dict[str, Any]:
                                     if "@" in sender:
                                         suppress_email(conn, sender, "negative reply auto-suppressed")
                                         record_event(conn, reply_dot, "negative_reply_suppressed", "email", None, None, f"Auto-suppressed {sender} — negative reply")
+                                elif review_negative:
+                                    # compliance-first (n4 OC-5): suppress immediately, but hold lead status —
+                                    # operator review decides whether this was a real opt-out or quoted junk
+                                    ts_neg = now_iso()
+                                    conn.execute("UPDATE send_queue SET status='cancelled',error='negative reply under review',updated_at=? WHERE dot_number=? AND status='pending'", (ts_neg, reply_dot))
+                                    if "@" in sender:
+                                        suppress_email(conn, sender, "ambiguous opt-out language — suppressed compliance-first, held for operator review")
+                                    record_event(conn, reply_dot, "negative_reply_review", "email", None, None, f"Ambiguous negative reply from {sender} — suppressed compliance-first; un-suppress if quoted junk")
                         conn.commit()
                     except Exception as exc:
                         result["errors"].append(f"message: {str(exc)[:120]}")
@@ -8877,9 +8891,13 @@ def record_inbound_message(conn: sqlite3.Connection, sender: str, subject: str, 
     fresh_text = strip_quoted_reply(payload_text)
     ooo = bool(OOO_REPLY_RE.search(fresh_text or "") or OOO_REPLY_RE.search(subject or ""))
     ambiguous_chain = _ambiguous_quoted_chain(fresh_text)
-    auto_negative = not ambiguous_chain and bool(NEGATIVE_REPLY_RE.search(fresh_text or "") or NEGATIVE_REPLY_RE.search(subject or ""))
-    auto_positive = (not auto_negative) and not ambiguous_chain and bool(POSITIVE_REPLY_RE.search(fresh_text or ""))
-    cls = "out_of_office" if ooo else ("negative-auto" if auto_negative else ("positive-auto" if auto_positive else ""))
+    # compliance-first (round n4 OC-5): see ingest path — opt-out language always suppresses;
+    # ambiguity routes to suppress+review instead of terminal auto-negative.
+    negative_present = bool(NEGATIVE_REPLY_RE.search(fresh_text or "") or NEGATIVE_REPLY_RE.search(subject or ""))
+    auto_negative = negative_present and not ambiguous_chain
+    review_negative = negative_present and ambiguous_chain
+    auto_positive = (not negative_present) and not ambiguous_chain and bool(POSITIVE_REPLY_RE.search(fresh_text or ""))
+    cls = "out_of_office" if ooo else ("negative-auto" if auto_negative else ("negative-review" if review_negative else ("positive-auto" if auto_positive else "")))
     if not cls and len((fresh_text or "").split()) >= 8:
         try:
             llm_cls = llm_classify_reply(conn, decode_mime_header(subject or ""), fresh_text or "")
@@ -8911,6 +8929,13 @@ def record_inbound_message(conn: sqlite3.Connection, sender: str, subject: str, 
         try:
             suppress_email(conn, sender, "negative reply auto-suppressed")
             record_event(conn, reply_dot, "negative_reply_suppressed", "email", None, None, f"Auto-suppressed {sender} — negative reply")
+        except Exception:
+            pass
+    elif review_negative and "@" in (sender or ""):
+        # compliance-first (n4 OC-5): suppress immediately, flag for operator review
+        try:
+            suppress_email(conn, sender, "ambiguous opt-out language — suppressed compliance-first, held for operator review")
+            record_event(conn, reply_dot, "negative_reply_review", "email", None, None, f"Ambiguous negative reply from {sender} — suppressed compliance-first; un-suppress if quoted junk")
         except Exception:
             pass
     try:
@@ -9598,21 +9623,25 @@ def reopen_reply(reply_id: int, request: Request):
     email = _resolve_actor(request)
     if not email:
         raise HTTPException(status_code=401, detail="authentication required")
-    conn = connect()
-    _ensure_schema(conn)
-    try:
-        reply = conn.execute("SELECT id, resolved_at, account_email FROM replies WHERE id=?", (reply_id,)).fetchone()
-        if not reply:
-            raise HTTPException(status_code=404, detail="Reply not found")
-        _enforce_reply_mutation(conn, reply, email)
-        conn.execute(
-            "UPDATE replies SET resolved_at=NULL, resolved_by='', resolution_type='', resolution_note='' WHERE id=?",
-            (reply_id,),
-        )
-        conn.commit()
-        return {"ok": True, "id": reply_id, "resolved_at": None}
-    finally:
-        conn.close()
+    def _unit():
+        conn = connect()
+        _ensure_schema(conn)
+        try:
+            reply = conn.execute("SELECT id, resolved_at, account_email FROM replies WHERE id=?", (reply_id,)).fetchone()
+            if not reply:
+                raise HTTPException(status_code=404, detail="Reply not found")
+            _enforce_reply_mutation(conn, reply, email)
+            conn.execute(
+                "UPDATE replies SET resolved_at=NULL, resolved_by='', resolution_type='', resolution_note='' WHERE id=?",
+                (reply_id,),
+            )
+            conn.commit()
+            return {"ok": True, "id": reply_id, "resolved_at": None}
+        finally:
+            conn.close()
+
+    # same lock-contention class as resolve (n4 OC-3) — retry instead of surfacing 500
+    return db_write_retry(_unit, attempts=5)
 
 
 
