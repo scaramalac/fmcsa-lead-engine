@@ -25,13 +25,22 @@ from .models import findings_from_rows, projections, grade_for
 PAGE_W, PAGE_H = letter
 
 
-def esc(text) -> str:
-    """Sanitize all dynamic content flowing into paragraphs."""
+def strip_invisible(text) -> str:
+    """Remove every invisible/spoofing character class: bidi marks and overrides,
+    zero-width characters, C0 control characters. Used for ALL dynamic content —
+    paragraph paths (via esc) AND raw canvas paths (domain, metadata)."""
     s = str(text if text is not None else "")
     import re as _re
-    # strip bidi overrides + control chars — visual spoofing has no place in a report
-    s = _re.sub(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069\x00-\x08\x0b\x0c\x0e-\x1f]", "", s)
-    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return _re.sub(
+        r"[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff\x00-\x08\x0b\x0c\x0e-\x1f]",
+        "", s,
+    )
+
+
+def esc(text) -> str:
+    """Sanitize all dynamic content flowing into paragraphs."""
+    return (strip_invisible(text)
+            .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
 
 
 def styles():
@@ -137,7 +146,7 @@ def build_report(snapshot: dict, branding: dict | None = None) -> bytes:
     snapshot = dict(snapshot)
     snapshot["rows"] = validate_rows(snapshot.get("rows"))
     snapshot["score"] = score_from_rows(snapshot["rows"])
-    snapshot["domain"] = str(snapshot.get("domain", ""))[:250]
+    snapshot["domain"] = strip_invisible(snapshot.get("domain", ""))[:250]
     branding = dict(branding or {})
     advisor_name = branding.get("advisor_name", "Stan C")
     advisor_title = branding.get("advisor_title", "Cybersecurity Advisor")
