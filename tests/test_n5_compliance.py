@@ -9,10 +9,10 @@ import app.ses as ses
 def _decision(fresh_text: str, subject: str = ""):
     """Mirror both ingest paths' compliance-first routing (app/ses.py IMAP ~3148-3159 / S3 ~8893-8904)."""
     ambiguous_chain = ses._ambiguous_quoted_chain(fresh_text)
-    negative_present = bool(ses.NEGATIVE_REPLY_RE.search(fresh_text or "") or ses.NEGATIVE_REPLY_RE.search(subject or ""))
+    negative_present = ses._neg_search(fresh_text) or ses._neg_search(subject)  # INVERTED: mirrors post-fix production
     auto_negative = negative_present and not ambiguous_chain
     review_negative = negative_present and ambiguous_chain
-    auto_positive = (not negative_present) and not ambiguous_chain and bool(ses.POSITIVE_REPLY_RE.search(fresh_text or ""))
+    auto_positive = (not negative_present) and not ambiguous_chain and ses._pos_search(fresh_text)  # INVERTED
     if ambiguous_chain and negative_present:
         route = "suppress+review_negative"
     elif auto_negative:
@@ -107,35 +107,35 @@ def test_quoted_chain_marker_forgery_still_suppresses_when_negative_present():
 
 # --- Confirmed escapes (pinned; desired safe behavior asserted) ---
 
-@pytest.mark.xfail(strict=True, reason="COMPLIANCE ESCAPE: extra whitespace inside multi-word opt-out phrase bypasses NEGATIVE_REPLY_RE")
+# INVERTED n5 integration: escape closed by intent-match normalization
 def test_double_space_phrase_optout_should_suppress():
     d = _decision("stop  emailing me")
     assert d["negative_present"] is True
     assert d["auto_positive"] is False
 
 
-@pytest.mark.xfail(strict=True, reason="COMPLIANCE ESCAPE: tab inside multi-word opt-out phrase bypasses NEGATIVE_REPLY_RE")
+# INVERTED n5 integration: escape closed by intent-match normalization
 def test_tab_in_phrase_optout_should_suppress():
     d = _decision("No\tThanks")
     assert d["negative_present"] is True
     assert d["auto_positive"] is False
 
 
-@pytest.mark.xfail(strict=True, reason="COMPLIANCE ESCAPE: zero-width space inside keyword bypasses NEGATIVE_REPLY_RE")
+# INVERTED n5 integration: escape closed by intent-match normalization
 def test_zero_width_space_inside_keyword_should_suppress():
     d = _decision("unsub\u200bscribe me")
     assert d["negative_present"] is True
     assert d["auto_positive"] is False
 
 
-@pytest.mark.xfail(strict=True, reason="COMPLIANCE ESCAPE: unicode homoglyph in opt-out keyword bypasses NEGATIVE_REPLY_RE")
+# INVERTED n5 integration: escape closed by intent-match normalization
 def test_unicode_homoglyph_optout_should_suppress():
     d = _decision("st\u043ep emailing me")  # Cyrillic o
     assert d["negative_present"] is True
     assert d["auto_positive"] is False
 
 
-@pytest.mark.xfail(strict=True, reason="COMPLIANCE ESCAPE: leading/trailing whitespace + internal extra spaces bypass phrase match")
+# INVERTED n5 integration: escape closed by intent-match normalization
 def test_padded_phrase_optout_should_suppress():
     d = _decision("  Stop   Emailing  me  ")
     assert d["negative_present"] is True
