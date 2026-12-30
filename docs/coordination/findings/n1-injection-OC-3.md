@@ -60,3 +60,8 @@ Targeted run: 27 passed, 10 xfailed in 228.95s (0:03:48).
 ## Recommendation (report-only)
 
 Apply esc() (or an equivalent canvas-safe sanitizer) consistently to all canvas-drawn dynamic strings (domain, eport_title, rand_line, advisor/contact fields, and any confidential/footer composition) — not only Paragraph content. Consider normalizing/limiting domain length at snapshot/store boundary as defense-in-depth.
+
+## Validation
+
+- pytest -q tests/test_pdf_injection_probe.py --no-header -p no:warnings -x => 27 passed, 10 xfailed in 198.58s.
+- Full-suite -x command required by lane (AWS_EC2_METADATA_DISABLED=true python -m pytest -q tests/ --no-header -p no:warnings -x) stopped at pre-existing/environmental failure before reaching probe tests: 	ests/test_adversarial.py::test_auth04_no_reset_tokens_exist fails with FileNotFoundError: [WinError 2] because sqlite3 CLI is not on PATH in this environment (reproduced standalone). Not caused by this lane's changes.
