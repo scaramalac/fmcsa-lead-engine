@@ -34,6 +34,14 @@ def _make_source_db(path):
     return conn
 
 
+def _decrypt_gpg(gpg_path, out_gz, passphrase="synthetic-test-pw"):
+    import subprocess
+    subprocess.run(
+        ["gpg", "--batch", "--yes", "--decrypt", "--passphrase-fd", "0",
+         "--output", str(out_gz), str(gpg_path)],
+        input=passphrase.encode(), check=True, capture_output=True)
+
+
 def _table_row_counts(db_path):
     conn = sqlite3.connect(str(db_path))
     try:
@@ -76,14 +84,18 @@ def test_backup_roundtrip_preserves_row_counts_all_tables(tmp_path, monkeypatch)
     monkeypatch.setattr(backup_mod, "BUCKET", "test-bucket")
     # force S3 path to fail fast but local backup is already written
     monkeypatch.setitem(sys.modules, "boto3", None)
+    monkeypatch.setenv("BACKUP_GPG_PASSPHRASE", "synthetic-test-pw")
 
     rc = backup_mod.main()
     assert rc == 1  # S3 upload fails in test env; local backup must still exist
 
-    gz_files = sorted(backup_dir.glob("outreach-*.db.gz"))
-    assert len(gz_files) == 1
+    gpg_files = sorted(backup_dir.glob("outreach-*.db.gz.gpg"))
+    assert len(gpg_files) == 1
+    assert not sorted(backup_dir.glob("outreach-*.db.gz")), "plaintext backup must not survive"
+    dec_gz = tmp_path / "dec.db.gz"
+    _decrypt_gpg(gpg_files[0], dec_gz)
     restored = tmp_path / "restored.db"
-    with gzip.open(gz_files[0], "rb") as f_in, open(restored, "wb") as f_out:
+    with gzip.open(dec_gz, "rb") as f_in, open(restored, "wb") as f_out:
         f_out.write(f_in.read())
 
     assert _table_row_counts(restored) == _table_row_counts(src_path)
@@ -149,6 +161,7 @@ def test_backup_during_uncommitted_wal_captures_consistent_state(tmp_path, monke
     monkeypatch.setattr(backup_mod, "LEADS_DB", tmp_path / "no-leads.db")
     monkeypatch.setattr(backup_mod, "BUCKET", "test-bucket")
     monkeypatch.setitem(sys.modules, "boto3", None)
+    monkeypatch.setenv("BACKUP_GPG_PASSPHRASE", "synthetic-test-pw")
 
     rc = backup_mod.main()
     assert rc == 1  # local backup created; S3 intentionally unavailable
@@ -158,10 +171,12 @@ def test_backup_during_uncommitted_wal_captures_consistent_state(tmp_path, monke
     wal_writer.close()
     writer.close()
 
-    gz_files = sorted(backup_dir.glob("outreach-*.db.gz"))
-    assert len(gz_files) == 1
+    gpg_files = sorted(backup_dir.glob("outreach-*.db.gz.gpg"))
+    assert len(gpg_files) == 1
+    dec_gz = tmp_path / "dec.db.gz"
+    _decrypt_gpg(gpg_files[0], dec_gz)
     restored = tmp_path / "restored.db"
-    with gzip.open(gz_files[0], "rb") as f_in, open(restored, "wb") as f_out:
+    with gzip.open(dec_gz, "rb") as f_in, open(restored, "wb") as f_out:
         f_out.write(f_in.read())
 
     counts = _table_row_counts(restored)
@@ -177,3 +192,22 @@ def test_backup_during_uncommitted_wal_captures_consistent_state(tmp_path, monke
         assert "uncommitted" not in names
     finally:
         conn.close()
+
+
+def test_backup_fail_closed_without_passphrase_no_plaintext(tmp_path, monkeypatch):
+    """n3-06 finding fix contract: no passphrase -> no backup written at all."""
+    backup_mod = _import_backup_module()
+    src_path = tmp_path / "outreach.db"
+    _make_source_db(src_path).close()
+    backup_dir = tmp_path / "backups"
+    monkeypatch.setattr(backup_mod, "DATA", src_path)
+    monkeypatch.setattr(backup_mod, "BKDIR", backup_dir)
+    monkeypatch.setattr(backup_mod, "DOCS_DIR", tmp_path / "no-docs")
+    monkeypatch.setattr(backup_mod, "LEADS_DB", tmp_path / "no-leads.db")
+    monkeypatch.delenv("BACKUP_GPG_PASSPHRASE", raising=False)
+    monkeypatch.setattr(backup_mod.Path, "home", staticmethod(lambda: tmp_path / "nohome"))
+
+    rc = backup_mod.main()
+    assert rc == 2
+    if backup_dir.exists():
+        assert not list(backup_dir.glob("outreach-*.db.gz*")), "no artifact may survive fail-closed"

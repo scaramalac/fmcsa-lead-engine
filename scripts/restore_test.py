@@ -45,7 +45,7 @@ def main():
                     except Exception:
                         pass
                 dec = os.path.join(SCRATCH, "decrypted.db.gz")
-                subprocess.run(["gpg", "--batch", "--yes", "--decrypt", "--passphrase", passphrase, "--output", dec, latest], check=True, capture_output=True)
+                subprocess.run(["gpg", "--batch", "--yes", "--decrypt", "--passphrase-fd", "0", "--output", dec, latest], input=passphrase.encode(), check=True, capture_output=True)
                 workfile = dec
                 result["steps"].append("gpg decrypt ok")
             if workfile.endswith(".gz"):
