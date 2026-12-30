@@ -34,7 +34,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, Request, HTTPException
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from . import policy
 
@@ -305,6 +305,125 @@ async def check(request: Request):
         report = await policy.score(domain)
     except policy.Incomplete:
         raise HTTPException(503, "Could not verify the complete policy set. No score was issued.") from None
-    response = JSONResponse({**report, "receipt": receipt})
+    extra = {}
+    try:
+        from app.fleetscore.pdfreport.snapshots import store_snapshot, engine_enabled, record_metric
+        if engine_enabled():
+            extra["reportToken"] = store_snapshot(domain, report.get("all", []), report.get("score", 0), receipt)
+            record_metric("assessments_completed")
+    except Exception:
+        pass  # report availability must never break scoring
+    response = JSONResponse({**report, "receipt": receipt, **extra})
     response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="strict")
     return _strict(response)
+
+
+@router.get("/score/api/report")
+async def report_pdf(token: str = ""):
+    """Server-authorized professional PDF — generated in memory from the stored
+    assessment snapshot only. Feature-flagged (PDF_ENGINE=reportlab); 404 when off
+    so the browser fallback is the only path. Generation runs in a worker thread."""
+    from app.fleetscore.pdfreport.snapshots import engine_enabled, load_snapshot, load_branding, record_metric
+    if not engine_enabled():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    record_metric("report_requests")
+    snap = load_snapshot(token)
+    if snap is None:
+        return JSONResponse({"error": "report access expired or unknown — run the check again"}, status_code=403)
+    import asyncio
+    from app.fleetscore.pdfreport.engine import build_report
+
+    def _generate():
+        return build_report(snap, load_branding())
+
+    try:
+        started = time.time()
+        pdf = await asyncio.get_event_loop().run_in_executor(None, _generate)
+        record_metric("reports_generated")
+    except Exception:
+        record_metric("report_failures")
+        return JSONResponse({"error": "report generation failed — please retry"}, status_code=500)
+    import re as _re
+    safe = _re.sub(r"[^A-Za-z0-9.-]+", "_", snap["domain"])[:80]
+    fname = "Cybersecurity_Assessment_%s_%s.pdf" % (safe, time.strftime("%Y-%m-%d", time.gmtime()))
+    record_metric("report_downloads")
+    resp = Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": 'attachment; filename="%s"' % fname,
+            "Cache-Control": "no-store, private",
+            "X-Robots-Tag": "noindex, nofollow",
+        },
+    )
+    return _strict(resp)
+
+
+# deterministic synthetic sample — clearly fictional, no assessment required,
+# generated from fixed data only (never visitor input)
+SAMPLE_ROWS = [
+    {"title": "DMARC", "value": 30, "max": 35, "status": "Quarantine policy published"},
+    {"title": "SPF", "value": 20, "max": 25, "status": "Soft fail published"},
+    {"title": "DNSSEC", "value": 10, "max": 10, "status": "Authenticated"},
+    {"title": "MTA-STS", "value": 0, "max": 10, "status": "No policy ID published"},
+    {"title": "TLS reporting", "value": 0, "max": 10, "status": "Not observed"},
+    {"title": "Certificate policy", "value": 10, "max": 10, "status": "Issue rule published"},
+]
+
+
+SAMPLE_ROWS_HIGH = [
+    {"title": "DMARC", "value": 30, "max": 35, "status": "Quarantine policy published"},
+    {"title": "SPF", "value": 25, "max": 25, "status": "Hard fail published"},
+    {"title": "DNSSEC", "value": 10, "max": 10, "status": "Authenticated"},
+    {"title": "MTA-STS", "value": 10, "max": 10, "status": "Enforce mode published"},
+    {"title": "TLS reporting", "value": 10, "max": 10, "status": "Reporting address published"},
+    {"title": "Certificate policy", "value": 10, "max": 10, "status": "Issue rule published"},
+]
+
+SAMPLE_ROWS_LOW = [
+    {"title": "DMARC", "value": 0, "max": 35, "status": "No DMARC record published"},
+    {"title": "SPF", "value": 0, "max": 25, "status": "No SPF record published"},
+    {"title": "DNSSEC", "value": 0, "max": 10, "status": "Not confirmed"},
+    {"title": "MTA-STS", "value": 0, "max": 10, "status": "No policy ID published"},
+    {"title": "TLS reporting", "value": 0, "max": 10, "status": "Not observed"},
+    {"title": "Certificate policy", "value": 5, "max": 10, "status": "Partial issue rule"},
+]
+
+
+@router.get("/score/api/sample-report")
+async def sample_report():
+    """Public sample: fixed synthetic snapshot for a fictional company. Watermarked
+    SAMPLE in metadata; the same engine renders it, so it's a truthful preview."""
+    from app.fleetscore.pdfreport.snapshots import engine_enabled, load_branding, record_metric
+    if not engine_enabled():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    import asyncio
+
+    snap = {
+        "domain": "sample-greatlakes-hauling.example.com",
+        "rows": SAMPLE_ROWS,
+        "score": sum(r["value"] for r in SAMPLE_ROWS),
+        "receipt": "SAMPLE",
+        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()),
+    }
+
+    def _generate():
+        from app.fleetscore.pdfreport.engine import build_report
+        branding = load_branding()
+        branding["report_title"] = "SAMPLE — Cybersecurity Assessment Report"
+        return build_report(snap, branding)
+
+    try:
+        pdf = await asyncio.get_event_loop().run_in_executor(None, _generate)
+    except Exception:
+        return JSONResponse({"error": "sample generation failed"}, status_code=500)
+    resp = Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": 'inline; filename="SAMPLE_Cybersecurity_Assessment.pdf"',
+            "Cache-Control": "no-store",
+            "X-Robots-Tag": "noindex, nofollow",
+        },
+    )
+    return _strict(resp)

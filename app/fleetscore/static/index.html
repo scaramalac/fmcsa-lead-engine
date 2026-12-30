@@ -38,7 +38,8 @@
 </div>
 <section id="result" hidden>
 <div class="row title"><div><div class="caps">Domain security report</div><h1 id="resultDomain" tabindex="-1"></h1><p class="micro" id="stamp"></p></div>
-<div class="actions"><button id="download" class="cta">Download PDF ↓</button><button id="restart">Start over</button></div></div>
+<div class="actions"><button id="proReport" class="cta" hidden>Download My Full Security Report ↓</button><button id="download">Quick PDF ↓</button><a id="sampleReport" href="/score/api/sample-report" target="_blank" rel="noopener" hidden>View sample report</a><a id="bookCta" href="/book" class="cta-secondary">Book a Free Consultation</a><button id="restart">Start over</button></div>
+<p class="micro" id="proStatus" role="status" aria-live="polite"></p></div>
 <div class="card scorebox">
 <div class="overview"><div class="caps">Public policy score</div><div class="gauge"><svg viewBox="0 0 156 156" aria-hidden="true"><circle cx="78" cy="78" r="65" fill="none" stroke="#2c535e" stroke-width="11"/><circle cx="78" cy="78" r="65" fill="none" stroke="#76e4c6" stroke-width="11" pathLength="100" stroke-linecap="round" transform="rotate(-90 78 78)" id="ring"/></svg><div><strong id="score"></strong><small>out of 100</small></div></div>
 <div class="counters" id="stats"></div></div>

@@ -21,6 +21,8 @@ function showResult(r){
  const all=r.all.map((q,i)=>({...help[i],value:q.value,status:q.status})),score=r.score;
  const issues=all.filter(x=>x.value<x.max).sort((a,b)=>(b.max-b.value)-(a.max-a.value)),priority=issues.slice(0,3);
  report={...r,priority,all};
+ if(r.reportToken){by('proReport').hidden=false;by('proReport').dataset.token=r.reportToken}else{by('proReport').hidden=true}
+ if(!r.sample){by('sampleReport').hidden=false}
  by('resultDomain').textContent=r.domain;by('stamp').textContent=r.time+' · Method 2.0 · Ref '+r.receipt;
  by('score').textContent=score;by('ring').setAttribute('stroke-dasharray',score+' 100');
  by('stats').replaceChildren(...[[6,'Checked'],[issues.length,'To review'],[6-issues.length,'Full points']].map(([n,t])=>{let e=elem('span',t);e.prepend(elem('b',n));return e}));
@@ -120,7 +122,23 @@ function download(){
 };
 
 by('download').onclick=download;
-by('restart').onclick=()=>{report=null;form.reset();domain.value='';consent.checked=false;lock(false);reset();by('start').hidden=false;by('result').hidden=true;for(const id of ['stamp','resultDomain','score','stats','breakdown','evidence','nextList','scopeList'])by(id).replaceChildren();domain.focus({preventScroll:true});window.scrollTo(0,0)};
+by('proReport').onclick=async()=>{
+ const btn=by('proReport'),status=by('proStatus'),token=btn.dataset.token;
+ if(!token)return;
+ btn.disabled=true;status.textContent='Building your full report — a few seconds…';
+ try{
+  const reply=await fetch('/score/api/report?token='+encodeURIComponent(token),{credentials:'same-origin'});
+  if(!reply.ok)throw new Error('unavailable');
+  const blob=await reply.blob();
+  const a=elem('a'),url=URL.createObjectURL(blob);
+  a.href=url;a.download='Cybersecurity_Assessment_'+(report.domain||'report').replace(/[^A-Za-z0-9.-]+/g,'_')+'_'+report.time.slice(0,10)+'.pdf';
+  document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
+  status.textContent='';
+ }catch(e){
+  status.textContent='The full report is unavailable right now — the quick PDF still works and contains the same score.';
+ }finally{btn.disabled=false}
+};
+by('restart').onclick=()=>{report=null;by('proReport').hidden=true;by('sampleReport').hidden=true;by('proStatus').textContent='';form.reset();domain.value='';consent.checked=false;lock(false);reset();by('start').hidden=false;by('result').hidden=true;for(const id of ['stamp','resultDomain','score','stats','breakdown','evidence','nextList','scopeList'])by(id).replaceChildren();domain.focus({preventScroll:true});window.scrollTo(0,0)};
 let generation=0,widgetId=null,token='',context=null,timeout,scriptWait;
 async function post(path,body){
  const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),23500);

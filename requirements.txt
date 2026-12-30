@@ -7,3 +7,4 @@ boto3==1.44.18
 cryptography==51.0.1
 pytest==9.2.0
 dnspython>=2.4
+reportlab==5.2.0

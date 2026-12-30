@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Body, HTTPException, Request
 
 from app import cyber2027 as c27
 
@@ -686,3 +686,126 @@ def copydrafts_list(request: Request):
         return {"drafts": list_drafts(conn, c27.PROGRAM_KEY)}
     finally:
         conn.close()
+
+
+PDF_SETTING_FIELDS = (
+    "report_title", "advisor_name", "advisor_title", "phone", "email",
+    "website", "booking_url", "score_url", "brand_line", "disclaimer",
+    "navy", "teal", "enabled", "sections",
+)
+
+
+def _pdf_settings_key(wsid: int) -> str:
+    return "pdf_report_settings_w%d" % wsid
+
+
+def load_pdf_settings(conn, wsid: int) -> dict:
+    row = conn.execute("SELECT value FROM settings WHERE key=?", (_pdf_settings_key(wsid),)).fetchone()
+    if row:
+        try:
+            import json as _j
+            return _j.loads(row["value"] if isinstance(row, sqlite3.Row) else row[0])
+        except Exception:
+            return {}
+    return {}
+
+
+def save_pdf_settings(conn, wsid: int, payload: dict, actor: str) -> dict:
+    import json as _j
+    from datetime import datetime, timezone
+    clean = {}
+    for field in PDF_SETTING_FIELDS:
+        if field in payload:
+            v = payload[field]
+            if field in ("booking_url", "score_url", "website"):
+                v = str(v or "").strip()
+                if v and not v.startswith("https://"):
+                    raise HTTPException(status_code=422, detail="%s must be an https URL" % field)
+            if field == "enabled":
+                v = "1" if str(v) in ("1", "true", True) else "0"
+            elif field in ("navy", "teal"):
+                v = str(v or "").strip()
+                if v and not (len(v) in (4, 7) and v.startswith("#")):
+                    raise HTTPException(status_code=422, detail="%s must be a hex color" % field)
+            else:
+                v = str(v or "").strip()[:500]
+            clean[field] = v
+    prior = load_pdf_settings(conn, wsid)
+    merged = dict(prior)
+    merged.update(clean)
+    now = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+        (_pdf_settings_key(wsid), _j.dumps(merged), now))
+    hist_key = _pdf_settings_key(wsid) + "_history"
+    hrow = conn.execute("SELECT value FROM settings WHERE key=?", (hist_key,)).fetchone()
+    try:
+        history = _j.loads((hrow["value"] if isinstance(hrow, sqlite3.Row) else hrow[0])) if hrow else []
+    except Exception:
+        history = []
+    history.append({"at": now, "actor": actor, "settings": merged})
+    history = history[-50:]
+    conn.execute(
+        "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+        (hist_key, _j.dumps(history), now))
+    conn.commit()
+    return merged
+
+
+@router.get("/api/cyber2027/pdf-report-settings")
+def pdf_report_settings_get(request: Request):
+    conn = _conn()
+    try:
+        c27.ensure_cyber2027_schema(conn)
+        wsid = cyber_workspace_id(conn)
+        _enforce(conn, request, "viewer")
+        settings = load_pdf_settings(conn, wsid)
+        hist_key = _pdf_settings_key(wsid) + "_history"
+        import json as _j
+        hrow = conn.execute("SELECT value FROM settings WHERE key=?", (hist_key,)).fetchone()
+        try:
+            history = _j.loads((hrow["value"] if isinstance(hrow, sqlite3.Row) else hrow[0])) if hrow else []
+        except Exception:
+            history = []
+        return {"settings": settings, "version_count": len(history),
+                "history": [{"at": h.get("at"), "actor": h.get("actor")} for h in reversed(history[-10:])]}
+    finally:
+        conn.close()
+
+
+@router.post("/api/cyber2027/pdf-report-settings")
+def pdf_report_settings_post(request: Request, payload: dict = Body(...)):
+    conn = _conn()
+    try:
+        c27.ensure_cyber2027_schema(conn)
+        wsid = cyber_workspace_id(conn)
+        email, _ = _enforce(conn, request, "campaign_manager")
+        return {"settings": save_pdf_settings(conn, wsid, payload, str(email))}
+    finally:
+        conn.close()
+
+
+@router.get("/api/cyber2027/pdf-report-preview")
+def pdf_report_preview(request: Request):
+    """Render the sample report with the operator's current settings applied —
+    what-you-see-is-what-ships preview. Operator-only, in-memory, never stored."""
+    conn = _conn()
+    try:
+        c27.ensure_cyber2027_schema(conn)
+        wsid = cyber_workspace_id(conn)
+        _enforce(conn, request, "viewer")
+        settings = load_pdf_settings(conn, wsid)
+    finally:
+        conn.close()
+    from fastapi.responses import Response
+    from app.fleetscore.pdfreport.engine import build_report
+    from app.fleetscore.routes import SAMPLE_ROWS, SAMPLE_ROWS_HIGH, SAMPLE_ROWS_LOW
+    variant = request.query_params.get("variant", "medium")
+    rows = {"high": SAMPLE_ROWS_HIGH, "low": SAMPLE_ROWS_LOW}.get(variant, SAMPLE_ROWS)
+    score = sum(r["value"] for r in rows)
+    snap = {"domain": "sample-greatlakes-hauling.example.com", "rows": rows, "score": score,
+            "receipt": "preview", "generated_at": "2026-12-29T12:00:00+00:00"}
+    pdf = build_report(snap, settings)
+    return Response(content=pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": 'inline; filename="report-preview.pdf"',
+                             "Cache-Control": "no-store", "X-Robots-Tag": "noindex"})

@@ -5976,6 +5976,7 @@ async function loadCyberHeaderPreview() {
 async function loadCyberPanel() {
   wireCyberAutofill();
   loadCyberHeaderPreview().catch(() => {});
+  loadCyberPdfSettings().catch(() => {});
   const r = await fetch('/api/cyber2027/panel');
   if (!r.ok) {
     const errEl = $('cyberBreakdown');
@@ -6126,3 +6127,51 @@ async function loadCyberPanel() {
   }
 }
 
+
+// PDF report settings — workspace-isolated operator panel. Load fills the form,
+// save posts only the editable fields; preview links render sample PDFs with the
+// current saved settings applied (server-side, in-memory).
+async function loadCyberPdfSettings() {
+  const card = $('cyberPdfSettingsCard');
+  if (!card) return;
+  const r = await fetch('/api/cyber2027/pdf-report-settings');
+  if (!r.ok) return; // endpoint absent (older deploy) — card stays hidden
+  card.style.display = '';
+  const d = await r.json();
+  const s = d.settings || {};
+  Object.keys(s).forEach(k => {
+    const el = $('pdfSet_' + k);
+    if (el) el.value = s[k];
+  });
+  const hist = $('pdfSettingsHistory');
+  if (hist) {
+    hist.textContent = d.version_count
+      ? ('version history: ' + d.version_count + ' revisions — latest ' + ((d.history || [])[0] || {}).at || '')
+      : 'no saved revisions yet';
+  }
+  const btn = $('pdfSettingsSave');
+  if (btn && !btn.dataset.wired) {
+    btn.dataset.wired = '1';
+    btn.onclick = async () => {
+      const payload = {};
+      ['report_title','brand_line','advisor_name','advisor_title','phone','email','website','booking_url','score_url','disclaimer'].forEach(k => {
+        const el = $('pdfSet_' + k);
+        if (el) payload[k] = el.value;
+      });
+      const st = $('pdfSettingsStatus');
+      try {
+        const resp = await fetch('/api/cyber2027/pdf-report-settings', {
+          method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
+        });
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({}));
+          throw new Error(err.detail || ('save failed ' + resp.status));
+        }
+        if (st) st.textContent = 'saved — new reports will use these settings';
+        loadCyberPdfSettings().catch(() => {});
+      } catch (e) {
+        if (st) st.textContent = String(e.message || e);
+      }
+    };
+  }
+}
