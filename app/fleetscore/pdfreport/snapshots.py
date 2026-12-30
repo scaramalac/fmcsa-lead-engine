@@ -98,16 +98,16 @@ def load_snapshot(token: str) -> dict | None:
         conn.close()
 
 
-def record_metric(metric: str) -> None:
+def record_metric(metric: str, amount: int = 1) -> None:
     """Privacy-conscious aggregate counters — day bucket + metric name only.
     No domains, tokens, recipients or findings content."""
     day = time.strftime("%Y-%m-%d", time.gmtime())
     conn = _conn()
     try:
         conn.execute(
-            "INSERT INTO report_metrics(day, metric, count) VALUES(?,?,1) "
-            "ON CONFLICT(day, metric) DO UPDATE SET count = count + 1",
-            (day, metric),
+            "INSERT INTO report_metrics(day, metric, count) VALUES(?,?,?) "
+            "ON CONFLICT(day, metric) DO UPDATE SET count = count + ?",
+            (day, metric, int(amount), int(amount)),
         )
         conn.commit()
     except Exception:

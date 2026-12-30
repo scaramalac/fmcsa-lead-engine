@@ -374,7 +374,13 @@ async def book_phone(request: Request):
 
 @router.get("/book", response_class=HTMLResponse)
 @router.get("/book/", response_class=HTMLResponse)
-async def book_page():
+async def book_page(src: str = ""):
+    if src == "score":
+        try:
+            from app.fleetscore.pdfreport.snapshots import record_metric
+            record_metric("cta_clicks")
+        except Exception:
+            pass  # metrics must never break the page
     html = (STATIC / "book.html").read_text(encoding="utf-8")
     resp = HTMLResponse(html)
     resp.headers["content-security-policy"] = (

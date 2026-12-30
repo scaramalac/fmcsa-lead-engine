@@ -6174,4 +6174,27 @@ async function loadCyberPdfSettings() {
       }
     };
   }
+  const mbox = $('pdfReportMetrics');
+  if (mbox) {
+    try {
+      const mr = await fetch('/api/cyber2027/pdf-report-metrics');
+      if (mr.ok) {
+        const m = await mr.json();
+        const t = m.totals || {};
+        const rows = [
+          ['assessments completed', t.assessments_completed],
+          ['report requests', t.report_requests],
+          ['reports generated', t.reports_generated],
+          ['generation failures', t.report_failures],
+          ['downloads', t.report_downloads],
+          ['avg generation time', m.avg_generation_ms != null ? (m.avg_generation_ms + ' ms') : null],
+          ['consultation CTA clicks', t.cta_clicks],
+          ['assessment-to-CTA conversion', m.cta_conversion != null ? ((m.cta_conversion * 100).toFixed(1) + '%') : null],
+        ].filter(r => r[1] != null);
+        mbox.textContent = rows.length
+          ? ('report analytics (last 30 days, aggregate only): ' + rows.map(r => r[0] + ' ' + r[1]).join(' · '))
+          : 'report analytics: no activity yet';
+      }
+    } catch (e) { /* metrics display is best-effort */ }
+  }
 }
