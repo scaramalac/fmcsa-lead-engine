@@ -7298,13 +7298,49 @@ def maybe_auto_queue() -> None:
     if (now.hour, now.minute) < (12, 30):
         return
     conn = connect()
+    refill = False
     try:
         settings = ses_settings(conn)
         today = date.today().isoformat()
-        if (get_setting(conn, "last_auto_queue_date") or "") == today:
-            return
+        morning_done = (get_setting(conn, "last_auto_queue_date") or "") == today
+        if morning_done:
+            # intraday capacity-fill refill (operator directive dec 30): the morning intake
+            # is typically dispatched within a few hours, after which dispatch idles with
+            # capacity spare — production measured zero sends for 3 straight mid-window
+            # hours once the queue drained. refill when inventory runs thin; the dynamic
+            # controller recomputes spare capacity, rolling weekly budget and the operator
+            # ceiling on every pass, so this cannot overfill.
+            try:
+                last_refill = float(get_setting(conn, "last_auto_queue_refill_epoch") or 0)
+            except Exception:
+                last_refill = 0.0
+            if time.time() - last_refill < 7200:
+                return
+            try:
+                pending = int(conn.execute("SELECT count(*) FROM send_queue WHERE status IN ('pending','processing')").fetchone()[0] or 0)
+            except Exception:
+                pending = 999  # unmeasurable — never refill blind
+            if pending >= 100:
+                return  # inventory healthy — refill only when the queue is actually draining
+            refill = True
+        else:
+            refill = False
     finally:
         conn.close()
+    if refill:
+        try:
+            auto_queue_leads("intraday-refill")
+        except Exception as exc:
+            print(f"AUTOQUEUE REFILL FAILED: {exc}", flush=True)
+        # stamp regardless of outcome — the 2h throttle must apply even when supply or
+        # eligibility scanning fails, otherwise the loop hot-scans every iteration
+        conn3 = connect()
+        try:
+            conn3.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('last_auto_queue_refill_epoch',?,clockts())", (str(time.time()),))
+            conn3.commit()
+        finally:
+            conn3.close()
+        return
     try:
         added = auto_queue_leads()
     except Exception as exc:
