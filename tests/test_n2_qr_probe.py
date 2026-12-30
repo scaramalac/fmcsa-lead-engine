@@ -228,6 +228,8 @@ def test_qr_enabled_round_trip_api_to_load_branding(tmp_path, monkeypatch):
     db = tmp_path / "outreach.db"
     conn = sqlite3.connect(str(db))
     conn.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)")
+    conn.execute("CREATE TABLE workspaces (id INTEGER PRIMARY KEY, slug TEXT)")
+    conn.execute("INSERT INTO workspaces VALUES(1, 'cybersecurity')")
     # as stored by pdf report settings endpoint: json blob under pdf_report_settings_w{ws}
     import json
     payload = {
@@ -262,6 +264,8 @@ def test_qr_enabled_non_bool_in_settings_ignored(tmp_path, monkeypatch):
     db = tmp_path / "outreach.db"
     conn = sqlite3.connect(str(db))
     conn.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)")
+    conn.execute("CREATE TABLE workspaces (id INTEGER PRIMARY KEY, slug TEXT)")
+    conn.execute("INSERT INTO workspaces VALUES(1, 'cybersecurity')")
     import json
     payload = {"booking_url": "https://booking.example.com/stan", "qr_enabled": "true"}
     conn.execute("INSERT INTO settings(key,value) VALUES(?,?)", ("pdf_report_settings_w1", json.dumps(payload)))
@@ -274,7 +278,8 @@ def test_qr_enabled_non_bool_in_settings_ignored(tmp_path, monkeypatch):
     # FINDING: load_operator_settings stores qr_enabled "true" (string) because the elif
     # accepts any allowed key with a non-empty string value (snapshots.py ~allowed/elif).
     # qr_for_branding() then rejects it (is not True) => inconsistent/confusing state.
-    assert branding.get("qr_enabled") == "true"
+    # integrator inversion: F1 fixed — non-bool qr_enabled dropped at load time
+    assert branding.get("qr_enabled") is None
     # but renderer still rejects non-bool
     from app.fleetscore.pdfreport.qr import qr_for_branding
     assert qr_for_branding(branding) is None

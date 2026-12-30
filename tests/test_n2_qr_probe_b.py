@@ -45,13 +45,15 @@ def test_load_operator_settings_qr_enabled_type_confusion_observed(tmp_path, mon
     db = tmp_path / "outreach.db"
     conn = sqlite3.connect(str(db))
     conn.execute("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)")
+    conn.execute("CREATE TABLE workspaces(id INTEGER PRIMARY KEY, slug TEXT)")
+    conn.execute("INSERT INTO workspaces VALUES(1, 'cybersecurity')")
     conn.execute("INSERT INTO settings(key,value,updated_at) VALUES(?,?,?)",
                  ("pdf_report_settings_w1", json.dumps({"qr_enabled": "true", "advisor_name": "Stan"}), "2026-01-01"))
     conn.commit(); conn.close()
     monkeypatch.setenv("APP_DB", str(db))
     from app.fleetscore.pdfreport.snapshots import load_operator_settings
     out = load_operator_settings()
-    assert out.get("qr_enabled") == "true"  # accepted as str (type confusion)
+    assert out.get("qr_enabled") is None  # integrator inversion: F1 fixed — non-bool dropped
     assert out.get("advisor_name") == "Stan"
 
     # bool False is also accepted by the bool branch (and is a real bool)
@@ -249,8 +251,10 @@ def test_qr_enabled_manual_store_survives_load_operator_settings(tmp_path, monke
     db = tmp_path / "outreach.db"
     conn = sqlite3.connect(str(db))
     conn.execute("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)")
+    conn.execute("CREATE TABLE workspaces(id INTEGER PRIMARY KEY, slug TEXT)")
+    conn.execute("INSERT INTO workspaces VALUES(1, 'cybersecurity')")
     conn.execute("INSERT INTO settings(key,value,updated_at) VALUES(?,?,?)",
-                 ("pdf_report_settings_w2", json.dumps({"qr_enabled": True, "advisor_name": "Stan"}), "2026-01-01"))
+                 ("pdf_report_settings_w1", json.dumps({"qr_enabled": True, "advisor_name": "Stan"}), "2026-01-01"))
     conn.commit(); conn.close()
     monkeypatch.setenv("APP_DB", str(db))
     from app.fleetscore.pdfreport.snapshots import load_operator_settings

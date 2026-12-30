@@ -192,8 +192,9 @@ def load_operator_settings() -> dict:
                    "qr_enabled", "template"}
         out: dict = {}
         for k, v in merged.items():
-            if k == "qr_enabled" and isinstance(v, bool):
-                out[k] = v
+            if k == "qr_enabled":
+                if isinstance(v, bool):
+                    out[k] = v  # strict: non-bool dropped, never passed through as string
             elif k == "template" and isinstance(v, str) and v.strip().lower() in ("standard", "compact"):
                 out[k] = v.strip().lower()
             elif k in allowed and isinstance(v, str) and v.strip():
