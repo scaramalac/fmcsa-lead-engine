@@ -424,13 +424,15 @@ SAMPLE_ROWS_LOW = [
 ]
 
 
-@router.get("/score/api/sample-report")
-async def sample_report():
+@router.api_route("/score/api/sample-report", methods=["GET", "HEAD"])
+async def sample_report(request: Request):
     """Public sample: fixed synthetic snapshot for a fictional company. Watermarked
     SAMPLE in metadata; the same engine renders it, so it's a truthful preview."""
     from app.fleetscore.pdfreport.snapshots import engine_enabled, load_branding, record_metric
     if not engine_enabled():
         return JSONResponse({"error": "not found"}, status_code=404)
+    if request.method == "HEAD":
+        return Response(status_code=200, headers={"Cache-Control": "no-store"})
     import asyncio
 
     snap = {
