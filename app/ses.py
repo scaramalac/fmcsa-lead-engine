@@ -9623,21 +9623,25 @@ def reopen_reply(reply_id: int, request: Request):
     email = _resolve_actor(request)
     if not email:
         raise HTTPException(status_code=401, detail="authentication required")
-    conn = connect()
-    _ensure_schema(conn)
-    try:
-        reply = conn.execute("SELECT id, resolved_at, account_email FROM replies WHERE id=?", (reply_id,)).fetchone()
-        if not reply:
-            raise HTTPException(status_code=404, detail="Reply not found")
-        _enforce_reply_mutation(conn, reply, email)
-        conn.execute(
-            "UPDATE replies SET resolved_at=NULL, resolved_by='', resolution_type='', resolution_note='' WHERE id=?",
-            (reply_id,),
-        )
-        conn.commit()
-        return {"ok": True, "id": reply_id, "resolved_at": None}
-    finally:
-        conn.close()
+    def _unit():
+        conn = connect()
+        _ensure_schema(conn)
+        try:
+            reply = conn.execute("SELECT id, resolved_at, account_email FROM replies WHERE id=?", (reply_id,)).fetchone()
+            if not reply:
+                raise HTTPException(status_code=404, detail="Reply not found")
+            _enforce_reply_mutation(conn, reply, email)
+            conn.execute(
+                "UPDATE replies SET resolved_at=NULL, resolved_by='', resolution_type='', resolution_note='' WHERE id=?",
+                (reply_id,),
+            )
+            conn.commit()
+            return {"ok": True, "id": reply_id, "resolved_at": None}
+        finally:
+            conn.close()
+
+    # same lock-contention class as resolve (n4 OC-3) — retry instead of surfacing 500
+    return db_write_retry(_unit, attempts=5)
 
 
 
