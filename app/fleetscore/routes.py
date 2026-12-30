@@ -355,7 +355,7 @@ def _token_rate_ok(token: str) -> bool:
 
 
 @router.get("/score/api/report")
-async def report_pdf(token: str = "", template: str = "standard"):
+async def report_pdf(token: str = "", template: str = ""):
     """Server-authorized professional PDF — generated in memory from the stored
     assessment snapshot only. Feature-flagged (PDF_ENGINE=reportlab); 404 when off
     so the browser fallback is the only path. Generation runs in a worker thread."""
@@ -363,6 +363,9 @@ async def report_pdf(token: str = "", template: str = "standard"):
     from app.fleetscore.pdfreport.engine import build_report, normalize_template
     if not engine_enabled():
         return JSONResponse({"error": "not found"}, status_code=404)
+    # precedence: explicit visitor choice > operator-saved setting > standard default
+    if not template:
+        template = (load_branding().get("template") or "standard")
     try:
         template = normalize_template(template)
     except ValueError:
