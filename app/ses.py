@@ -11621,7 +11621,7 @@ def compute_allocation_plan(conn, settings, overrides: dict | None = None) -> di
         budget = (remaining - simulated_added) if fill else (round(remaining * share_of(fine) / total_share) - consumed.get(share_key, 0))
         if budget <= 0:
             continue
-        take = max(0, min(budget, inventory.get(fine, 0)))
+        take = max(0, min(budget, inventory.get(fine, 0), remaining - simulated_added))
         # consume inventory across passes — once a carrier is allocated in the main pass the
         # fill pass cannot count them again, exactly as execution's NOT EXISTS clauses re-exclude
         inventory[fine] = inventory.get(fine, 0) - take
