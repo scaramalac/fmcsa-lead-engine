@@ -215,10 +215,10 @@ def test_non_https_booking_url_rejected_by_settings_api(tmp_path, monkeypatch):
         r = client.post("/api/cyber2027/pdf-report-settings", json={"booking_url": url})
         assert r.status_code == 422, url
 
-    # https calendly URL is currently accepted by schema/validator (https-only check).
-    # This is a consistency risk: it bypasses video-first /book gate. Assert actual behavior.
+    # integrator adaptation: finding fixed — direct-calendar https URLs are now rejected
+    # at save time; this assertion pins the post-fix behavior permanently.
     r = client.post("/api/cyber2027/pdf-report-settings", json={"booking_url": bad[4]})
-    assert r.status_code == 200
+    assert r.status_code == 422
 
 
 # --- operator settings propagation ---
@@ -320,3 +320,21 @@ def test_section9_contact_fields_only_from_operator_settings():
     # no unrelated hardcoded contact values
     assert "stan@truckprovider.com" not in text2.lower()
     assert "555-0199" not in text2
+
+
+def test_integrator_booking_url_must_be_book_path():
+    """Direct-calendar booking URLs bypass the video-first gate — rejected at save time."""
+    import os, sqlite3
+    os.environ.setdefault("SCORE_DB", ":memory:")
+    from app.cyber2027_api import save_pdf_settings
+    from fastapi import HTTPException
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)")
+    for bad in ("https://calendly.com/x/y", "https://portal.truck-provider.com/booking", "https://portal.truck-provider.com/"):
+        try:
+            save_pdf_settings(conn, 1, {"booking_url": bad}, "test")
+            raise SystemExit("FAIL: accepted " + bad)
+        except HTTPException as e:
+            assert e.status_code == 422
+    save_pdf_settings(conn, 1, {"booking_url": "https://portal.truck-provider.com/book"}, "test")
+    save_pdf_settings(conn, 1, {"booking_url": "https://portal.truck-provider.com/book?src=score"}, "test")

@@ -721,6 +721,13 @@ def save_pdf_settings(conn, wsid: int, payload: dict, actor: str) -> dict:
                 v = str(v or "").strip()
                 if v and not v.startswith("https://"):
                     raise HTTPException(status_code=422, detail="%s must be an https URL" % field)
+                # booking CTA must lead to the video-first /book gate, never a direct
+                # third-party calendar link (spec: booking requirements preserved)
+                if field == "booking_url" and v:
+                    from urllib.parse import urlparse as _up
+                    path = _up(v).path.rstrip("/")
+                    if path != "/book":
+                        raise HTTPException(status_code=422, detail="booking_url must point at the video-first /book page")
             if field == "enabled":
                 v = "1" if str(v) in ("1", "true", True) else "0"
             elif field in ("navy", "teal"):
