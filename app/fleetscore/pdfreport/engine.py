@@ -688,6 +688,8 @@ def _methodology(st, snapshot, generated, report_id, disclaimer):
 
 def _consultation(st, advisor_name, advisor_title, booking_url, score_url, phone, email, website, branding):
     out = []
+    from app.fleetscore.pdfreport.qr import qr_for_branding
+    qr_drawing = qr_for_branding(branding, size=70)
 
     class FinalPaint(Flowable):
         def wrap(self, aw, ah):
@@ -716,6 +718,7 @@ def _consultation(st, advisor_name, advisor_title, booking_url, score_url, phone
             return self.width, self.height
 
         def draw(self):
+            from reportlab.graphics import renderPDF
             c = self.canv
             c.bookmarkPage("sec9")
             c.saveState()
@@ -762,6 +765,14 @@ def _consultation(st, advisor_name, advisor_title, booking_url, score_url, phone
                 c.setFont(FONT_BOLD, 11)
                 c.drawCentredString(390, by + 14, "Review My Security Score")
                 c.linkURL(score_url, (290, by, 490, by + 40), relative=0)
+            if qr_drawing and booking_url:
+                qr_x = 430
+                qr_y = by - 20
+                renderPDF.draw(drawing=qr_drawing, canvas=c, x=qr_x, y=qr_y, showBoundary=0)
+                c.linkURL(booking_url, (qr_x, qr_y, qr_x + 70, qr_y + 70), relative=0)
+                c.setFillColor(TEAL_LIGHT)
+                c.setFont(FONT, 7.5)
+                c.drawCentredString(qr_x + 35, qr_y - 10, "Scan to book")
             # contact block — only lines that are actually configured
             cy = by - 50
             c.setFont(FONT, 10.5)

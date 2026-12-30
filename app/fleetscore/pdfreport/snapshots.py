@@ -181,7 +181,14 @@ def load_operator_settings() -> dict:
             except Exception:
                 continue
         allowed = {"brand_line", "report_title", "advisor_name", "advisor_title",
-                   "booking_url", "score_url", "phone", "email", "website", "disclaimer"}
-        return {k: v for k, v in merged.items() if k in allowed and isinstance(v, str) and v.strip()}
+                   "booking_url", "score_url", "phone", "email", "website", "disclaimer",
+                   "qr_enabled"}
+        out: dict = {}
+        for k, v in merged.items():
+            if k == "qr_enabled" and isinstance(v, bool):
+                out[k] = v
+            elif k in allowed and isinstance(v, str) and v.strip():
+                out[k] = v
+        return out
     except Exception:
         return {}
