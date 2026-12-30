@@ -2327,6 +2327,21 @@ NEGATIVE_REPLY_RE = re.compile(r"\b(unsubscribe|remove me|not interested|stop em
 OOO_REPLY_RE = re.compile(r"out of office|automatic reply|auto-?reply|on vacation|away from (the )?office|will return|maternity leave|paternity leave|limited access to (my )?email|currently out of the office|en vacances|fuera de la oficina", re.I)
 POSITIVE_REPLY_RE = re.compile(r"\b(interested|send (me |us )?(over |the )?(details|info|information|terms)|tell me more|sounds good|let'?s talk|call me|sign me up|how do (i|we) (start|sign up|get started)|when can (i|we) start|yes[,!.\s]|i'?m in|count me in|more details|what are the terms|how does it work|how much|what('s| is| are) the (rate|rates|cost|price|pricing|fee|percentage|split)|what do (i|you) need|send (me )?(the )?(application|paperwork|contract)|where do i sign|pricing\??|still have (spots|trucks|openings))\b", re.IGNORECASE)
 
+def _ambiguous_quoted_chain(fresh_text: str) -> bool:
+    """True when positive intent is in the FIRST blank-line-separated block but
+    negative/opt-out phrases appear ONLY in later blocks — the quoted-chain
+    leakage pattern OC-15 documented (unmarked quoted text survives stripping).
+    Such replies must be neither auto-suppressed (warm-lead loss) nor
+    auto-positive (compliance risk) — they route to LLM/operator review."""
+    blocks = re.split(r"\n\s*\n", (fresh_text or "").strip())
+    if len(blocks) < 2:
+        return False
+    first, rest = blocks[0], "\n".join(blocks[1:])
+    return (bool(POSITIVE_REPLY_RE.search(first))
+            and not NEGATIVE_REPLY_RE.search(first)
+            and bool(NEGATIVE_REPLY_RE.search(rest)))
+
+
 
 def send_window_open(settings: dict[str, str]) -> bool:
     start = (settings.get("send_window_start") or "").strip()
@@ -3128,8 +3143,9 @@ def imap_poll_once() -> dict[str, Any]:
                                 snippet = re.sub(r"\s+", " ", payload_text).strip()[:400]
                                 fresh_text = strip_quoted_reply(payload_text)
                                 ooo = bool(OOO_REPLY_RE.search(fresh_text or "") or OOO_REPLY_RE.search(subject or ""))
-                                auto_negative = bool(NEGATIVE_REPLY_RE.search(fresh_text or "") or NEGATIVE_REPLY_RE.search(subject or ""))
-                                auto_positive = (not auto_negative) and bool(POSITIVE_REPLY_RE.search(fresh_text or ""))
+                                ambiguous_chain = _ambiguous_quoted_chain(fresh_text)
+                                auto_negative = not ambiguous_chain and bool(NEGATIVE_REPLY_RE.search(fresh_text or "") or NEGATIVE_REPLY_RE.search(subject or ""))
+                                auto_positive = (not auto_negative) and not ambiguous_chain and bool(POSITIVE_REPLY_RE.search(fresh_text or ""))
                                 cls = "out_of_office" if ooo else ("negative-auto" if auto_negative else ("positive-auto" if auto_positive else ""))
                                 llm_cls = ""
                                 if not cls and len((fresh_text or "").split()) >= 8:
@@ -8858,8 +8874,9 @@ def record_inbound_message(conn: sqlite3.Connection, sender: str, subject: str, 
     snippet = re.sub(r"\s+", " ", payload_text).strip()[:400]
     fresh_text = strip_quoted_reply(payload_text)
     ooo = bool(OOO_REPLY_RE.search(fresh_text or "") or OOO_REPLY_RE.search(subject or ""))
-    auto_negative = bool(NEGATIVE_REPLY_RE.search(fresh_text or "") or NEGATIVE_REPLY_RE.search(subject or ""))
-    auto_positive = (not auto_negative) and bool(POSITIVE_REPLY_RE.search(fresh_text or ""))
+    ambiguous_chain = _ambiguous_quoted_chain(fresh_text)
+    auto_negative = not ambiguous_chain and bool(NEGATIVE_REPLY_RE.search(fresh_text or "") or NEGATIVE_REPLY_RE.search(subject or ""))
+    auto_positive = (not auto_negative) and not ambiguous_chain and bool(POSITIVE_REPLY_RE.search(fresh_text or ""))
     cls = "out_of_office" if ooo else ("negative-auto" if auto_negative else ("positive-auto" if auto_positive else ""))
     if not cls and len((fresh_text or "").split()) >= 8:
         try:
