@@ -208,6 +208,8 @@ def test_segno_returns_empty_matrix_degrades(monkeypatch):
 
 
 def test_engine_build_report_degrades_when_qr_generation_raises(tmp_path, monkeypatch):
+    """Integrator inversion: probe pinned pre-fix crash. Fixed in engine — QR exceptions
+    now degrade to no-QR. This pins the post-fix behavior permanently."""
     monkeypatch.setenv("SCORE_DB", str(tmp_path / "score.db"))
     import app.fleetscore.pdfreport.qr as qrmod
     def boom(*a, **k):
@@ -216,12 +218,10 @@ def test_engine_build_report_degrades_when_qr_generation_raises(tmp_path, monkey
     from app.fleetscore.pdfreport.engine import build_report
     snap = {"domain":"fixture-carrier.com","rows":_valid_rows(),"score":40,"receipt":"r1","generated_at":"2026-01-01T00:00:00+00:00"}
     branding = {"qr_enabled": True, "booking_url":"https://booking.example.com/stan"}
-    # engine currently does not catch qr_for_branding exceptions -> this may crash (finding)
-    with pytest.raises(Exception):
-        build_report(snap, branding)
+    pdf = build_report(snap, branding)
+    assert pdf[:5] == b"%PDF-"
 
 
-# 5) settings propagation: qr_enabled survives load_branding round-trip
 
 def test_qr_enabled_round_trip_api_to_load_branding(tmp_path, monkeypatch):
     # simulate workspace settings saved via admin/settings API shape and read by load_branding

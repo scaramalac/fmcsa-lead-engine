@@ -205,24 +205,26 @@ def test_progress_429_has_no_db_side_effect(book_client):
 
 # --- probe 4: memory behavior of _BOOK_RATE ---
 
-def test_book_rate_keys_not_evicted_under_many_ips(book_client, monkeypatch):
+def test_book_rate_keys_bounded_under_many_ips(book_client, monkeypatch):
+    """Integrator inversion: original probe pinned pre-#302 unbounded growth.
+    #302 added sweep (>4096 keys) + hard shed (>8192 live) — this now pins the fix."""
     client, _ = book_client
     booking._BOOK_RATE.clear()
     t = {"now": 5000.0}
     monkeypatch.setattr(booking.time, "time", lambda: t["now"])
 
-    # simulate many distinct IPs hitting the limiter directly (same function used by endpoints)
-    for i in range(5000):
+    # flood far past the hard-shed threshold — dict must stay bounded
+    for i in range(9500):
         booking._rate_ok("session", f"10.0.{i // 256}.{i % 256}", 20, 600)
+    assert len(booking._BOOK_RATE) <= 8192 + 512, len(booking._BOOK_RATE)
 
-    assert len(booking._BOOK_RATE) == 5000
-    # advance far past window; unrevisited keys are NOT evicted/expired
+    # expired entries are swept: age everything out, then trigger the sweep
+    for k in list(booking._BOOK_RATE):
+        booking._BOOK_RATE[k] = (1, t["now"] - 700)
     t["now"] = 5000.0 + 10_000
-    # trigger one more key to prove dict still holds old ones
+    before = len(booking._BOOK_RATE)
     booking._rate_ok("session", "203.0.113.1", 20, 600)
-    assert len(booking._BOOK_RATE) == 5001
-    # old keys remain present (no sweep)
-    assert ("session", "10.0.0.0") in booking._BOOK_RATE
+    assert len(booking._BOOK_RATE) < before  # sweep removed the dead entries
 
 
 # --- probe 3: interaction with global middleware ---
