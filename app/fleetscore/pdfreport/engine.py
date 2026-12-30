@@ -28,6 +28,9 @@ PAGE_W, PAGE_H = letter
 def esc(text) -> str:
     """Sanitize all dynamic content flowing into paragraphs."""
     s = str(text if text is not None else "")
+    import re as _re
+    # strip bidi overrides + control chars — visual spoofing has no place in a report
+    s = _re.sub(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069\x00-\x08\x0b\x0c\x0e-\x1f]", "", s)
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
@@ -129,6 +132,12 @@ def build_report(snapshot: dict, branding: dict | None = None) -> bytes:
     """Build the full report PDF in memory. `snapshot` is the server-side assessment
     record — the only data source. Returns raw PDF bytes."""
     theme.register_fonts()
+    # defense in depth: recompute everything from the rows — never trust a stored score
+    from app.fleetscore.pdfreport.models import validate_rows, score_from_rows
+    snapshot = dict(snapshot)
+    snapshot["rows"] = validate_rows(snapshot.get("rows"))
+    snapshot["score"] = score_from_rows(snapshot["rows"])
+    snapshot["domain"] = str(snapshot.get("domain", ""))[:250]
     branding = dict(branding or {})
     advisor_name = branding.get("advisor_name", "Stan C")
     advisor_title = branding.get("advisor_title", "Cybersecurity Advisor")

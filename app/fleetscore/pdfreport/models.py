@@ -112,6 +112,38 @@ FINDING_TEXT = {
 SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 
 
+def validate_rows(rows: list) -> list:
+    """Normalize measured indicator rows into the only shape the report may ever
+    render: known indicators, one row each, numeric value clamped to [0, max].
+    Unknown titles, non-dict rows, duplicates and malformed numerics are dropped —
+    a malformed snapshot degrades to fewer honest rows, never to a crash or a lie."""
+    out = []
+    seen = set()
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        title = row.get("title", "")
+        if title not in FINDING_TEXT or title in seen:
+            continue
+        seen.add(title)
+        try:
+            maximum = float(row.get("max", 0) or 0)
+            value = float(row.get("value", 0) or 0)
+        except (TypeError, ValueError):
+            continue
+        if maximum <= 0:
+            continue
+        value = max(0.0, min(value, maximum))
+        out.append({"title": title, "value": value, "max": maximum,
+                    "status": str(row.get("status", ""))[:200]})
+    return out
+
+
+def score_from_rows(rows: list) -> float:
+    """The authoritative score — always recomputed from the rows, never trusted."""
+    return sum(r["value"] for r in rows)
+
+
 def findings_from_rows(rows: list) -> list:
     """Deterministic findings from measured indicator rows. A row at full credit
     yields no finding. Partial credit yields a partial-severity finding."""
@@ -157,14 +189,14 @@ def projections(findings: list, current_score: float) -> list:
     earn exactly its recoverable points IF fully implemented and verified. Labeled
     illustrative in the rendered output — never a guarantee."""
     out = []
-    cumulative = current_score
+    cumulative = max(0.0, min(100.0, float(current_score or 0)))
     for f in findings:
-        gain = f["points_recoverable"]
+        gain = max(0.0, min(float(f["points_recoverable"] or 0), 100.0 - cumulative))
         out.append({
             "finding_id": f["id"],
             "title": f["title"],
             "gain": gain,
-            "cumulative_after": min(100, cumulative + gain),
+            "cumulative_after": min(100.0, cumulative + gain),
         })
         cumulative += gain
     return out

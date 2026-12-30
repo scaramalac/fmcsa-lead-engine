@@ -206,3 +206,58 @@ def test_cover_toc_clickable_internal_links():
         dest = link.get("/Dest")
         assert dest is not None, "TOC link missing internal destination"
         assert len(dest) >= 1, "destination does not reference a page"
+
+
+def test_inconsistent_snapshot_score_never_renders():
+    """OC-7 finding: a stored score disagreeing with rows must never render —
+    the engine recomputes authoritatively from rows."""
+    rows = [dict(r) for r in ROWS_ZERO]
+    snap = _snap(rows, score=95)  # lying score: rows sum to 0
+    from io import BytesIO
+    from pypdf import PdfReader
+    text = "".join(p.extract_text() for p in PdfReader(BytesIO(_build(snap))).pages)
+    assert "95" not in text.replace("FSA-", ""), "lying score leaked into the report"
+    assert "Grade A" not in text
+
+
+def test_duplicate_rows_cannot_inflate():
+    """OC-7 finding: duplicate indicator rows must be deduped — no double counting."""
+    rows = [dict(r) for r in ROWS_ZERO] + [dict(ROWS_ZERO[0])]  # duplicate DMARC row
+    from app.fleetscore.pdfreport.models import validate_rows, findings_from_rows
+    valid = validate_rows(rows)
+    assert len(valid) == len(ROWS_ZERO)
+    findings = findings_from_rows(valid)
+    recoverable = sum(f["points_recoverable"] for f in findings)
+    assert recoverable <= 100, "recoverable points inflated to %d" % recoverable
+
+
+def test_malformed_rows_degrade_not_crash():
+    """OC-7 finding: malformed rows must never crash generation."""
+    rows = [None, {"title": "DMARC", "value": "ten", "max": 35}, {"title": "unknown-x", "value": 0, "max": 5},
+            {"title": "SPF", "value": -5, "max": 25, "status": "x"}, 42, {"title": "DNSSEC", "value": 0, "max": 10}]
+    snap = _snap(rows, score=0)
+    pdf = _build(snap)  # must not raise
+    assert pdf[:5] == b"%PDF-"
+    from app.fleetscore.pdfreport.models import validate_rows
+    valid = validate_rows(rows)
+    # negative value clamped to 0, wrong-type dropped, unknown dropped, non-dict dropped
+    assert all(0 <= r["value"] <= r["max"] for r in valid)
+    assert {r["title"] for r in valid} == {"SPF", "DNSSEC"}
+
+
+def test_projections_clamped_and_floored():
+    """OC-7 finding: projections never exceed 100, never go negative."""
+    from app.fleetscore.pdfreport.models import projections
+    fake = [{"id": "F-01", "title": "x", "points_recoverable": 250}]
+    out = projections(fake, 30)
+    assert out[0]["cumulative_after"] <= 100
+    out2 = projections(fake, -50)
+    assert out2[0]["cumulative_after"] >= 0
+
+
+def test_rtl_and_control_chars_stripped():
+    """OC-7 finding: bidi/control spoofing stripped from rendered text."""
+    from app.fleetscore.pdfreport.engine import esc
+    assert "‮" not in esc("ab‮cd")
+    assert "\x00" not in esc("a\x00b")
+    assert esc("a<b>") == "a&lt;b&gt;"

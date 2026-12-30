@@ -51,7 +51,12 @@ def _conn() -> sqlite3.Connection:
 
 
 def store_snapshot(domain: str, rows: list, score: float, receipt: str) -> str:
-    """Persist the measured result; returns the report token (secret, URL-safe)."""
+    """Persist the measured result; returns the report token (secret, URL-safe).
+    Rows are validated and the score is recomputed authoritatively — a caller
+    cannot store an inconsistent or inflated snapshot."""
+    from app.fleetscore.pdfreport.models import validate_rows, score_from_rows
+    rows = validate_rows(rows)
+    score = score_from_rows(rows)
     token = secrets.token_urlsafe(32)
     now = time.time()
     conn = _conn()
