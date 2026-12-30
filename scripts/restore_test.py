@@ -45,7 +45,7 @@ def main():
                     except Exception:
                         pass
                 dec = os.path.join(SCRATCH, "decrypted.db.gz")
-                subprocess.run(["gpg", "--batch", "--yes", "--decrypt", "--passphrase", passphrase, "--output", dec, latest], check=True, capture_output=True)
+                subprocess.run(["gpg", "--batch", "--yes", "--decrypt", "--passphrase-fd", "0", "--output", dec, latest], input=passphrase.encode(), check=True, capture_output=True)
                 workfile = dec
                 result["steps"].append("gpg decrypt ok")
             if workfile.endswith(".gz"):
@@ -58,6 +58,13 @@ def main():
             conn = sqlite3.connect(target)
             conn.execute("SELECT COUNT(*) FROM outreach_leads").fetchone()
             result["steps"].append("database opens, outreach_leads table readable")
+            # n3-06 finding fix: full integrity gate before accepting a backup as valid
+            ic = conn.execute("PRAGMA integrity_check").fetchone()
+            integrity_ok = bool(ic and ic[0] == "ok")
+            if integrity_ok:
+                result["steps"].append("integrity_check ok")
+            else:
+                result["steps"].append("FAIL: integrity_check " + (ic[0] if ic else "no result"))
             try:
                 lead = conn.execute("SELECT dot_number FROM outreach_leads LIMIT 1").fetchone()
                 if lead:
@@ -68,6 +75,8 @@ def main():
                     missing = required - set(tables)
                     if missing:
                         result["steps"].append("FAIL: missing tables " + ",".join(missing))
+                    elif not integrity_ok:
+                        result["steps"].append("FAIL: tables present but integrity_check failed — backup rejected")
                     else:
                         result["pass"] = True
                         result["steps"].append("all required tables present")

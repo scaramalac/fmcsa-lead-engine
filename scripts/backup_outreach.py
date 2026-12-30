@@ -2,8 +2,10 @@
 """Daily backup of outreach.db: sqlite online backup -> gzip -> local rotation + S3 off-site copy."""
 import gzip
 import logging
+import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -17,6 +19,30 @@ REGION = "us-east-2"
 KEEP_LOCAL = 14
 
 logger = logging.getLogger(__name__)
+
+def _passphrase() -> str:
+    pw = os.environ.get("BACKUP_GPG_PASSPHRASE", "")
+    if pw:
+        return pw
+    envf = Path.home() / "fmcsa.env"
+    if envf.exists():
+        for line in envf.read_text().splitlines():
+            if line.startswith("BACKUP_GPG_PASSPHRASE"):
+                return line.split("=", 1)[1].strip().strip('"').strip("'")
+    return ""
+
+
+def _encrypt(path: Path, pw: str) -> Path:
+    """AES256 symmetric-encrypt file in place via gpg; passphrase passed on fd 0
+    (never on the command line, so it cannot leak via process listings)."""
+    out = path.with_name(path.name + ".gpg")
+    subprocess.run(
+        ["gpg", "--batch", "--yes", "--symmetric", "--cipher-algo", "AES256",
+         "--passphrase-fd", "0", "--output", str(out), str(path)],
+        input=pw.encode(), check=True, capture_output=True)
+    path.unlink()
+    return out
+
 
 def main() -> int:
     if "--help" in sys.argv or "-h" in sys.argv:
@@ -37,8 +63,14 @@ def main() -> int:
     with open(raw, "rb") as f_in, gzip.open(gz, "wb", compresslevel=9) as f_out:
         shutil.copyfileobj(f_in, f_out)
     raw.unlink()
+    pw = _passphrase()
+    if not pw:
+        logger.error("BACKUP_GPG_PASSPHRASE unavailable — refusing plaintext backup; no backup written")
+        gz.unlink()
+        return 2
+    gz = _encrypt(gz, pw)
     size_kb = gz.stat().st_size // 1024
-    logger.info("local backup: %s (%s KB)", gz.name, size_kb)
+    logger.info("local backup (encrypted): %s (%s KB)", gz.name, size_kb)
 
     # lead documents (operator-uploaded signed-carrier paperwork — irreplaceable)
     docs_dir = DOCS_DIR
@@ -47,7 +79,8 @@ def main() -> int:
         docs_gz = BKDIR / f"lead-docs-{stamp}.tar.gz"
         with tarfile.open(docs_gz, "w:gz") as tar:
             tar.add(str(docs_dir), arcname="lead_documents")
-        logger.info("documents backup: %s (%s KB)", docs_gz.name, docs_gz.stat().st_size // 1024)
+        docs_gz = _encrypt(docs_gz, pw)
+        logger.info("documents backup (encrypted): %s (%s KB)", docs_gz.name, docs_gz.stat().st_size // 1024)
 
     # fmcsa registry db — weekly (sundays); re-derivable from public data but slow
     leads_db = LEADS_DB
@@ -65,14 +98,21 @@ def main() -> int:
         with open(raw2, "rb") as f_in, gzip.open(gz2, "wb", compresslevel=6) as f_out:
             shutil.copyfileobj(f_in, f_out)
         raw2.unlink()
-        logger.info("registry backup: %s (%s MB)", gz2.name, gz2.stat().st_size // 1024 // 1024)
-        for old2 in sorted(BKDIR.glob("leads-*.db.gz"))[:-4]:
+        gz2 = _encrypt(gz2, pw)
+        logger.info("registry backup (encrypted): %s (%s MB)", gz2.name, gz2.stat().st_size // 1024 // 1024)
+        for old2 in sorted(BKDIR.glob("leads-*.db.gz.gpg"))[:-4]:
             old2.unlink()
 
-    backups = sorted(BKDIR.glob("outreach-*.db.gz"))
+    backups = sorted(BKDIR.glob("outreach-*.db.gz.gpg"))
     for old in backups[:-KEEP_LOCAL]:
         old.unlink()
         logger.info("rotated out: %s", old.name)
+    for legacy in sorted(BKDIR.glob("outreach-*.db.gz")) + sorted(BKDIR.glob("lead-docs-*.tar.gz")) + sorted(BKDIR.glob("leads-*.db.gz")):
+        legacy.unlink()
+        logger.info("removed legacy plaintext backup: %s", legacy.name)
+    for old_docs in sorted(BKDIR.glob("lead-docs-*.tar.gz.gpg"))[:-KEEP_LOCAL]:
+        old_docs.unlink()
+        logger.info("rotated out: %s", old_docs.name)
 
     try:
         import boto3
@@ -88,7 +128,7 @@ def main() -> int:
             logger.info("created private bucket %s", BUCKET)
         s3.upload_file(str(gz), BUCKET, f"daily/{gz.name}")
         logger.info("uploaded to s3")
-        for extra in sorted(BKDIR.glob(f"lead-docs-{stamp}.tar.gz")) + sorted(BKDIR.glob(f"leads-{stamp}.db.gz")):
+        for extra in sorted(BKDIR.glob(f"lead-docs-{stamp}.tar.gz.gpg")) + sorted(BKDIR.glob(f"leads-{stamp}.db.gz.gpg")):
             s3.upload_file(str(extra), BUCKET, f"daily/{extra.name}")
             logger.info("uploaded %s", extra.name)
         objects = s3.list_objects_v2(Bucket=BUCKET, Prefix="daily/").get("Contents", [])

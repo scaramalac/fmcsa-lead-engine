@@ -74,32 +74,42 @@ def _run_backup(tmp_path, monkeypatch, *, data_path=None, docs_dir=None, leads_d
         raise RuntimeError("no s3 in test")
     fake_boto3.client = _boom
     monkeypatch.setitem(sys.modules, "boto3", fake_boto3)
+    monkeypatch.setenv("BACKUP_GPG_PASSPHRASE", "synthetic-oc16-pw")
     rc = backup_mod.main()
     return rc, backup_dir
 
 
+def _decrypt(gpg_path, out_path, pw=b"synthetic-oc16-pw"):
+    import subprocess
+    subprocess.run(["gpg", "--batch", "--yes", "--decrypt", "--passphrase-fd", "0",
+                    "--output", str(out_path), str(gpg_path)],
+                   input=pw, check=True, capture_output=True)
+
+
 # --- encryption enforcement ---
 
-def test_backup_has_no_encryption_and_produces_plain_gzip(tmp_path, monkeypatch):
+def test_backup_encryption_enforced_no_plaintext(tmp_path, monkeypatch):
+    # INVERTED post-fix regression (was: test_backup_has_no_encryption_and_produces_plain_gzip).
     src = _make_source_db(tmp_path / "outreach.db")
     src.close()
     rc, backup_dir = _run_backup(tmp_path, monkeypatch)
     assert rc == 1  # s3 fails
-    gz_files = sorted(backup_dir.glob("outreach-*.db.gz"))
-    assert len(gz_files) == 1
-    # no encrypted artifact
-    assert list(backup_dir.glob("*.gpg")) == []
-    assert list(backup_dir.glob("*.age")) == []
-    assert list(backup_dir.glob("*.enc")) == []
-    # readable without any passphrase/key
+    # encrypted artifact exists, no plaintext survives
+    assert list(backup_dir.glob("outreach-*.db.gz")) == []
+    gpg_files = sorted(backup_dir.glob("outreach-*.db.gz.gpg"))
+    assert len(gpg_files) == 1
+    raw = gpg_files[0].read_bytes()
+    assert not raw[:2] == b"\x1f\x8b", "must not be a plain gzip"
+    # decryption round-trips
+    dec = tmp_path / "dec.db.gz"
+    _decrypt(gpg_files[0], dec)
     restored = tmp_path / "restored.db"
-    with gzip.open(gz_files[0], "rb") as f_in, open(restored, "wb") as f_out:
+    with gzip.open(dec, "rb") as f_in, open(restored, "wb") as f_out:
         shutil.copyfileobj(f_in, f_out)
     assert _counts(restored)["leads"] == 25
-    # source shows no encryption implementation
+    # source implements encryption
     src_text = Path("scripts/backup_outreach.py").read_text(encoding="utf-8").lower()
-    for marker in ["gpg", "age encrypt", "openssl enc", "kms", "fernet", "aes"]:
-        assert marker not in src_text
+    assert "gpg" in src_text
 
 
 # --- restore integrity validation ---
@@ -141,9 +151,9 @@ def test_restore_valid_gzip_containing_corrupt_sqlite_fails(tmp_path, monkeypatc
     # must not report PASS for corrupt sqlite
     assert result["pass"] is False
     assert rc != 0
-    # restore script has no PRAGMA integrity_check gate
+    # post-fix: restore script has a PRAGMA integrity_check gate (inverted probe pin)
     src_text = Path("scripts/restore_test.py").read_text(encoding="utf-8")
-    assert "integrity_check" not in src_text
+    assert "integrity_check" in src_text
 
 
 # --- point-in-time correctness ---
@@ -204,9 +214,12 @@ def test_online_backup_excludes_uncommitted_wal_txn(tmp_path, monkeypatch):
     wal.rollback()
     wal.close()
     writer.close()
-    gz_files = sorted(backup_dir.glob("outreach-*.db.gz"))
+    gpg_files = sorted(backup_dir.glob("outreach-*.db.gz.gpg"))
+    assert len(gpg_files) == 1
+    dec = tmp_path / "dec.db.gz"
+    _decrypt(gpg_files[0], dec)
     restored = tmp_path / "restored.db"
-    with gzip.open(gz_files[0], "rb") as f_in, open(restored, "wb") as f_out:
+    with gzip.open(dec, "rb") as f_in, open(restored, "wb") as f_out:
         shutil.copyfileobj(f_in, f_out)
     conn = sqlite3.connect(str(restored))
     try:
@@ -226,7 +239,7 @@ def test_local_rotation_keeps_last_14_outreach_backups(tmp_path, monkeypatch):
     backup_dir.mkdir()
     # precreate 15 old backups
     for i in range(15):
-        p = backup_dir / f"outreach-20990101-{i:06d}.db.gz"
+        p = backup_dir / f"outreach-20990101-{i:06d}.db.gz.gpg"
         p.write_bytes(b"x")
     # run backup (will add one more, then rotate)
     backup_mod = _import_backup_module()
@@ -239,13 +252,16 @@ def test_local_rotation_keeps_last_14_outreach_backups(tmp_path, monkeypatch):
     fake_boto3 = types.ModuleType("boto3")
     fake_boto3.client = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no s3"))
     monkeypatch.setitem(sys.modules, "boto3", fake_boto3)
+    monkeypatch.setenv("BACKUP_GPG_PASSPHRASE", "synthetic-oc16-pw")
     backup_mod.main()
-    remaining = sorted(backup_dir.glob("outreach-*.db.gz"))
+    remaining = sorted(backup_dir.glob("outreach-*.db.gz.gpg"))
     assert len(remaining) == 14
 
 
-def test_lead_docs_backup_not_rotated(tmp_path, monkeypatch):
-    # documents backup is created/uploaded but there is no local rotation for lead-docs-*.tar.gz
+def test_lead_docs_backup_rotated_and_legacy_plaintext_removed(tmp_path, monkeypatch):
+    # INVERTED post-fix regression (was: test_lead_docs_backup_not_rotated pinning the
+    # no-rotation finding). Encrypted docs backups rotate at KEEP_LOCAL; legacy plaintext
+    # is removed on the first post-fix run.
     src = _make_source_db(tmp_path / "outreach.db")
     src.close()
     docs_dir = tmp_path / "lead_documents"
@@ -253,9 +269,9 @@ def test_lead_docs_backup_not_rotated(tmp_path, monkeypatch):
     (docs_dir / "doc.txt").write_text("sensitive", encoding="utf-8")
     backup_dir = tmp_path / "backups"
     backup_dir.mkdir()
-    # precreate old docs backups
     for i in range(20):
-        (backup_dir / f"lead-docs-20990101-{i:06d}.tar.gz").write_bytes(b"x")
+        (backup_dir / f"lead-docs-20990101-{i:06d}.tar.gz.gpg").write_bytes(b"x")
+    (backup_dir / "lead-docs-20980101-000000.tar.gz").write_bytes(b"legacy-plaintext")
     backup_mod = _import_backup_module()
     monkeypatch.setattr(backup_mod, "DATA", tmp_path / "outreach.db")
     monkeypatch.setattr(backup_mod, "BKDIR", backup_dir)
@@ -266,10 +282,13 @@ def test_lead_docs_backup_not_rotated(tmp_path, monkeypatch):
     fake_boto3 = types.ModuleType("boto3")
     fake_boto3.client = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no s3"))
     monkeypatch.setitem(sys.modules, "boto3", fake_boto3)
+    monkeypatch.setenv("BACKUP_GPG_PASSPHRASE", "synthetic-oc16-pw")
     backup_mod.main()
-    # no rotation: all old + new remain (finding)
-    docs_backups = list(backup_dir.glob("lead-docs-*.tar.gz"))
-    assert len(docs_backups) >= 20
+    # rotation applies: 20 seeded + 1 new -> trimmed to KEEP_LOCAL (14)
+    docs_backups = list(backup_dir.glob("lead-docs-*.tar.gz.gpg"))
+    assert len(docs_backups) == 14
+    # legacy plaintext is gone — never kept at rest
+    assert not list(backup_dir.glob("lead-docs-*.tar.gz"))
 
 
 # --- secrets handling ---
@@ -280,15 +299,18 @@ def test_backup_artifact_contains_only_db_not_env(tmp_path, monkeypatch):
     # place a decoy env/secret file nearby; backup should not include it
     (tmp_path / ".env").write_text("SECRET_KEY=supersecret\n", encoding="utf-8")
     rc, backup_dir = _run_backup(tmp_path, monkeypatch)
-    gz_files = sorted(backup_dir.glob("outreach-*.db.gz"))
+    gpg_files = sorted(backup_dir.glob("outreach-*.db.gz.gpg"))
+    assert len(gpg_files) == 1
+    dec = tmp_path / "dec.db.gz"
+    _decrypt(gpg_files[0], dec)
     restored = tmp_path / "restored.db"
-    with gzip.open(gz_files[0], "rb") as f_in, open(restored, "wb") as f_out:
+    with gzip.open(dec, "rb") as f_in, open(restored, "wb") as f_out:
         shutil.copyfileobj(f_in, f_out)
     # restored is a sqlite db, not a tar containing env
     conn = sqlite3.connect(str(restored))
     conn.execute("SELECT count(*) FROM leads").fetchone()
     conn.close()
-    raw = gz_files[0].read_bytes()
+    raw = gpg_files[0].read_bytes()
     assert b"supersecret" not in raw
     assert b"SECRET_KEY" not in raw
 
