@@ -150,6 +150,15 @@ def _mk_book_client(tmp_path, version="v1", duration=30.0):
     return TestClient(main.app, base_url="https://testserver")
 
 
+def _backdate_book(sid, seconds=3600):
+    """Integrator: simulate elapsed wall-clock playback (pacing hardening)."""
+    import sqlite3 as _sq
+    conn = _sq.connect(os.environ["SCORE_DB"], timeout=10)
+    conn.execute("UPDATE book_session SET created = created - ? WHERE id=?", (seconds, sid))
+    conn.commit()
+    conn.close()
+
+
 def _start_session(c):
     r = c.post("/book/api/session", json={})
     assert r.status_code == 200
@@ -197,6 +206,7 @@ class TestBookCoverageTampering:
     def test_full_contiguous_coverage_completes_and_issues_token(self, tmp_path):
         c = _mk_book_client(tmp_path, duration=20.0)
         s = _start_session(c)
+        _backdate_book(s["session"])
         r = c.post("/book/api/progress", json={"session": s["session"], "ranges": [[0, 20]], "ended": True})
         assert r.status_code == 200
         j = r.json()
@@ -248,6 +258,7 @@ class TestBookCoverageTampering:
     def test_auth_token_not_reusable_after_version_change(self, tmp_path):
         c = _mk_book_client(tmp_path, version="v1", duration=10.0)
         s = _start_session(c)
+        _backdate_book(s["session"])
         r = c.post("/book/api/progress", json={"session": s["session"], "ranges": [[0, 10]], "ended": True})
         token = r.json()["authorization"]
         # token accepted by auth gate (phone returns 404 when number unconfigured, not 403)
