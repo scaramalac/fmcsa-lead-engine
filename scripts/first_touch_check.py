@@ -41,7 +41,7 @@ def main():
         if bad:
             fails.append(name)
 
-    ph = [r["id"] for r in rows if re.search(r"\{\{?\w+\}?\}|%\(\w+\)s", (r["subject"] or "") + (r["body"] or ""))]
+    ph = [r["id"] for r in rows if re.search(r"\{\{[^}\n]{1,80}\}\}|\{\w[\w. -]{0,60}\}|%\(\w+\)s|\*\|[A-Z_]+\|\*", (r["subject"] or "") + (r["body"] or ""))]
     report("no unrendered placeholders", len(ph), len(rows))
     if ph:
         print("  offending send ids:", ph[:10])
