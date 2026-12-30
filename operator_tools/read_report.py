@@ -9,7 +9,6 @@ try:
     from pypdf import PdfReader
 except ImportError:  # offline operator dependency — not required by the app or tests
     PdfReader = None
-from pypdf import PdfReader
 
 NAMES=('DNS Security','Email Security','Web Security','Brand Protection',
        'Infrastructure Exposure','Compliance Readiness')
@@ -44,6 +43,8 @@ def read(path,expected):
     if not path.is_file() or not 0<path.stat().st_size<=10*1024*1024:
         raise ValueError("Unsupported size")
     with path.open("rb") as stream:
+        if PdfReader is None:
+            raise SystemExit('pypdf is required for reading PDF files: pip install pypdf')
         reader=PdfReader(stream,strict=True)
         if reader.is_encrypted or not 3<=len(reader.pages)<=100:
             raise ValueError("Unsupported format")
