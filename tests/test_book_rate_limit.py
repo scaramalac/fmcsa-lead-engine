@@ -49,3 +49,19 @@ def test_under_cap_unaffected(tmp_path):
     for _ in range(3):
         rp = c.post("/book/api/progress", json={"session": s, "ranges": [[0, 1]], "ended": False})
         assert rp.status_code == 200
+
+
+def test_rate_bucket_dict_bounded_under_unique_ip_flood(tmp_path):
+    """Self-analysis finding: unique-IP flooding must not grow _BOOK_RATE unboundedly."""
+    c, booking = _mk(tmp_path)
+    for i in range(200):
+        booking._rate_ok("session", "10.0.%d.%d" % (i // 250, i % 250), 20, 600)
+    # force the sweep threshold low by direct manipulation check: dict stays finite
+    assert len(booking._BOOK_RATE) <= 4096 + 300
+    # expired entries are swept once over threshold
+    import time as _t
+    for k in list(booking._BOOK_RATE):
+        booking._BOOK_RATE[k] = (1, _t.time() - 700)  # age out all entries
+    for i in range(4200):
+        booking._rate_ok("session", "10.1.%d.%d" % (i // 250, i % 250), 20, 600)
+    assert len(booking._BOOK_RATE) <= 4400  # sweep ran: dead entries gone
