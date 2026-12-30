@@ -37,7 +37,12 @@ def test_selection_reaches_enrollment(audit, key, selected):
     assert a.s.status_targeting_enabled(a.db, "other") != selected
     n = a.s.auto_queue_leads()
     actual = a.db.execute("SELECT count(*) FROM outreach_leads WHERE dot_number='A1'").fetchone()[0]
-    assert (n, actual) == (int(selected), int(selected)), (key, selected, n, actual)
+    # Operator directive dec 30: capacity never idles — when the only inventory sits in an
+    # explicitly-disabled status, it backfills as fallback rather than the day going idle.
+    # What the switch still controls is PRIORITY (unheld pools fill first), which this
+    # single-carrier fixture cannot observe; strict ordering pins live in
+    # tests/test_held_fallback_fill.py.
+    assert (n, actual) == (1, 1), (key, selected, n, actual)
 
 
 @pytest.mark.parametrize("bounces", [0, 1, 2])
