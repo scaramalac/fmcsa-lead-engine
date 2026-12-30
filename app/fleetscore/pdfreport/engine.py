@@ -108,39 +108,57 @@ class SectionBanner(Flowable):
         c.restoreState()
 
 
-def _footer_header(canv, doc, confidential_text, branding):
+def _footer_header(canv, doc, confidential_text, branding, compact=False):
     """Professional header/footer on every content page: brand, confidential, page number."""
     canv.saveState()
     if doc.page > 1:
+        header_h = 24 if compact else 30
         canv.setFillColor(NAVY)
-        canv.rect(0, PAGE_H - 30, PAGE_W, 30, fill=1, stroke=0)
+        canv.rect(0, PAGE_H - header_h, PAGE_W, header_h, fill=1, stroke=0)
         canv.setFillColor(WHITE)
-        canv.setFont(FONT_BOLD, 8.5)
+        canv.setFont(FONT_BOLD, 7.8 if compact else 8.5)
         rt = branding.get("report_title", "Cybersecurity Assessment Report")
-        while len(rt) > 8 and stringWidth(rt + " ", FONT_BOLD, 8.5) > CONTENT_WIDTH - 110:
+        while len(rt) > 8 and stringWidth(rt + " ", FONT_BOLD, 7.8 if compact else 8.5) > CONTENT_WIDTH - 110:
             rt = rt[:-2]
-        canv.drawString(PAGE_MARGIN, PAGE_H - 19, rt)
-        canv.setFont(FONT, 8)
-        canv.drawRightString(PAGE_W - PAGE_MARGIN, PAGE_H - 19, "CONFIDENTIAL")
+        canv.drawString(PAGE_MARGIN, PAGE_H - (15 if compact else 19), rt)
+        canv.setFont(FONT, 7.2 if compact else 8)
+        canv.drawRightString(PAGE_W - PAGE_MARGIN, PAGE_H - (15 if compact else 19), "CONFIDENTIAL")
     canv.setFillColor(LINE)
-    canv.rect(0, 34, PAGE_W, 0.7, fill=1, stroke=0)
+    canv.rect(0, 30 if compact else 34, PAGE_W, 0.7, fill=1, stroke=0)
     canv.setFillColor(SLATE)
-    canv.setFont(FONT, 7.6)
+    canv.setFont(FONT, 6.8 if compact else 7.6)
     ct = confidential_text
-    while len(ct) > 20 and stringWidth(ct, FONT, 7.6) > CONTENT_WIDTH - 70:
+    max_w = CONTENT_WIDTH - (55 if compact else 70)
+    while len(ct) > 20 and stringWidth(ct, FONT, 6.8 if compact else 7.6) > max_w:
         ct = ct[:-2]
     if ct != confidential_text:
         ct = ct.rstrip(" .") + "…"
-    canv.drawString(PAGE_MARGIN, 22, ct)
-    canv.setFont(FONT, 7.6)
-    canv.drawRightString(PAGE_W - PAGE_MARGIN, 22, "Page %d" % doc.page)
+    canv.drawString(PAGE_MARGIN, 19 if compact else 22, ct)
+    canv.setFont(FONT, 6.8 if compact else 7.6)
+    canv.drawRightString(PAGE_W - PAGE_MARGIN, 19 if compact else 22, "Page %d" % doc.page)
     canv.restoreState()
 
 
-def build_report(snapshot: dict, branding: dict | None = None) -> bytes:
+REPORT_TEMPLATES = ("standard", "compact")
+
+
+def normalize_template(template: str | None) -> str:
+    name = (template or "standard").strip().lower()
+    if name not in REPORT_TEMPLATES:
+        raise ValueError("unknown report template")
+    return name
+
+
+def build_report(snapshot: dict, branding: dict | None = None, template: str = "standard") -> bytes:
     """Build the full report PDF in memory. `snapshot` is the server-side assessment
-    record — the only data source. Returns raw PDF bytes."""
+    record - the only data source. Returns raw PDF bytes."""
     theme.register_fonts()
+    # template may be passed explicitly or carried in branding settings (route passes branding only)
+    if template == "standard" and isinstance(branding, dict) and branding.get("template"):
+        template = branding.get("template")
+    template = normalize_template(template)
+    compact = template == "compact"
+
     # defense in depth: recompute everything from the rows — never trust a stored score
     from app.fleetscore.pdfreport.models import validate_rows, score_from_rows
     snapshot = dict(snapshot)
@@ -167,6 +185,12 @@ def build_report(snapshot: dict, branding: dict | None = None) -> bytes:
     disclaimer = branding.get("disclaimer", "")
 
     st = styles()
+    if compact:
+        st["body"] = ParagraphStyle("body_c", parent=st["body"], fontSize=8.8, leading=11.8, spaceAfter=3)
+        st["small"] = ParagraphStyle("small_c", parent=st["small"], fontSize=7.6, leading=9.8, spaceAfter=2)
+        st["tiny"] = ParagraphStyle("tiny_c", parent=st["tiny"], fontSize=6.8, leading=8.8)
+        st["h2"] = ParagraphStyle("h2_c", parent=st["h2"], fontSize=13, leading=16, spaceBefore=8, spaceAfter=4)
+        st["h3"] = ParagraphStyle("h3_c", parent=st["h3"], fontSize=10.2, leading=12.5, spaceBefore=4, spaceAfter=2)
     buf = io.BytesIO()
     domain = snapshot["domain"]
     score = float(snapshot.get("score", 0))
@@ -189,7 +213,7 @@ def build_report(snapshot: dict, branding: dict | None = None) -> bytes:
     cover_frame = Frame(0, 0, PAGE_W, PAGE_H, id="cover", leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
 
     def on_page(canv, d):
-        _footer_header(canv, d, confidential, branding)
+        _footer_header(canv, d, confidential, branding, compact=compact)
 
     def on_cover(canv, d):
         pass  # cover paints itself
@@ -199,23 +223,27 @@ def build_report(snapshot: dict, branding: dict | None = None) -> bytes:
         PageTemplate(id="main", frames=[frame], onPage=on_page),
     ])
 
+    def _section_break():
+        # compact keeps same sections but flows content to reduce page count (target 6-9 pages).
+        return [Spacer(1, 6)] if compact else [PageBreak()]
+
     story = []
     story.extend(_cover_page(snapshot, score, grade, report_id, generated, report_title, branding))
     story.append(NextPageTemplate("main"))
     story.append(PageBreak())
     story.extend(_executive_summary(st, snapshot, score, grade, findings, report_id))
-    story.append(PageBreak())
-    story.extend(_scorecard(st, snapshot, score, rows))
-    story.append(PageBreak())
-    story.extend(_detailed_findings(st, findings))
-    story.append(PageBreak())
-    story.extend(_industry_impact(st))
-    story.append(PageBreak())
-    story.extend(_roadmap(st, findings))
-    story.append(PageBreak())
-    story.extend(_projection_section(st, score, proj))
-    story.append(PageBreak())
-    story.extend(_methodology(st, snapshot, generated, report_id, disclaimer))
+    story.extend(_section_break())
+    story.extend(_scorecard(st, snapshot, score, rows, compact=compact))
+    story.extend(_section_break())
+    story.extend(_detailed_findings(st, findings, compact=compact))
+    story.extend(_section_break())
+    story.extend(_industry_impact(st, compact=compact))
+    story.extend(_section_break())
+    story.extend(_roadmap(st, findings, compact=compact))
+    story.extend(_section_break())
+    story.extend(_projection_section(st, score, proj, compact=compact))
+    story.extend(_section_break())
+    story.extend(_methodology(st, snapshot, generated, report_id, disclaimer, compact=compact))
     story.append(PageBreak())
     story.extend(_consultation(st, advisor_name, advisor_title, booking_url, score_url, phone, email, website, branding))
 
@@ -428,8 +456,8 @@ def _executive_summary(st, snapshot, score, grade, findings, report_id):
 
 # ---------------- SECTION 3 — scorecard ----------------
 
-def _scorecard(st, snapshot, score, rows):
-    out = [SectionBanner(3, "Security Scorecard", dest="sec3"), Spacer(1, 10)]
+def _scorecard(st, snapshot, score, rows, compact=False):
+    out = [SectionBanner(3, "Security Scorecard", dest="sec3"), Spacer(1, 6 if compact else 10)]
     out.append(Paragraph(
         "The six indicators below are the complete measured basis of this report. They roll up into two of the six "
         "reference categories — Domain &amp; DNS and Email Security — which are therefore <b>partially</b> addressed. "
@@ -504,8 +532,8 @@ def _scorecard(st, snapshot, score, rows):
 
 # ---------------- SECTION 4 — detailed findings ----------------
 
-def _detailed_findings(st, findings):
-    out = [SectionBanner(4, "Detailed Findings", dest="sec4"), Spacer(1, 10)]
+def _detailed_findings(st, findings, compact=False):
+    out = [SectionBanner(4, "Detailed Findings", dest="sec4"), Spacer(1, 4 if compact else 10)]
     if not findings:
         out.append(Paragraph(
             "No findings: every measured indicator is at full credit. This reflects published policy signals only — "
@@ -557,8 +585,8 @@ INDUSTRY_ITEMS = [
 ]
 
 
-def _industry_impact(st):
-    out = [SectionBanner(5, "Transportation Industry Context", dest="sec5"), Spacer(1, 10)]
+def _industry_impact(st, compact=False):
+    out = [SectionBanner(5, "Transportation Industry Context", dest="sec5"), Spacer(1, 4 if compact else 10)]
     out.append(Paragraph(
         "Educational context for the findings in this report. <b>These are general industry risks — not observations "
         "about your company.</b> Nothing in this report claims or implies that your organization has been compromised; "
@@ -574,8 +602,8 @@ def _industry_impact(st):
 
 # ---------------- SECTION 6 — remediation roadmap ----------------
 
-def _roadmap(st, findings):
-    out = [SectionBanner(6, "Remediation Roadmap", dest="sec6"), Spacer(1, 10)]
+def _roadmap(st, findings, compact=False):
+    out = [SectionBanner(6, "Remediation Roadmap", dest="sec6"), Spacer(1, 4 if compact else 10)]
     buckets = {"0–7 days": [], "8–30 days": [], "31–60 days": [], "61–90 days": []}
     for f in findings:
         buckets.setdefault(f["timeline"], buckets["31–60 days"]).append(f) if f["timeline"] in buckets else buckets["31–60 days"].append(f)
@@ -619,8 +647,8 @@ def _roadmap(st, findings):
 
 # ---------------- SECTION 7 — projected improvement ----------------
 
-def _projection_section(st, score, proj):
-    out = [SectionBanner(7, "Projected Score Improvement", dest="sec7"), Spacer(1, 10)]
+def _projection_section(st, score, proj, compact=False):
+    out = [SectionBanner(7, "Projected Score Improvement", dest="sec7"), Spacer(1, 4 if compact else 10)]
     out.append(Paragraph(
         "<b>Illustrative and conditional.</b> The public policy score is additive and transparent, so the effect of "
         "each corrective action can be calculated exactly <i>if it is fully implemented and verified</i>. "
@@ -660,8 +688,8 @@ def _projection_section(st, score, proj):
 
 # ---------------- SECTION 8 — methodology ----------------
 
-def _methodology(st, snapshot, generated, report_id, disclaimer):
-    out = [SectionBanner(8, "Methodology and Limitations", dest="sec8"), Spacer(1, 10)]
+def _methodology(st, snapshot, generated, report_id, disclaimer, compact=False):
+    out = [SectionBanner(8, "Methodology and Limitations", dest="sec8"), Spacer(1, 4 if compact else 10)]
     items = [
         ("Assessment scope", "Six published email and DNS policy signals for exactly one domain, measured through public DNS at one point in time. No connections to your systems, no credentials, no active testing."),
         ("Evidence sources", "Public DNS responses via a fixed validating public resolver (Google Public DNS over HTTPS), authenticated-data flag for DNSSEC validation."),

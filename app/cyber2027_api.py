@@ -691,7 +691,7 @@ def copydrafts_list(request: Request):
 PDF_SETTING_FIELDS = (
     "report_title", "advisor_name", "advisor_title", "phone", "email",
     "website", "booking_url", "score_url", "brand_line", "disclaimer",
-    "navy", "teal", "enabled", "sections",
+    "navy", "teal", "enabled", "sections", "template",
 )
 
 
@@ -730,6 +730,10 @@ def save_pdf_settings(conn, wsid: int, payload: dict, actor: str) -> dict:
                         raise HTTPException(status_code=422, detail="booking_url must point at the video-first /book page")
             if field == "enabled":
                 v = "1" if str(v) in ("1", "true", True) else "0"
+            elif field == "template":
+                v = str(v or "standard").strip().lower()
+                if v not in ("standard", "compact"):
+                    raise HTTPException(status_code=422, detail="template must be 'standard' or 'compact'")
             elif field in ("navy", "teal"):
                 v = str(v or "").strip()
                 if v and not (len(v) in (4, 7) and v.startswith("#")):
@@ -794,7 +798,7 @@ def pdf_report_settings_post(request: Request, payload: dict = Body(...)):
 
 @router.get("/api/cyber2027/pdf-report-preview")
 def pdf_report_preview(request: Request):
-    """Render the sample report with the operator's current settings applied —
+    """Render the sample report with the operator's current settings applied -
     what-you-see-is-what-ships preview. Operator-only, in-memory, never stored."""
     conn = _conn()
     try:
@@ -805,16 +809,20 @@ def pdf_report_preview(request: Request):
     finally:
         conn.close()
     from fastapi.responses import Response
-    from app.fleetscore.pdfreport.engine import build_report
-    from app.fleetscore.routes import SAMPLE_ROWS, SAMPLE_ROWS_HIGH, SAMPLE_ROWS_LOW
+    from app.fleetscore.pdfreport.engine import build_report, normalize_template
+    template = request.query_params.get("template") or settings.get("template") or "standard"
+    try:
+        template = normalize_template(template)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="template must be 'standard' or 'compact'")
     variant = request.query_params.get("variant", "medium")
     rows = {"high": SAMPLE_ROWS_HIGH, "low": SAMPLE_ROWS_LOW}.get(variant, SAMPLE_ROWS)
     score = sum(r["value"] for r in rows)
     snap = {"domain": "sample-greatlakes-hauling.example.com", "rows": rows, "score": score,
             "receipt": "preview", "generated_at": "2026-12-29T12:00:00+00:00"}
-    pdf = build_report(snap, settings)
+    pdf = build_report(snap, settings, template=template)
     return Response(content=pdf, media_type="application/pdf",
-                    headers={"Content-Disposition": 'inline; filename="report-preview.pdf"',
+                    headers={"Content-Disposition": f'inline; filename="report-preview-{template}.pdf"',
                              "Cache-Control": "no-store", "X-Robots-Tag": "noindex"})
 
 

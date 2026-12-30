@@ -355,7 +355,7 @@ def _token_rate_ok(token: str) -> bool:
 
 
 @router.get("/score/api/report")
-async def report_pdf(token: str = ""):
+async def report_pdf(token: str = "", template: str = "standard"):
     """Server-authorized professional PDF — generated in memory from the stored
     assessment snapshot only. Feature-flagged (PDF_ENGINE=reportlab); 404 when off
     so the browser fallback is the only path. Generation runs in a worker thread."""
@@ -367,6 +367,11 @@ async def report_pdf(token: str = ""):
         return JSONResponse({"error": "too many report requests — please retry in a few minutes"}, status_code=429)
     if not _token_rate_ok(token):
         return JSONResponse({"error": "too many report requests — please retry in a few minutes"}, status_code=429)
+    from app.fleetscore.pdfreport.engine import normalize_template
+    try:
+        template = normalize_template(template)
+    except ValueError:
+        return JSONResponse({"error": "template must be 'standard' or 'compact'"}, status_code=422)
     snap = load_snapshot(token)
     if snap is None:
         return JSONResponse({"error": "report access expired or unknown — run the check again"}, status_code=403)
@@ -374,7 +379,7 @@ async def report_pdf(token: str = ""):
     from app.fleetscore.pdfreport.engine import build_report
 
     def _generate():
-        return build_report(snap, load_branding())
+        return build_report(snap, load_branding(), template=template)
 
     try:
         started = time.time()
@@ -386,7 +391,7 @@ async def report_pdf(token: str = ""):
         return JSONResponse({"error": "report generation failed — please retry"}, status_code=500)
     import re as _re
     safe = _re.sub(r"[^A-Za-z0-9.-]+", "_", snap["domain"])[:80]
-    fname = "Cybersecurity_Assessment_%s_%s.pdf" % (safe, time.strftime("%Y-%m-%d", time.gmtime()))
+    fname = "Cybersecurity_Assessment_%s_%s_%s.pdf" % (safe, time.strftime("%Y-%m-%d", time.gmtime()), template)
     record_metric("report_downloads")
     resp = Response(
         content=pdf,
@@ -434,20 +439,25 @@ SAMPLE_ROWS_LOW = [
 @router.api_route("/score/api/sample-report", methods=["GET", "HEAD"])
 async def sample_report(request: Request):
     """Public sample: fixed synthetic snapshot for a fictional company. Watermarked
-    SAMPLE in metadata; the same engine renders it, so it's a truthful preview."""
+    SAMPLE in metadata; the same engine renders it, so it is a truthful preview."""
     from app.fleetscore.pdfreport.snapshots import engine_enabled, load_branding, record_metric
+    from app.fleetscore.pdfreport.engine import normalize_template
     if not engine_enabled():
         return JSONResponse({"error": "not found"}, status_code=404)
     if request.method == "HEAD":
         return Response(status_code=200, headers={"Cache-Control": "no-store"})
+    template = (request.query_params.get("template") or "standard").lower()
+    try:
+        template = normalize_template(template)
+    except ValueError:
+        return JSONResponse({"error": "template must be 'standard' or 'compact'"}, status_code=422)
     import asyncio
 
     global _SAMPLE_CACHE
-    if _SAMPLE_CACHE is not None:
-        # fixed deterministic content — serve the cached bytes; no per-hit CPU cost,
-        # which also closes the unthrottled-generation DoS vector
-        return _strict(Response(content=_SAMPLE_CACHE, media_type="application/pdf",
-                                headers={"Content-Disposition": 'inline; filename="Sample_Cybersecurity_Assessment.pdf"',
+    cache = _SAMPLE_CACHE if isinstance(_SAMPLE_CACHE, dict) else ({"standard": _SAMPLE_CACHE} if _SAMPLE_CACHE else {})
+    if template in cache and cache[template] is not None:
+        return _strict(Response(content=cache[template], media_type="application/pdf",
+                                headers={"Content-Disposition": f'inline; filename="Sample_Cybersecurity_Assessment_{template}.pdf"',
                                          "Cache-Control": "no-store", "X-Robots-Tag": "noindex"}))
 
     snap = {
@@ -462,18 +472,19 @@ async def sample_report(request: Request):
         from app.fleetscore.pdfreport.engine import build_report
         branding = load_branding()
         branding["report_title"] = "SAMPLE — Cybersecurity Assessment Report"
-        return build_report(snap, branding)
+        return build_report(snap, branding, template=template)
 
     try:
         pdf = await asyncio.get_event_loop().run_in_executor(None, _generate)
-        _SAMPLE_CACHE = pdf
+        cache[template] = pdf
+        _SAMPLE_CACHE = cache
     except Exception:
         return JSONResponse({"error": "sample generation failed"}, status_code=500)
     resp = Response(
         content=pdf,
         media_type="application/pdf",
         headers={
-            "Content-Disposition": 'inline; filename="SAMPLE_Cybersecurity_Assessment.pdf"',
+            "Content-Disposition": f'inline; filename="SAMPLE_Cybersecurity_Assessment_{template}.pdf"',
             "Cache-Control": "no-store",
             "X-Robots-Tag": "noindex, nofollow",
         },

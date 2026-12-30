@@ -182,11 +182,13 @@ def load_operator_settings() -> dict:
                 continue
         allowed = {"brand_line", "report_title", "advisor_name", "advisor_title",
                    "booking_url", "score_url", "phone", "email", "website", "disclaimer",
-                   "qr_enabled"}
+                   "qr_enabled", "template"}
         out: dict = {}
         for k, v in merged.items():
             if k == "qr_enabled" and isinstance(v, bool):
                 out[k] = v
+            elif k == "template" and isinstance(v, str) and v.strip().lower() in ("standard", "compact"):
+                out[k] = v.strip().lower()
             elif k in allowed and isinstance(v, str) and v.strip():
                 out[k] = v
         return out
