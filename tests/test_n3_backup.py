@@ -99,16 +99,23 @@ def test_backup_uses_sqlite_online_backup_and_is_restoreable(tmp_path, monkeypat
     boto3.client = lambda *a, **k: fake
     monkeypatch.setitem(sys.modules, 'boto3', boto3)
     monkeypatch.setattr(sys, 'argv', ['backup_outreach.py'])
+    monkeypatch.setenv('BACKUP_GPG_PASSPHRASE', 'synthetic-probe-pw')
 
     rc = mod.main()
     assert rc == 0
-    gzs = list(bkdir.glob('outreach-*.db.gz'))
-    assert len(gzs) == 1
-    # no plaintext .db left behind
+    gpgs = list(bkdir.glob('outreach-*.db.gz.gpg'))
+    assert len(gpgs) == 1
+    # no plaintext left behind (post-fix: backup is encrypted at rest)
     assert list(bkdir.glob('outreach-*.db')) == []
-    # restore drill to scratch
+    assert list(bkdir.glob('outreach-*.db.gz')) == []
+    # decrypt then restore drill to scratch
+    import subprocess
+    dec_gz = tmp_path / 'dec.db.gz'
+    subprocess.run(['gpg', '--batch', '--yes', '--decrypt', '--passphrase-fd', '0',
+                    '--output', str(dec_gz), str(gpgs[0])],
+                   input=b'synthetic-probe-pw', check=True, capture_output=True)
     restored = tmp_path / 'restored.db'
-    with gzip.open(gzs[0], 'rb') as fi, open(restored, 'wb') as fo:
+    with gzip.open(dec_gz, 'rb') as fi, open(restored, 'wb') as fo:
         fo.write(fi.read())
     assert _integrity(restored) == ['ok']
     conn = sqlite3.connect(str(restored))
@@ -121,13 +128,13 @@ def test_backup_uses_sqlite_online_backup_and_is_restoreable(tmp_path, monkeypat
     assert any(k.startswith('daily/outreach-') for k in fake.objects)
 
 
-def test_backup_no_encryption_enforced(tmp_path, monkeypatch):
-    # verify-only: backup script has no encryption/passphrase/GPG path; output is plain gzip.
+def test_backup_encryption_enforced(tmp_path, monkeypatch):
+    # INVERTED post-fix regression (was: test_backup_no_encryption_enforced pinning the
+    # vulnerable pre-fix behavior). Backup must encrypt with gpg, never leave plaintext,
+    # and output must be unreadable without the passphrase.
     src = BACKUP_PY.read_text(encoding='utf-8').lower()
-    assert 'gpg' not in src
-    assert 'encrypt' not in src
-    assert 'passphrase' not in src
-    # running produces an unencrypted gzip readable without any secret
+    assert 'gpg' in src
+    assert 'passphrase' in src
     mod = _load_module(BACKUP_PY, 'backup_mod2')
     data = tmp_path / 'data' / 'outreach.db'
     data.parent.mkdir(parents=True)
@@ -142,12 +149,41 @@ def test_backup_no_encryption_enforced(tmp_path, monkeypatch):
     boto3.client = lambda *a, **k: fake
     monkeypatch.setitem(sys.modules, 'boto3', boto3)
     monkeypatch.setattr(sys, 'argv', ['backup_outreach.py'])
+    monkeypatch.setenv('BACKUP_GPG_PASSPHRASE', 'synthetic-probe-pw')
     assert mod.main() == 0
-    gz = next((tmp_path / 'backups').glob('outreach-*.db.gz'))
-    # readable without key
-    with gzip.open(gz, 'rb') as f:
-        header = f.read(16)
-    assert header.startswith(b'SQLite format 3')
+    backups = tmp_path / 'backups'
+    assert not list(backups.glob('outreach-*.db.gz')), 'plaintext gzip must not survive'
+    gpg_file = next(backups.glob('outreach-*.db.gz.gpg'))
+    # raw bytes are NOT a gzip/sqlite — encrypted
+    raw = gpg_file.read_bytes()
+    assert not raw[:2] == b'\x1f\x8b', 'encrypted artifact must not be a plain gzip'
+    # decryption round-trips to a sqlite gzip
+    import subprocess
+    dec = tmp_path / 'dec.db.gz'
+    subprocess.run(['gpg', '--batch', '--yes', '--decrypt', '--passphrase-fd', '0',
+                    '--output', str(dec), str(gpg_file)],
+                   input=b'synthetic-probe-pw', check=True, capture_output=True)
+    with gzip.open(dec, 'rb') as f:
+        assert f.read(16).startswith(b'SQLite format 3')
+
+
+def test_backup_fail_closed_without_passphrase(tmp_path, monkeypatch):
+    # no passphrase -> no backup artifact at all (never plaintext)
+    mod = _load_module(BACKUP_PY, 'backup_mod2b')
+    data = tmp_path / 'data' / 'outreach.db'
+    data.parent.mkdir(parents=True)
+    _make_db(data)
+    monkeypatch.setattr(mod, 'DATA', data)
+    monkeypatch.setattr(mod, 'BKDIR', tmp_path / 'backups')
+    monkeypatch.setattr(mod, 'DOCS_DIR', tmp_path / 'data' / 'lead_documents')
+    monkeypatch.setattr(mod, 'LEADS_DB', tmp_path / 'data' / 'fmcsa_leads.db')
+    monkeypatch.delenv('BACKUP_GPG_PASSPHRASE', raising=False)
+    monkeypatch.setenv('HOME', str(tmp_path / 'nohome'))
+    monkeypatch.setattr(sys, 'argv', ['backup_outreach.py'])
+    assert mod.main() == 2
+    backups = tmp_path / 'backups'
+    if backups.exists():
+        assert not list(backups.glob('outreach-*.db.gz*'))
 
 
 def test_backup_rotation_local_keeps_14_and_s3_keeps_30(tmp_path, monkeypatch):
@@ -159,12 +195,12 @@ def test_backup_rotation_local_keeps_14_and_s3_keeps_30(tmp_path, monkeypatch):
     bkdir.mkdir()
     # seed 15 existing local backups
     for i in range(15):
-        p = bkdir / f'outreach-20260101-{i:06d}.db.gz'
+        p = bkdir / f'outreach-20260101-{i:06d}.db.gz.gpg'
         p.write_bytes(b'x')
     # seed 31 existing S3 objects
     fake = FakeS3()
     for i in range(31):
-        fake.objects[f'daily/outreach-20260101-{i:06d}.db.gz'] = b'x'
+        fake.objects[f'daily/outreach-20260101-{i:06d}.db.gz.gpg'] = b'x'
     monkeypatch.setattr(mod, 'DATA', data)
     monkeypatch.setattr(mod, 'BKDIR', bkdir)
     monkeypatch.setattr(mod, 'DOCS_DIR', tmp_path / 'data' / 'lead_documents')
@@ -174,9 +210,10 @@ def test_backup_rotation_local_keeps_14_and_s3_keeps_30(tmp_path, monkeypatch):
     boto3.client = lambda *a, **k: fake
     monkeypatch.setitem(sys.modules, 'boto3', boto3)
     monkeypatch.setattr(sys, 'argv', ['backup_outreach.py'])
+    monkeypatch.setenv('BACKUP_GPG_PASSPHRASE', 'synthetic-probe-pw')
     rc = mod.main()
     assert rc == 0
-    local = sorted(bkdir.glob('outreach-*.db.gz'))
+    local = sorted(bkdir.glob('outreach-*.db.gz.gpg'))
     assert len(local) == 14  # KEEP_LOCAL
     # S3: 31 existing + 1 uploaded = 32, then rotated to 30
     remaining = [k for k in fake.objects if k.startswith('daily/outreach-')]
@@ -207,16 +244,12 @@ def test_restore_test_happy_path_and_result_shape(tmp_path, monkeypatch):
     assert result['tables'] >= 3
 
 
-def test_restore_test_no_integrity_check_before_accepting_backup(tmp_path, monkeypatch):
-    # verify-only: restore_test opens the db and checks tables but does NOT run PRAGMA integrity_check
-    # and does NOT verify checksums/signatures before overwriting/copying.
+def test_restore_test_integrity_check_gates_acceptance(tmp_path, monkeypatch):
+    # INVERTED post-fix regression (was: test_restore_test_no_integrity_check_before_accepting_backup).
+    # Restore must run PRAGMA integrity_check before accepting a backup.
     src = RESTORE_PY.read_text(encoding='utf-8').lower()
-    assert 'integrity_check' not in src
-    assert 'sha256' not in src
-    assert 'checksum' not in src
-    assert 'signature' not in src
-    # it will also "pass" a structurally-present but corrupted/partial db if sqlite can still read tables?
-    # We simulate a backup missing required table: restore_test should fail (it does check required tables).
+    assert 'integrity_check' in src
+    # missing-tables behavioral check still holds:
     mod = _load_module(RESTORE_PY, 'restore_mod2')
     backup_dir = tmp_path / 'backups'
     backup_dir.mkdir()
@@ -236,17 +269,16 @@ def test_restore_test_no_integrity_check_before_accepting_backup(tmp_path, monke
     result = json.loads((tmp_path / 'result.json').read_text(encoding='utf-8'))
     assert rc == 1
     assert result['pass'] is False
-    assert any('missing tables' in s.lower() for s in result['steps'])
+    assert any('missing tables' in sl.lower() for sl in result['steps'])
 
 
-def test_restore_test_passphrase_on_gpg_command_line(tmp_path, monkeypatch):
-    # verify-only: when decrypting .gpg, passphrase is passed as --passphrase CLI arg (process-list leak risk)
-    # and may be read from ~/fmcsa.env (secrets file access).
+def test_restore_test_passphrase_never_on_command_line(tmp_path, monkeypatch):
+    # INVERTED post-fix regression (was: pinned --passphrase CLI leak).
+    # Passphrase must go via --passphrase-fd, never as a bare CLI argument.
     src = RESTORE_PY.read_text(encoding='utf-8')
-    assert '--passphrase' in src
+    assert '--passphrase-fd' in src
+    assert '"--passphrase",' not in src, 'bare --passphrase CLI arg is a process-list leak'
     assert 'BACKUP_GPG_PASSPHRASE' in src
-    # also confirm it reads ~/fmcsa.env
-    assert 'fmcsa.env' in src
 
 
 def test_backup_s3_failure_returns_nonzero_but_local_backup_kept(tmp_path, monkeypatch):
@@ -267,11 +299,12 @@ def test_backup_s3_failure_returns_nonzero_but_local_backup_kept(tmp_path, monke
     boto3.client = lambda *a, **k: (_ for _ in ()).throw(RuntimeError('no creds'))
     monkeypatch.setitem(sys.modules, 'boto3', boto3)
     monkeypatch.setattr(sys, 'argv', ['backup_outreach.py'])
+    monkeypatch.setenv('BACKUP_GPG_PASSPHRASE', 'synthetic-probe-pw')
     rc = mod.main()
     assert rc == 1
-    # local backup still exists
-    gzs = list(bkdir.glob('outreach-*.db.gz'))
-    assert len(gzs) == 1
+    # local backup still exists (encrypted)
+    gpgs = list(bkdir.glob('outreach-*.db.gz.gpg'))
+    assert len(gpgs) == 1
 
 
 def test_point_in_time_online_backup_under_write_load(tmp_path):

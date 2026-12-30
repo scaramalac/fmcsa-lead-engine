@@ -110,6 +110,9 @@ def main() -> int:
     for legacy in sorted(BKDIR.glob("outreach-*.db.gz")) + sorted(BKDIR.glob("lead-docs-*.tar.gz")) + sorted(BKDIR.glob("leads-*.db.gz")):
         legacy.unlink()
         logger.info("removed legacy plaintext backup: %s", legacy.name)
+    for old_docs in sorted(BKDIR.glob("lead-docs-*.tar.gz.gpg"))[:-KEEP_LOCAL]:
+        old_docs.unlink()
+        logger.info("rotated out: %s", old_docs.name)
 
     try:
         import boto3
