@@ -691,7 +691,7 @@ def copydrafts_list(request: Request):
 PDF_SETTING_FIELDS = (
     "report_title", "advisor_name", "advisor_title", "phone", "email",
     "website", "booking_url", "score_url", "brand_line", "disclaimer",
-    "navy", "teal", "enabled", "sections",
+    "navy", "teal", "enabled", "sections", "template",
 )
 
 
@@ -728,6 +728,10 @@ def save_pdf_settings(conn, wsid: int, payload: dict, actor: str) -> dict:
                     path = _up(v).path.rstrip("/")
                     if path != "/book":
                         raise HTTPException(status_code=422, detail="booking_url must point at the video-first /book page")
+            elif field == "template":
+                v = str(v or "standard").strip().lower() or "standard"
+                if v not in ("standard", "compact"):
+                    raise HTTPException(status_code=422, detail="template must be one of: standard, compact")
             if field == "enabled":
                 v = "1" if str(v) in ("1", "true", True) else "0"
             elif field in ("navy", "teal"):
@@ -805,14 +809,21 @@ def pdf_report_preview(request: Request):
     finally:
         conn.close()
     from fastapi.responses import Response
-    from app.fleetscore.pdfreport.engine import build_report
+    from app.fleetscore.pdfreport.engine import build_report, normalize_template
     from app.fleetscore.routes import SAMPLE_ROWS, SAMPLE_ROWS_HIGH, SAMPLE_ROWS_LOW
     variant = request.query_params.get("variant", "medium")
+    template = request.query_params.get("template") or settings.get("template") or "standard"
+    try:
+        template = normalize_template(template)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="template must be one of: standard, compact")
     rows = {"high": SAMPLE_ROWS_HIGH, "low": SAMPLE_ROWS_LOW}.get(variant, SAMPLE_ROWS)
     score = sum(r["value"] for r in rows)
     snap = {"domain": "sample-greatlakes-hauling.example.com", "rows": rows, "score": score,
             "receipt": "preview", "generated_at": "2026-12-29T12:00:00+00:00"}
-    pdf = build_report(snap, settings)
+    branding = dict(settings)
+    branding["template"] = template
+    pdf = build_report(snap, branding, template=template)
     return Response(content=pdf, media_type="application/pdf",
                     headers={"Content-Disposition": 'inline; filename="report-preview.pdf"',
                              "Cache-Control": "no-store", "X-Robots-Tag": "noindex"})

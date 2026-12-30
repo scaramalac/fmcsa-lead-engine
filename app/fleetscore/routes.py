@@ -355,13 +355,18 @@ def _token_rate_ok(token: str) -> bool:
 
 
 @router.get("/score/api/report")
-async def report_pdf(token: str = ""):
+async def report_pdf(token: str = "", template: str = "standard"):
     """Server-authorized professional PDF — generated in memory from the stored
     assessment snapshot only. Feature-flagged (PDF_ENGINE=reportlab); 404 when off
     so the browser fallback is the only path. Generation runs in a worker thread."""
     from app.fleetscore.pdfreport.snapshots import engine_enabled, load_snapshot, load_branding, record_metric
+    from app.fleetscore.pdfreport.engine import build_report, normalize_template
     if not engine_enabled():
         return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        template = normalize_template(template)
+    except ValueError:
+        return JSONResponse({"error": "template must be one of: standard, compact"}, status_code=422)
     record_metric("report_requests")
     if not _report_rate_ok():
         return JSONResponse({"error": "too many report requests — please retry in a few minutes"}, status_code=429)
@@ -371,10 +376,9 @@ async def report_pdf(token: str = ""):
     if snap is None:
         return JSONResponse({"error": "report access expired or unknown — run the check again"}, status_code=403)
     import asyncio
-    from app.fleetscore.pdfreport.engine import build_report
 
     def _generate():
-        return build_report(snap, load_branding())
+        return build_report(snap, load_branding(), template=template)
 
     try:
         started = time.time()
@@ -432,23 +436,30 @@ SAMPLE_ROWS_LOW = [
 
 
 @router.api_route("/score/api/sample-report", methods=["GET", "HEAD"])
-async def sample_report(request: Request):
+async def sample_report(request: Request, template: str = "standard"):
     """Public sample: fixed synthetic snapshot for a fictional company. Watermarked
     SAMPLE in metadata; the same engine renders it, so it's a truthful preview."""
     from app.fleetscore.pdfreport.snapshots import engine_enabled, load_branding, record_metric
+    from app.fleetscore.pdfreport.engine import build_report, normalize_template
     if not engine_enabled():
         return JSONResponse({"error": "not found"}, status_code=404)
+    try:
+        template = normalize_template(template)
+    except ValueError:
+        return JSONResponse({"error": "template must be one of: standard, compact"}, status_code=422)
     if request.method == "HEAD":
         return Response(status_code=200, headers={"Cache-Control": "no-store"})
     import asyncio
 
     global _SAMPLE_CACHE
-    if _SAMPLE_CACHE is not None:
-        # fixed deterministic content — serve the cached bytes; no per-hit CPU cost,
-        # which also closes the unthrottled-generation DoS vector
-        return _strict(Response(content=_SAMPLE_CACHE, media_type="application/pdf",
+    if not hasattr(sample_report, "_cache"):
+        sample_report._cache = {}
+    cached = sample_report._cache.get(template)
+    if cached is not None:
+        return _strict(Response(content=cached, media_type="application/pdf",
                                 headers={"Content-Disposition": 'inline; filename="Sample_Cybersecurity_Assessment.pdf"',
                                          "Cache-Control": "no-store", "X-Robots-Tag": "noindex"}))
+
 
     snap = {
         "domain": "sample-greatlakes-hauling.example.com",
@@ -459,13 +470,14 @@ async def sample_report(request: Request):
     }
 
     def _generate():
-        from app.fleetscore.pdfreport.engine import build_report
         branding = load_branding()
-        branding["report_title"] = "SAMPLE — Cybersecurity Assessment Report"
-        return build_report(snap, branding)
+        branding["report_title"] = "SAMPLE - Cybersecurity Assessment Report"
+        return build_report(snap, branding, template=template)
+
 
     try:
         pdf = await asyncio.get_event_loop().run_in_executor(None, _generate)
+        sample_report._cache[template] = pdf
         _SAMPLE_CACHE = pdf
     except Exception:
         return JSONResponse({"error": "sample generation failed"}, status_code=500)

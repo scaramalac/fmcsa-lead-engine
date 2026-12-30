@@ -108,38 +108,60 @@ class SectionBanner(Flowable):
         c.restoreState()
 
 
-def _footer_header(canv, doc, confidential_text, branding):
+TEMPLATES = ("standard", "compact")
+
+
+def normalize_template(value) -> str:
+    name = (str(value or "standard").strip().lower() or "standard")
+    if name not in TEMPLATES:
+        raise ValueError("unknown template: %s" % name)
+    return name
+
+
+def _footer_header(canv, doc, confidential_text, branding, compact=False):
     """Professional header/footer on every content page: brand, confidential, page number."""
     canv.saveState()
     if doc.page > 1:
+        header_h = 22 if compact else 30
         canv.setFillColor(NAVY)
-        canv.rect(0, PAGE_H - 30, PAGE_W, 30, fill=1, stroke=0)
+        canv.rect(0, PAGE_H - header_h, PAGE_W, header_h, fill=1, stroke=0)
         canv.setFillColor(WHITE)
-        canv.setFont(FONT_BOLD, 8.5)
+        canv.setFont(FONT_BOLD, 7.8 if compact else 8.5)
         rt = branding.get("report_title", "Cybersecurity Assessment Report")
-        while len(rt) > 8 and stringWidth(rt + " ", FONT_BOLD, 8.5) > CONTENT_WIDTH - 110:
+        while len(rt) > 8 and stringWidth(rt + " ", FONT_BOLD, 7.8 if compact else 8.5) > CONTENT_WIDTH - 110:
             rt = rt[:-2]
-        canv.drawString(PAGE_MARGIN, PAGE_H - 19, rt)
-        canv.setFont(FONT, 8)
-        canv.drawRightString(PAGE_W - PAGE_MARGIN, PAGE_H - 19, "CONFIDENTIAL")
+        canv.drawString(PAGE_MARGIN, PAGE_H - (14 if compact else 19), rt)
+        canv.setFont(FONT, 7 if compact else 8)
+        canv.drawRightString(PAGE_W - PAGE_MARGIN, PAGE_H - (14 if compact else 19), "CONFIDENTIAL")
+    footer_y = 16 if compact else 22
     canv.setFillColor(LINE)
-    canv.rect(0, 34, PAGE_W, 0.7, fill=1, stroke=0)
+    canv.rect(0, footer_y + 10, PAGE_W, 0.7, fill=1, stroke=0)
     canv.setFillColor(SLATE)
-    canv.setFont(FONT, 7.6)
-    ct = confidential_text
-    while len(ct) > 20 and stringWidth(ct, FONT, 7.6) > CONTENT_WIDTH - 70:
-        ct = ct[:-2]
-    if ct != confidential_text:
-        ct = ct.rstrip(" .") + "…"
-    canv.drawString(PAGE_MARGIN, 22, ct)
-    canv.setFont(FONT, 7.6)
-    canv.drawRightString(PAGE_W - PAGE_MARGIN, 22, "Page %d" % doc.page)
+    canv.setFont(FONT, 6.8 if compact else 7.6)
+    if compact:
+        ct = confidential_text
+        while len(ct) > 20 and stringWidth(ct + "  |  p.%d" % doc.page, FONT, 6.8) > CONTENT_WIDTH:
+            ct = ct[:-2]
+        if ct != confidential_text:
+            ct = ct.rstrip(" .") + "..."
+        canv.drawString(PAGE_MARGIN, footer_y, ct + "  |  p.%d" % doc.page)
+    else:
+        ct = confidential_text
+        while len(ct) > 20 and stringWidth(ct, FONT, 7.6) > CONTENT_WIDTH - 70:
+            ct = ct[:-2]
+        if ct != confidential_text:
+            ct = ct.rstrip(" .") + "�?�"
+        canv.drawString(PAGE_MARGIN, footer_y, ct)
+        canv.setFont(FONT, 7.6)
+        canv.drawRightString(PAGE_W - PAGE_MARGIN, footer_y, "Page %d" % doc.page)
     canv.restoreState()
 
 
-def build_report(snapshot: dict, branding: dict | None = None) -> bytes:
+def build_report(snapshot: dict, branding: dict | None = None, template: str = "standard") -> bytes:
     """Build the full report PDF in memory. `snapshot` is the server-side assessment
     record — the only data source. Returns raw PDF bytes."""
+    template = normalize_template(template)
+    compact = template == "compact"
     theme.register_fonts()
     # defense in depth: recompute everything from the rows — never trust a stored score
     from app.fleetscore.pdfreport.models import validate_rows, score_from_rows
@@ -167,6 +189,12 @@ def build_report(snapshot: dict, branding: dict | None = None) -> bytes:
     disclaimer = branding.get("disclaimer", "")
 
     st = styles()
+    if compact:
+        # tighter spacing for compact variant (same sections, no radar page)
+        st["body"] = ParagraphStyle("body_c", parent=st["body"], fontSize=9.0, leading=12.2, spaceAfter=4)
+        st["small"] = ParagraphStyle("small_c", parent=st["small"], fontSize=7.8, leading=10.2, spaceAfter=2)
+        st["h2"] = ParagraphStyle("h2_c", parent=st["h2"], fontSize=13.5, leading=16, spaceBefore=8, spaceAfter=4)
+        st["h3"] = ParagraphStyle("h3_c", parent=st["h3"], fontSize=10.5, leading=13, spaceBefore=5, spaceAfter=2)
     buf = io.BytesIO()
     domain = snapshot["domain"]
     score = float(snapshot.get("score", 0))
@@ -180,16 +208,19 @@ def build_report(snapshot: dict, branding: dict | None = None) -> bytes:
     proj = projections(findings, score)
     grade = grade_for(score)
 
+    top_margin = 40 if compact else 48
+    bottom_margin = 40 if compact else 48
+    frame_h = PAGE_H - 44 - top_margin if not compact else PAGE_H - 36 - top_margin
     doc = BaseDocTemplate(buf, pagesize=letter, leftMargin=PAGE_MARGIN, rightMargin=PAGE_MARGIN,
-                          topMargin=48, bottomMargin=48, title="%s — %s" % (report_title, domain),
+                          topMargin=top_margin, bottomMargin=bottom_margin, title="%s — %s" % (report_title, domain),
                           author="%s, %s" % (advisor_name, advisor_title),
                           subject="Public email and DNS policy assessment",
                           creator="FleetScore reporting engine 1.0")
-    frame = Frame(PAGE_MARGIN, 44, CONTENT_WIDTH, PAGE_H - 44 - 48, id="main", leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
+    frame = Frame(PAGE_MARGIN, 36 if compact else 44, CONTENT_WIDTH, frame_h, id="main", leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
     cover_frame = Frame(0, 0, PAGE_W, PAGE_H, id="cover", leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
 
     def on_page(canv, d):
-        _footer_header(canv, d, confidential, branding)
+        _footer_header(canv, d, confidential, branding, compact=compact)
 
     def on_cover(canv, d):
         pass  # cover paints itself
@@ -205,14 +236,23 @@ def build_report(snapshot: dict, branding: dict | None = None) -> bytes:
     story.append(PageBreak())
     story.extend(_executive_summary(st, snapshot, score, grade, findings, report_id))
     story.append(PageBreak())
-    story.extend(_scorecard(st, snapshot, score, rows))
-    story.append(PageBreak())
+    story.extend(_scorecard(st, snapshot, score, rows, compact=compact))
+    if not compact:
+        story.append(PageBreak())
+    else:
+        story.append(Spacer(1, 6))
     story.extend(_detailed_findings(st, findings))
     story.append(PageBreak())
     story.extend(_industry_impact(st))
-    story.append(PageBreak())
+    if not compact:
+        story.append(PageBreak())
+    else:
+        story.append(Spacer(1, 6))
     story.extend(_roadmap(st, findings))
-    story.append(PageBreak())
+    if not compact:
+        story.append(PageBreak())
+    else:
+        story.append(Spacer(1, 6))
     story.extend(_projection_section(st, score, proj))
     story.append(PageBreak())
     story.extend(_methodology(st, snapshot, generated, report_id, disclaimer))
@@ -428,7 +468,7 @@ def _executive_summary(st, snapshot, score, grade, findings, report_id):
 
 # ---------------- SECTION 3 — scorecard ----------------
 
-def _scorecard(st, snapshot, score, rows):
+def _scorecard(st, snapshot, score, rows, compact=False):
     out = [SectionBanner(3, "Security Scorecard", dest="sec3"), Spacer(1, 10)]
     out.append(Paragraph(
         "The six indicators below are the complete measured basis of this report. They roll up into two of the six "
@@ -493,12 +533,13 @@ def _scorecard(st, snapshot, score, rows):
         ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
     ]))
     out.append(t2)
-    out.append(Spacer(1, 6))
-    out.append(Paragraph(
-        "Where header-security evidence from an authorized scan exists, the Fleet Header Scoring component contributes "
-        "to Web Security in future editions; none was part of this assessment. Category radar is rendered only when at "
-        "least three categories carry measured evidence — with two partially-covered categories, it is omitted rather "
-        "than drawn misleadingly.", st["small"]))
+    out.append(Spacer(1, 4 if compact else 6))
+    if not compact:
+        out.append(Paragraph(
+            "Where header-security evidence from an authorized scan exists, the Fleet Header Scoring component contributes "
+            "to Web Security in future editions; none was part of this assessment. Category radar is rendered only when at "
+            "least three categories carry measured evidence - with two partially-covered categories, it is omitted rather "
+            "than drawn misleadingly.", st["small"]))
     return out
 
 
