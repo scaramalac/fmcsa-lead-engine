@@ -2359,6 +2359,12 @@ def _norm_for_intent_match(text: str) -> str:
 # broadened n5-01 (OC-1 pins): covers "opt me out", "do not email", "remove us",
 # "no more emails", "please stop", hyphenated un-subscribe — missing a real opt-out
 # is a CAN-SPAM violation; a rare false positive costs one warm lead. compliance-first.
+# Total ingest body bound shared by IMAP and S3 paths (n5-06 OC-18): without a TOTAL cap,
+# transport decided classification — IMAP capped per-part (bypassable via multipart),
+# S3 not at all — and a tail-injected opt-out past the cap flipped suppression either way.
+MAX_INGEST_BODY_CHARS = 20000
+
+
 NEGATIVE_REPLY_RE = re.compile(r"\b(un-?subscribe|remove (me|us)|not interested|stop emailing|do not contact|don't contact|do not email|no thanks|opt.?out|opt (me|us) out|wrong person|leave (me|us) alone|stop contacting|take (me|us) off|don't email|no more emails?|please stop)\b|^\s*stop\s*[.!]*\s*$", re.IGNORECASE)
 OOO_REPLY_RE = re.compile(r"out of office|automatic reply|auto-?reply|on vacation|away from (the )?office|will return|maternity leave|paternity leave|limited access to (my )?email|currently out of the office|en vacances|fuera de la oficina", re.I)
 POSITIVE_REPLY_RE = re.compile(r"\b(interested|send (me |us )?(over |the )?(details|info|information|terms)|tell me more|sounds good|let'?s talk|call me|sign me up|how do (i|we) (start|sign up|get started)|when can (i|we) start|yes[,!.\s]|i'?m in|count me in|more details|what are the terms|how does it work|how much|what('s| is| are) the (rate|rates|cost|price|pricing|fee|percentage|split)|what do (i|you) need|send (me )?(the )?(application|paperwork|contract)|where do i sign|pricing\??|still have (spots|trucks|openings))\b", re.IGNORECASE)
@@ -3185,9 +3191,12 @@ def imap_poll_once() -> dict[str, Any]:
                             if msg.is_multipart():
                                 for part in msg.walk():
                                     if part.get_content_type() == "text/plain":
-                                        payload_text += part.get_payload(decode=True).decode("utf-8", "ignore")[:5000]
+                                        payload_text += part.get_payload(decode=True).decode("utf-8", "ignore")
                             else:
-                                payload_text = msg.get_payload(decode=True).decode("utf-8", "ignore")[:5000]
+                                payload_text = msg.get_payload(decode=True).decode("utf-8", "ignore")
+                            # single TOTAL bound identical to the S3 path (n5-06 OC-18) — per-part caps
+                            # were bypassable via multipart and diverged classification by transport
+                            payload_text = payload_text[:MAX_INGEST_BODY_CHARS]
                         except Exception:
                             payload_text = ""
                         is_bounce_source = "mailer-daemon" in sender or "postmaster" in sender or "delivery status notification" in subject or "undeliverable" in subject or "failure notice" in subject
@@ -3229,6 +3238,15 @@ def imap_poll_once() -> dict[str, Any]:
                                 auto_negative = negative_present and not ambiguous_chain
                                 review_negative = negative_present and ambiguous_chain
                                 auto_positive = (not negative_present) and not ambiguous_chain and _pos_search(fresh_text)
+                                # anti-spoofing parity with S3 (n5-06 OC-18): both SPF/DKIM failing demotes
+                                # the opt-out to review BEFORE classification — a forged negative reply
+                                # must never auto-suppress a real carrier.
+                                auth_suspect = False
+                                _imap_auth = parse_auth_results((msg.get("Authentication-Results") or "")[:2000])
+                                if auto_negative and _imap_auth["spf"] not in ("pass",) and _imap_auth["dkim"] not in ("pass",) and (_imap_auth["spf"] or _imap_auth["dkim"]):
+                                    auto_negative = False
+                                    review_negative = True
+                                    auth_suspect = True  # untrusted negative — no suppression, no queue impact
                                 cls = "out_of_office" if ooo else ("negative-auto" if auto_negative else ("negative-review" if review_negative else ("positive-auto" if auto_positive else "")))
                                 llm_cls = ""
                                 if not cls and len((fresh_text or "").split()) >= 8:
@@ -3362,13 +3380,18 @@ def imap_poll_once() -> dict[str, Any]:
                                         suppress_email(conn, sender, "negative reply auto-suppressed")
                                         record_event(conn, reply_dot, "negative_reply_suppressed", "email", None, None, f"Auto-suppressed {sender} — negative reply")
                                 elif review_negative:
-                                    # compliance-first (n4 OC-5): suppress immediately, but hold lead status —
-                                    # operator review decides whether this was a real opt-out or quoted junk
                                     ts_neg = now_iso()
-                                    conn.execute("UPDATE send_queue SET status='cancelled',error='negative reply under review',updated_at=? WHERE dot_number=? AND status='pending'", (ts_neg, reply_dot))
-                                    if "@" in sender:
-                                        suppress_email(conn, sender, "ambiguous opt-out language — suppressed compliance-first, held for operator review")
-                                    record_event(conn, reply_dot, "negative_reply_review", "email", None, None, f"Ambiguous negative reply from {sender} — suppressed compliance-first; un-suppress if quoted junk")
+                                    if auth_suspect:
+                                        # auth-failed negative: possibly forged — no suppression, no queue
+                                        # cancellation; review only (n5-06 OC-18 anti-spoofing pin)
+                                        record_event(conn, reply_dot, "negative_reply_review", "email", None, None, f"Negative-looking reply from {sender} held for review — SPF/DKIM both failed; NOT suppressed")
+                                    else:
+                                        # compliance-first (n4 OC-5): suppress immediately, but hold lead status —
+                                        # operator review decides whether this was a real opt-out or quoted junk
+                                        conn.execute("UPDATE send_queue SET status='cancelled',error='negative reply under review',updated_at=? WHERE dot_number=? AND status='pending'", (ts_neg, reply_dot))
+                                        if "@" in sender:
+                                            suppress_email(conn, sender, "ambiguous opt-out language — suppressed compliance-first, held for operator review")
+                                        record_event(conn, reply_dot, "negative_reply_review", "email", None, None, f"Ambiguous negative reply from {sender} — suppressed compliance-first; un-suppress if quoted junk")
                         conn.commit()
                     except Exception as exc:
                         result["errors"].append(f"message: {str(exc)[:120]}")
@@ -8952,11 +8975,12 @@ def handle_positive_reply(conn: sqlite3.Connection, settings: dict[str, str], re
         pass
 
 
-def record_inbound_message(conn: sqlite3.Connection, sender: str, subject: str, payload_text: str, mid: str, account_email: str) -> bool:
+def record_inbound_message(conn: sqlite3.Connection, sender: str, subject: str, payload_text: str, mid: str, account_email: str, auth_header: str = "") -> bool:
     """Shared reply-recording logic for S3 inbound mail. Returns True if recorded as a reply."""
     if not sender:
         return False
     settings = ses_settings(conn)
+    payload_text = (payload_text or "")[:MAX_INGEST_BODY_CHARS]
     fresh_text_early = strip_quoted_reply(payload_text)
     ooo_early = bool(OOO_REPLY_RE.search(fresh_text_early or "") or OOO_REPLY_RE.search(subject or ""))
     reply_dot = mark_reply_ooo(conn, sender, fresh_text_early) if ooo_early else mark_reply(conn, sender)
@@ -8972,6 +8996,15 @@ def record_inbound_message(conn: sqlite3.Connection, sender: str, subject: str, 
     auto_negative = negative_present and not ambiguous_chain
     review_negative = negative_present and ambiguous_chain
     auto_positive = (not negative_present) and not ambiguous_chain and _pos_search(fresh_text)
+    # anti-spoofing (n5-06 OC-18): verdicts from the REAL Authentication-Results header only;
+    # an opt-out whose SPF/DKIM both fail demotes to review BEFORE classification — never auto-suppressed
+    auth = parse_auth_results(auth_header or "")
+    auth_failed = auth["spf"] not in ("pass",) and auth["dkim"] not in ("pass",) and bool(auth["spf"] or auth["dkim"])
+    auth_suspect = False
+    if auto_negative and auth_failed:
+        auto_negative = False
+        review_negative = True
+        auth_suspect = True  # untrusted negative — no suppression at all, review only
     cls = "out_of_office" if ooo else ("negative-auto" if auto_negative else ("negative-review" if review_negative else ("positive-auto" if auto_positive else "")))
     if not cls and len((fresh_text or "").split()) >= 8:
         try:
@@ -8980,8 +9013,6 @@ def record_inbound_message(conn: sqlite3.Connection, sender: str, subject: str, 
                 cls = llm_cls + "-llm"
         except Exception:
             pass
-    auth = parse_auth_results(payload_text or "")
-    auth_failed = auth["spf"] not in ("pass",) and auth["dkim"] not in ("pass",) and (auth["spf"] or auth["dkim"])
     conn.execute(
         "INSERT INTO replies(dot_number,sender,subject,snippet,account_email,classification,body,inbound_msg_id,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
         (reply_dot, sender, decode_mime_header(subject or "")[:200], snippet, account_email, cls, (payload_text or "")[:20000], (mid or "")[:200], now_iso()),
@@ -8994,12 +9025,6 @@ def record_inbound_message(conn: sqlite3.Connection, sender: str, subject: str, 
         conn.execute("UPDATE replies SET auth_results=? WHERE inbound_msg_id=?", (f"spf={auth['spf'] or 'na'} dkim={auth['dkim'] or 'na'}" + (" REVIEW" if auth_failed else ""), (mid or "")[:200]))
     except Exception:
         pass
-    if auto_negative and auth_failed:
-        try:
-            record_event(conn, reply_dot, "negative_reply_review", "email", None, None, f"Negative-looking reply from {sender} held for review — SPF/DKIM both failed")
-        except Exception:
-            pass
-        auto_negative = False
     if auto_negative and "@" in (sender or ""):
         try:
             suppress_email(conn, sender, "negative reply auto-suppressed")
@@ -9007,12 +9032,20 @@ def record_inbound_message(conn: sqlite3.Connection, sender: str, subject: str, 
         except Exception:
             pass
     elif review_negative and "@" in (sender or ""):
-        # compliance-first (n4 OC-5): suppress immediately, flag for operator review
-        try:
-            suppress_email(conn, sender, "ambiguous opt-out language — suppressed compliance-first, held for operator review")
-            record_event(conn, reply_dot, "negative_reply_review", "email", None, None, f"Ambiguous negative reply from {sender} — suppressed compliance-first; un-suppress if quoted junk")
-        except Exception:
-            pass
+        if auth_suspect:
+            # auth-failed negative: the mail may be forged — suppressing would let an attacker
+            # opt-out a victim carrier. review only, no suppression (n5-06 OC-18 pin).
+            try:
+                record_event(conn, reply_dot, "negative_reply_review", "email", None, None, f"Negative-looking reply from {sender} held for review — SPF/DKIM both failed; NOT suppressed")
+            except Exception:
+                pass
+        else:
+            # compliance-first (n4 OC-5): suppress immediately, flag for operator review
+            try:
+                suppress_email(conn, sender, "ambiguous opt-out language — suppressed compliance-first, held for operator review")
+                record_event(conn, reply_dot, "negative_reply_review", "email", None, None, f"Ambiguous negative reply from {sender} — suppressed compliance-first; un-suppress if quoted junk")
+            except Exception:
+                pass
     try:
         fire_webhook(settings, "reply_received", {"dot_number": reply_dot, "sender": sender, "classification": cls, "snippet": snippet[:200]})
     except Exception:
@@ -9067,7 +9100,7 @@ def poll_s3_inbound(settings: dict[str, str], conn: sqlite3.Connection, max_obje
             mid = (msg.get("Message-ID") or "").strip()[:200]
             # skip bounce noise (SES events already cover those) and empty senders
             if sender and "mailer-daemon" not in sender and "postmaster" not in sender:
-                if record_inbound_message(conn, sender, subject, body_text, mid, key.split("/")[1] if "/" in key else "s3-inbound"):
+                if record_inbound_message(conn, sender, subject, body_text, mid, key.split("/")[1] if "/" in key else "s3-inbound", auth_header=(msg.get("Authentication-Results") or "")[:2000]):
                     result["replies"] += 1
             conn.commit()
         except Exception as exc:

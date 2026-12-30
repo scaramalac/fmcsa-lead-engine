@@ -1557,7 +1557,7 @@ def test_positive_automation_on_both_ingest_paths():
     assert "def handle_positive_reply" in src
     # S3/SES path must call it
     i = src.find("def record_inbound_message")
-    seg = src[i:i + 4200]
+    seg = src[i:i + 6500]  # widened n5: auth/anti-spoofing logic grew the function
     assert "handle_positive_reply(conn, settings, reply_dot, sender, snippet)" in seg, "S3/SES inbound path missing positive automation"
     # helper must do all three: notify, branch, task
     j = src.find("def handle_positive_reply")

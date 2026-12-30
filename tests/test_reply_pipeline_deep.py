@@ -217,10 +217,10 @@ def inbound_spies(env, monkeypatch):
     return {"positive_calls": positive_calls}
 
 
-def _record(env, text, subject="Re: subj", mid="<m1@x.test>", sender="carrier@example.test"):
+def _record(env, text, subject="Re: subj", mid="<m1@x.test>", sender="carrier@example.test", auth_header=""):
     conn = _attached_conn(env)
     try:
-        ok = ses.record_inbound_message(conn, sender, subject, text, mid, "stan@test.example")
+        ok = ses.record_inbound_message(conn, sender, subject, text, mid, "stan@test.example", auth_header=auth_header)
         conn.commit()
         return ok
     finally:
@@ -382,11 +382,13 @@ def test_auto_negative_with_failed_auth_is_held_not_suppressed(env, inbound_spie
     'negative-auto' label is still stored, but auto-suppression is skipped."""
     _seed_fmcsa_lead(env, email="carrier@example.test")
     _seed_thread(env)
-    text = ("Authentication-Results: mx.example; spf=fail dkim=fail\n\n"
-            "Not interested, unsubscribe me, stop emailing me please")
-    assert _record(env, text) is True
+    # inverted n5-06: auth verdicts are read from the REAL header param only — the old
+    # body-scanning behavior this test pinned was itself the forgery vector. the demoted
+    # label is now honest: negative-review (not negative-auto).
+    text = "Not interested, unsubscribe me, stop emailing me please"
+    assert _record(env, text, auth_header="mx.example; spf=fail dkim=fail") is True
     rep = _latest_reply(env)
-    assert rep["classification"] == "negative-auto", rep
+    assert rep["classification"] == "negative-review", rep
     assert "REVIEW" in (rep.get("auth_results") or ""), rep
     assert _rows(env, "SELECT * FROM blocklist") == [], "auth-failed negatives must not auto-suppress"
     events = _rows(env, "SELECT event_type FROM outreach_events WHERE dot_number='DOT1'")
