@@ -18,28 +18,40 @@ def score_color(score: float) -> Color:
     return theme.RED
 
 
-def gauge(score: float, size: float = 110, label: str = "", stroke: float = 11, dark_bg: bool = False) -> Drawing:
-    """Circular score gauge: ring + arc proportional to score + centered numeric.
-    dark_bg: use light text for placement on navy surfaces."""
+def gauge(score: float, size: float = 110, label: str = "", stroke: float = 0, dark_bg: bool = False) -> Drawing:
+    """Circular score gauge: thin proportion ring + solid colored centre disc with
+    the number on it — the disc guarantees no graphic ever overlaps the digits."""
     d = Drawing(size, size)
     cx = cy = size / 2
-    r = size / 2 - stroke
-    text_col = theme.WHITE if dark_bg else theme.INK
-    label_col = theme.TEAL_LIGHT if dark_bg else theme.SLATE
-    ring_col = Color(1, 1, 1, alpha=0.22) if dark_bg else theme.LINE
-    d.add(Circle(cx, cy, r, fillColor=None, strokeColor=ring_col, strokeWidth=stroke))
+    sw = stroke if stroke else max(6.0, size * 0.055)
+    r = size / 2 - sw / 2 - 2.0
+    ring_col = Color(1, 1, 1, alpha=0.25) if dark_bg else theme.LINE
+    d.add(Circle(cx, cy, r, fillColor=None, strokeColor=ring_col, strokeWidth=sw))
     frac = max(0.0, min(1.0, score / 100.0))
     if frac > 0:
         # Wedge angles: reportlab 0=east counterclockwise. Start at top (90), sweep clockwise.
         extent = 360 * frac
+        arc_col = score_color(score)
         d.add(Wedge(cx, cy, r, 90 - extent, 90, fillColor=None,
-                    strokeColor=score_color(score), strokeWidth=stroke))
-    d.add(String(cx, cy - size * 0.02, str(int(round(score))),
-                 fontName=theme.FONT_BOLD, fontSize=size * 0.24, fillColor=text_col,
+                    strokeColor=arc_col, strokeWidth=sw))
+        # round the arc caps — filled discs at both ends hide the square wedge ends
+        a_start = math.radians(90)
+        a_end = math.radians(90 - extent)
+        cap_r = sw / 2.0 - 0.3
+        d.add(Circle(cx + r * math.cos(a_start), cy + r * math.sin(a_start), cap_r,
+                     fillColor=arc_col, strokeColor=None))
+        if frac < 0.999:
+            d.add(Circle(cx + r * math.cos(a_end), cy + r * math.sin(a_end), cap_r,
+                         fillColor=arc_col, strokeColor=None))
+    # solid centre disc — clears the entire interior so nothing can collide with digits
+    disc_r = r - sw / 2 - 4.0
+    d.add(Circle(cx, cy, disc_r, fillColor=score_color(score), strokeColor=None))
+    d.add(String(cx, cy - size * 0.045, str(int(round(score))),
+                 fontName=theme.FONT_BOLD, fontSize=size * 0.30, fillColor=theme.WHITE,
                  textAnchor="middle"))
     if label:
-        d.add(String(cx, cy - size * 0.15, label, fontName=theme.FONT, fontSize=size * 0.068,
-                     fillColor=label_col, textAnchor="middle"))
+        d.add(String(cx, cy - size * 0.19, label, fontName=theme.FONT, fontSize=size * 0.062,
+                     fillColor=Color(1, 1, 1, alpha=0.92), textAnchor="middle"))
     return d
 
 
