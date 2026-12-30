@@ -67,18 +67,21 @@ class DrawingFlowable(Flowable):
 class SectionBanner(Flowable):
     """Numbered section banner bar."""
 
-    def __init__(self, number, title, width=CONTENT_WIDTH):
+    def __init__(self, number, title, width=CONTENT_WIDTH, dest=None):
         super().__init__()
         self.number = number
         self.title = title
         self.width = width
         self.height = 30
+        self.dest = dest
 
     def wrap(self, aw, ah):
         return self.width, self.height
 
     def draw(self):
         c = self.canv
+        if self.dest:
+            c.bookmarkPage(self.dest)
         c.saveState()
         c.setFillColor(NAVY)
         c.roundRect(0, 0, self.width, self.height, 4, fill=1, stroke=0)
@@ -271,7 +274,13 @@ def _cover_page(snapshot, score, grade, report_id, generated, report_title, bran
             c.setFillColor(Color(1, 1, 1, alpha=0.82))
             c.setFont(FONT, 9.5)
             for i, item in enumerate(toc, 2):
-                c.drawString(PAGE_MARGIN + 6, ty, "%d.  %s" % (i, item))
+                line = "%d.  %s" % (i, item)
+                c.drawString(PAGE_MARGIN + 6, ty, line)
+                # clickable internal link over the full line — jumps to the section
+                from reportlab.pdfbase.pdfmetrics import stringWidth as _sw
+                lw = _sw(line, FONT, 9.5) + 8
+                c.linkRect("", "sec%d" % i, (PAGE_MARGIN + 6, ty - 3, PAGE_MARGIN + 6 + lw, ty + 10),
+                           relative=0, thickness=0)
                 ty -= 19
             c.setFillColor(TEAL_LIGHT)
             c.setFont(FONT_BOLD, 9)
@@ -319,7 +328,7 @@ def _exec_card(title, value, note, color):
 
 
 def _executive_summary(st, snapshot, score, grade, findings, report_id):
-    out = [SectionBanner(2, "Executive Summary"), Spacer(1, 12)]
+    out = [SectionBanner(2, "Executive Summary", dest="sec2"), Spacer(1, 12)]
     counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
     for f in findings:
         counts[f["severity"]] = counts.get(f["severity"], 0) + 1
@@ -377,7 +386,7 @@ def _executive_summary(st, snapshot, score, grade, findings, report_id):
 # ---------------- SECTION 3 — scorecard ----------------
 
 def _scorecard(st, snapshot, score, rows):
-    out = [SectionBanner(3, "Security Scorecard"), Spacer(1, 10)]
+    out = [SectionBanner(3, "Security Scorecard", dest="sec3"), Spacer(1, 10)]
     out.append(Paragraph(
         "The six indicators below are the complete measured basis of this report. They roll up into two of the six "
         "reference categories — Domain &amp; DNS and Email Security — which are therefore <b>partially</b> addressed. "
@@ -451,7 +460,7 @@ def _scorecard(st, snapshot, score, rows):
 # ---------------- SECTION 4 — detailed findings ----------------
 
 def _detailed_findings(st, findings):
-    out = [SectionBanner(4, "Detailed Findings"), Spacer(1, 10)]
+    out = [SectionBanner(4, "Detailed Findings", dest="sec4"), Spacer(1, 10)]
     if not findings:
         out.append(Paragraph(
             "No findings: every measured indicator is at full credit. This reflects published policy signals only — "
@@ -500,7 +509,7 @@ INDUSTRY_ITEMS = [
 
 
 def _industry_impact(st):
-    out = [SectionBanner(5, "Transportation Industry Context"), Spacer(1, 10)]
+    out = [SectionBanner(5, "Transportation Industry Context", dest="sec5"), Spacer(1, 10)]
     out.append(Paragraph(
         "Educational context for the findings in this report. <b>These are general industry risks — not observations "
         "about your company.</b> Nothing in this report claims or implies that your organization has been compromised; "
@@ -517,7 +526,7 @@ def _industry_impact(st):
 # ---------------- SECTION 6 — remediation roadmap ----------------
 
 def _roadmap(st, findings):
-    out = [SectionBanner(6, "Remediation Roadmap"), Spacer(1, 10)]
+    out = [SectionBanner(6, "Remediation Roadmap", dest="sec6"), Spacer(1, 10)]
     buckets = {"0–7 days": [], "8–30 days": [], "31–60 days": [], "61–90 days": []}
     for f in findings:
         buckets.setdefault(f["timeline"], buckets["31–60 days"]).append(f) if f["timeline"] in buckets else buckets["31–60 days"].append(f)
@@ -561,7 +570,7 @@ def _roadmap(st, findings):
 # ---------------- SECTION 7 — projected improvement ----------------
 
 def _projection_section(st, score, proj):
-    out = [SectionBanner(7, "Projected Score Improvement"), Spacer(1, 10)]
+    out = [SectionBanner(7, "Projected Score Improvement", dest="sec7"), Spacer(1, 10)]
     out.append(Paragraph(
         "<b>Illustrative and conditional.</b> The public policy score is additive and transparent, so the effect of "
         "each corrective action can be calculated exactly <i>if it is fully implemented and verified</i>. "
@@ -601,7 +610,7 @@ def _projection_section(st, score, proj):
 # ---------------- SECTION 8 — methodology ----------------
 
 def _methodology(st, snapshot, generated, report_id, disclaimer):
-    out = [SectionBanner(8, "Methodology and Limitations"), Spacer(1, 10)]
+    out = [SectionBanner(8, "Methodology and Limitations", dest="sec8"), Spacer(1, 10)]
     items = [
         ("Assessment scope", "Six published email and DNS policy signals for exactly one domain, measured through public DNS at one point in time. No connections to your systems, no credentials, no active testing."),
         ("Evidence sources", "Public DNS responses via a fixed validating public resolver (Google Public DNS over HTTPS), authenticated-data flag for DNSSEC validation."),
@@ -657,6 +666,7 @@ def _consultation(st, advisor_name, advisor_title, booking_url, score_url, phone
 
         def draw(self):
             c = self.canv
+            c.bookmarkPage("sec9")
             c.saveState()
             x0 = -PAGE_MARGIN
             y0 = -44

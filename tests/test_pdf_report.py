@@ -192,3 +192,17 @@ def test_methodology_disclaimer_present():
     all_text = "".join((p.extract_text() or "") for p in r.pages)
     assert "does not constitute a comprehensive cybersecurity audit" in all_text
     assert "penetration test" in all_text
+
+
+def test_cover_toc_clickable_internal_links():
+    """Spec: clickable table of contents — cover entries must be internal GoTo links."""
+    from io import BytesIO
+    from pypdf import PdfReader
+    r = PdfReader(BytesIO(_build(_snap(ROWS_MID))))
+    annots = r.pages[0].get("/Annots", [])
+    links = [a.get_object() for a in annots if a.get_object().get("/Subtype") == "/Link"]
+    assert len(links) >= 8, "expected 8 clickable TOC entries, got %d" % len(links)
+    for link in links:
+        dest = link.get("/Dest")
+        assert dest is not None, "TOC link missing internal destination"
+        assert len(dest) >= 1, "destination does not reference a page"
