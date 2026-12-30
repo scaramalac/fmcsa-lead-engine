@@ -181,10 +181,10 @@ def test_whitespace_only_passphrase_is_not_treated_as_missing(tmp_path, monkeypa
 
     rc = b.main()
 
-    # Adversarial finding: whitespace-only passphrase is accepted (truthy), not fail-closed.
-    assert rc == 0
-    names = [p.name for p in bk.iterdir()]
-    assert any(n.endswith('.db.gz.gpg') for n in names)
+    # INVERTED post-fix: whitespace-only treated as missing -> fail-closed rc 2, no artifacts
+    assert rc == 2
+    names = [p.name for p in bk.iterdir()] if bk.exists() else []
+    assert not any(n.endswith('.db.gz') or n.endswith('.db.gz.gpg') for n in names), names
 
 
 def test_happy_path_encrypts_all_artifacts_and_uploads_only_gpg(tmp_path, monkeypatch):
@@ -230,7 +230,8 @@ def test_gpg_missing_leaves_plaintext_gz_unencrypted(tmp_path, monkeypatch):
 
     plaintext = [p for p in bk.glob("outreach-*.db.gz") if not p.name.endswith(".gpg")]
     encrypted = list(bk.glob("*.gpg"))
-    assert len(plaintext) == 1
+    # INVERTED post-fix: plaintext never survives; partial output cleaned
+    assert len(plaintext) == 0
     assert encrypted == []
 
 
@@ -244,8 +245,9 @@ def test_gpg_midstream_failure_leaves_plaintext_gz(tmp_path, monkeypatch):
         b.main()
 
     plaintext = [p for p in bk.glob("outreach-*.db.gz") if not p.name.endswith(".gpg")]
-    assert len(plaintext) == 1
-    assert len(list(bk.glob("*.gpg"))) >= 1
+    # INVERTED post-fix: plaintext never survives midstream failure; partial .gpg removed
+    assert len(plaintext) == 0
+    assert len(list(bk.glob("*.gpg"))) == 0
 
 
 def test_rotation_removes_legacy_plaintext_and_caps_encrypted(tmp_path, monkeypatch):

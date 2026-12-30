@@ -167,8 +167,8 @@ def test_passphrase_whitespace_only_not_fail_closed(monkeypatch, tmp_path):
     monkeypatch.setenv("BACKUP_GPG_PASSPHRASE", "   \n")
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     pw = bo._passphrase()
-    assert pw == "   \n"
-    assert pw != ""
+    # INVERTED post-fix: whitespace-only is treated as missing -> empty return
+    assert pw == ""
 
 
 def test_main_fails_closed_when_passphrase_missing(monkeypatch, tmp_path):
@@ -193,7 +193,9 @@ def test_gpg_missing_leaves_plaintext_gz(monkeypatch, tmp_path):
         bo.main()
     names = [p.name for p in paths["bkdir"].glob("*")] if paths["bkdir"].exists() else []
     plaintext_gz = [n for n in names if n.endswith(".db.gz") and not n.endswith(".gpg")]
-    assert plaintext_gz, f"expected plaintext .gz left behind when gpg missing: {names}"
+    # INVERTED post-fix: fail-closed cleanup removes plaintext AND partial .gpg on gpg failure
+    assert not plaintext_gz, f"plaintext .gz must never survive gpg failure: {names}"
+    assert not [n for n in names if n.endswith(".gpg")], f"partial .gpg must not survive: {names}"
 
 
 def test_gpg_midstream_failure_leaves_plaintext_gz(monkeypatch, tmp_path):
@@ -205,7 +207,9 @@ def test_gpg_midstream_failure_leaves_plaintext_gz(monkeypatch, tmp_path):
         bo.main()
     names = [p.name for p in paths["bkdir"].glob("*")] if paths["bkdir"].exists() else []
     plaintext_gz = [n for n in names if n.endswith(".db.gz") and not n.endswith(".gpg")]
-    assert plaintext_gz, f"plaintext .gz should remain on midstream gpg failure: {names}"
+    # INVERTED post-fix: fail-closed cleanup on midstream failure too
+    assert not plaintext_gz, f"plaintext .gz must never survive midstream gpg failure: {names}"
+    assert not [n for n in names if n.endswith(".gpg")], f"partial .gpg must not survive: {names}"
 
 
 def test_encrypt_uses_passphrase_fd_not_argv(monkeypatch, tmp_path):
@@ -239,7 +243,9 @@ def test_encrypt_does_not_unlink_plaintext_on_failure(monkeypatch, tmp_path):
     monkeypatch.setattr(bo.subprocess, "run", fake)
     with pytest.raises(subprocess.CalledProcessError):
         bo._encrypt(src, "pw")
-    assert src.exists()
+    # INVERTED post-fix: plaintext never survives a failed encryption
+    assert not src.exists()
+    assert not (tmp_path / "x.db.gz.gpg").exists()
 
 
 # ---------- happy path: no plaintext ----------
@@ -304,7 +310,9 @@ def test_docs_encrypt_failure_leaves_plaintext_tarball(monkeypatch, tmp_path):
         bo.main()
     names = [p.name for p in paths["bkdir"].glob("*") if p.is_file()]
     plaintext_docs = [n for n in names if n.startswith("lead-docs-") and n.endswith(".tar.gz") and not n.endswith(".gpg")]
-    assert plaintext_docs, f"docs plaintext tarball should linger on encrypt failure: {names}"
+    # INVERTED post-fix: docs plaintext never survives encrypt failure
+    assert not plaintext_docs, f"docs plaintext tarball must never survive encrypt failure: {names}"
+    assert not [n for n in names if n.startswith("lead-docs-") and n.endswith(".gpg")], f"partial docs .gpg must not survive: {names}"
 
 
 def test_leads_encrypt_failure_leaves_plaintext_gz(monkeypatch, tmp_path):
@@ -329,7 +337,9 @@ def test_leads_encrypt_failure_leaves_plaintext_gz(monkeypatch, tmp_path):
         bo.main()
     names = [p.name for p in paths["bkdir"].glob("*") if p.is_file()]
     plaintext = [n for n in names if n.startswith("leads-") and n.endswith(".db.gz") and not n.endswith(".gpg")]
-    assert plaintext, f"leads plaintext should linger on encrypt failure: {names}"
+    # INVERTED post-fix: leads plaintext never survives encrypt failure
+    assert not plaintext, f"leads plaintext must never survive encrypt failure: {names}"
+    assert not [n for n in names if n.startswith("leads-") and n.endswith(".gpg")], f"partial leads .gpg must not survive: {names}"
 
 
 # ---------- rotation / mixed states ----------

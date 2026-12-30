@@ -22,24 +22,36 @@ logger = logging.getLogger(__name__)
 
 def _passphrase() -> str:
     pw = os.environ.get("BACKUP_GPG_PASSPHRASE", "")
-    if pw:
-        return pw
+    if pw.strip():
+        return pw.strip()
     envf = Path.home() / "fmcsa.env"
     if envf.exists():
         for line in envf.read_text().splitlines():
             if line.startswith("BACKUP_GPG_PASSPHRASE"):
-                return line.split("=", 1)[1].strip().strip('"').strip("'")
+                v = line.split("=", 1)[1].strip().strip('"').strip("'").strip()
+                if v:
+                    return v
     return ""
 
 
 def _encrypt(path: Path, pw: str) -> Path:
     """AES256 symmetric-encrypt file in place via gpg; passphrase passed on fd 0
-    (never on the command line, so it cannot leak via process listings)."""
+    (never on the command line, so it cannot leak via process listings).
+    Fail-closed: if gpg fails or is missing, the plaintext source AND any partial
+    .gpg are removed — plaintext never survives at rest (round n4 probe finding)."""
     out = path.with_name(path.name + ".gpg")
-    subprocess.run(
-        ["gpg", "--batch", "--yes", "--symmetric", "--cipher-algo", "AES256",
-         "--passphrase-fd", "0", "--output", str(out), str(path)],
-        input=pw.encode(), check=True, capture_output=True)
+    try:
+        subprocess.run(
+            ["gpg", "--batch", "--yes", "--symmetric", "--cipher-algo", "AES256",
+             "--passphrase-fd", "0", "--output", str(out), str(path)],
+            input=pw.encode(), check=True, capture_output=True)
+    except Exception:
+        for victim in (path, out):
+            try:
+                victim.unlink()
+            except OSError:
+                pass
+        raise
     path.unlink()
     return out
 
@@ -100,8 +112,6 @@ def main() -> int:
         raw2.unlink()
         gz2 = _encrypt(gz2, pw)
         logger.info("registry backup (encrypted): %s (%s MB)", gz2.name, gz2.stat().st_size // 1024 // 1024)
-        for old2 in sorted(BKDIR.glob("leads-*.db.gz.gpg"))[:-4]:
-            old2.unlink()
 
     backups = sorted(BKDIR.glob("outreach-*.db.gz.gpg"))
     for old in backups[:-KEEP_LOCAL]:
@@ -113,6 +123,9 @@ def main() -> int:
     for old_docs in sorted(BKDIR.glob("lead-docs-*.tar.gz.gpg"))[:-KEEP_LOCAL]:
         old_docs.unlink()
         logger.info("rotated out: %s", old_docs.name)
+    for old2 in sorted(BKDIR.glob("leads-*.db.gz.gpg"))[:-4]:
+        old2.unlink()
+        logger.info("rotated out: %s", old2.name)
 
     try:
         import boto3

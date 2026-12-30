@@ -100,13 +100,14 @@ def test_whitespace_only_passphrase_accepted_currently(tmp_path, monkeypatch):
     # FINDING: whitespace-only passphrase is truthy and accepted (no strip/validation)
     mod, backup_dir = _base_env(tmp_path, monkeypatch)
     monkeypatch.setenv("BACKUP_GPG_PASSPHRASE", "   \n")
+    monkeypatch.setattr(mod.Path, "home", staticmethod(lambda: tmp_path / "nohome"))
     calls=[]
     monkeypatch.setattr(mod.subprocess, "run", _good_gpg_runner(calls))
     rc = mod.main()
-    assert rc == 1
-    assert list(backup_dir.glob("outreach-*.db.gz.gpg"))
-    # confirms weak passphrase accepted as-is
-    assert calls[0]["input"] == b"   \n"
+    # INVERTED post-fix: whitespace-only treated as missing -> fail-closed, gpg never runs
+    assert rc == 2
+    assert not list(backup_dir.glob("outreach-*.db.gz*"))
+    assert not calls
 
 def test_gpg_missing_leaves_plaintext_outreach_gz(tmp_path, monkeypatch):
     # FINDING: if gpg binary missing, subprocess.run raises before unlink -> plaintext .gz remains
@@ -117,7 +118,8 @@ def test_gpg_missing_leaves_plaintext_outreach_gz(tmp_path, monkeypatch):
     with pytest.raises(FileNotFoundError):
         mod.main()
     plaintext = list(backup_dir.glob("outreach-*.db.gz"))
-    assert plaintext, "plaintext gz left behind when gpg missing"
+    # INVERTED post-fix: plaintext AND partial .gpg are removed on failure
+    assert not plaintext, "plaintext gz must never survive gpg failure"
     assert not list(backup_dir.glob("*.gpg"))
 
 def test_gpg_failure_midstream_leaves_plaintext_outreach_gz(tmp_path, monkeypatch):
@@ -129,7 +131,9 @@ def test_gpg_failure_midstream_leaves_plaintext_outreach_gz(tmp_path, monkeypatc
     monkeypatch.setattr(mod.subprocess, "run", fail)
     with pytest.raises(subprocess.CalledProcessError):
         mod.main()
-    assert list(backup_dir.glob("outreach-*.db.gz")), "plaintext gz left behind on gpg failure"
+    # INVERTED post-fix: plaintext never survives gpg failure
+    assert not list(backup_dir.glob("outreach-*.db.gz")), "plaintext gz must never survive gpg failure"
+    assert not list(backup_dir.glob("outreach-*.gpg"))
 
 def test_gpg_failure_during_docs_leaves_plaintext_docs_tar(tmp_path, monkeypatch):
     # FINDING: outreach encrypted ok, then docs encrypt fails -> plaintext lead-docs tar remains
@@ -148,8 +152,9 @@ def test_gpg_failure_during_docs_leaves_plaintext_docs_tar(tmp_path, monkeypatch
         mod.main()
     assert list(backup_dir.glob("outreach-*.db.gz.gpg"))
     assert not list(backup_dir.glob("outreach-*.db.gz"))
-    # plaintext docs tar leaked
-    assert list(backup_dir.glob("lead-docs-*.tar.gz")), "plaintext docs tar leaked"
+    # INVERTED post-fix: docs plaintext and partial .gpg never survive
+    assert not list(backup_dir.glob("lead-docs-*.tar.gz")), "plaintext docs tar must never survive"
+    assert not list(backup_dir.glob("lead-docs-*.tar.gz.gpg")), "partial docs .gpg must not survive"
 
 def test_gpg_failure_during_leads_leaves_plaintext_leads_gz(tmp_path, monkeypatch):
     # FINDING: leads registry encrypt fails on Sunday -> plaintext leads .db.gz remains
@@ -164,7 +169,9 @@ def test_gpg_failure_during_leads_leaves_plaintext_leads_gz(tmp_path, monkeypatc
     monkeypatch.setattr(mod.subprocess, "run", selective)
     with pytest.raises(subprocess.CalledProcessError):
         mod.main()
-    assert list(backup_dir.glob("leads-*.db.gz")), "plaintext leads gz leaked"
+    # INVERTED post-fix: leads plaintext and partial .gpg never survive
+    assert not list(backup_dir.glob("leads-*.db.gz")), "plaintext leads gz must never survive"
+    assert not list(backup_dir.glob("leads-*.db.gz.gpg")), "partial leads .gpg must not survive"
 
 def test_passphrase_not_in_logs_or_exception_text(tmp_path, monkeypatch, caplog):
     secret = "SUPER_SECRET_PASSPHRASE_12345"
@@ -215,7 +222,8 @@ def test_leads_gpg_rotation_only_on_sunday(tmp_path, monkeypatch):
     for i in range(10):
         (backup_dir / f"leads-2026010{i}-000000.db.gz.gpg").write_bytes(b"x")
     mod.main()
-    assert len(list(backup_dir.glob("leads-*.db.gz.gpg"))) == 10
+    # INVERTED post-fix: leads rotation runs every day now, not just Sundays (keep 4)
+    assert len(list(backup_dir.glob("leads-*.db.gz.gpg"))) == 4
 
 def test_restore_integrity_gate_bypassable_by_semantically_wrong_db(tmp_path, monkeypatch):
     # FINDING: restore_test passes when PRAGMA integrity_check=ok and required table names exist,
