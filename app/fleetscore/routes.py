@@ -380,6 +380,7 @@ async def report_pdf(token: str = ""):
         started = time.time()
         pdf = await asyncio.get_event_loop().run_in_executor(None, _generate)
         record_metric("reports_generated")
+        record_metric("report_gen_ms_total", max(1, int((time.time() - started) * 1000)))
     except Exception:
         record_metric("report_failures")
         return JSONResponse({"error": "report generation failed — please retry"}, status_code=500)

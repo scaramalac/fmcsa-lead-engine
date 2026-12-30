@@ -809,3 +809,44 @@ def pdf_report_preview(request: Request):
     return Response(content=pdf, media_type="application/pdf",
                     headers={"Content-Disposition": 'inline; filename="report-preview.pdf"',
                              "Cache-Control": "no-store", "X-Robots-Tag": "noindex"})
+
+
+@router.get("/api/cyber2027/pdf-report-metrics")
+def pdf_report_metrics(request: Request):
+    """Privacy-conscious aggregate report analytics (spec section 8): day-bucketed
+    counters only — no domains, tokens, recipients or findings content. Operator-only."""
+    conn = _conn()
+    try:
+        c27.ensure_cyber2027_schema(conn)
+        cyber_workspace_id(conn)
+        _enforce(conn, request, "viewer")
+    finally:
+        conn.close()
+    import os, sqlite3 as _sq, time as _t
+    path = os.environ.get("SCORE_DB", "score.db")
+    out = {}
+    try:
+        mconn = _sq.connect(path, timeout=5)
+        try:
+            since = _t.strftime("%Y-%m-%d", _t.gmtime(_t.time() - 30 * 86400))
+            for day, metric, count in mconn.execute(
+                    "SELECT day, metric, count FROM report_metrics WHERE day >= ? ORDER BY day", (since,)):
+                out.setdefault(day, {})[metric] = count
+        finally:
+            mconn.close()
+    except Exception:
+        pass  # metrics table may not exist yet — empty is honest
+    days = sorted(out.keys())
+    totals = {}
+    for d in days:
+        for k, v in out[d].items():
+            totals[k] = totals.get(k, 0) + v
+    gen = totals.get("reports_generated", 0)
+    ms = totals.get("report_gen_ms_total", 0)
+    return {
+        "days": {d: out[d] for d in days},
+        "totals": totals,
+        "avg_generation_ms": round(ms / gen) if gen else None,
+        "cta_conversion": (round(totals.get("cta_clicks", 0) / totals["assessments_completed"], 3)
+                           if totals.get("assessments_completed") else None),
+    }
