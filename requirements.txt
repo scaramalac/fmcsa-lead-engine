@@ -9,3 +9,5 @@ pytest==9.2.0
 dnspython>=2.4
 reportlab==5.2.0
 pypdf==7.2.0  # test-only PDF parsing — validity, text extraction, font embedding checks
+segno==1.6.6
+pymupdf==2.3  # test-time PDF measurement/render verification (layout + visual QA lanes)
