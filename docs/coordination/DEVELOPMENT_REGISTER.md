@@ -90,7 +90,8 @@ Evidence-backed % per phase (integrator-assessed):
 1. deliverability placement ~28% inbox — domain reputation warming; mailbox-probe VPS option documented, needs Stan's AWS decision
 2. Postmaster zero-sync — needs Stan's OAuth re-consent (user action)
 3. census power_units self-reported noise — mitigated by driver-ratio plausibility filter in fill; inherent to source
-4. 2 uncertain queue rows in production — correct quarantine behavior, not a defect
+4. 6 uncertain queue rows in production — quarantined mid-handoff around deploy windows; awaiting Stan's reconcile-vs-accept decision
+5. classify_reply lock-contention 500s under concurrency — ACCEPTED RISK (2026-12-30): first-wins SQL protects correctness; failure mode is a retriable 500 on a low-frequency operator action. Not wrapped in db_write_retry because the function has non-atomic side effects (best-effort task insertion, background drafting) that make blind retries unsafe — correct quarantine behavior, not a defect
 
 ## Current production state (updated 2026-12-26 — 11 deploys this day, suite 1119 passed; see METRICS.md for the daily log)
 
