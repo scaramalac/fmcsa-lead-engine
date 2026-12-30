@@ -1504,7 +1504,7 @@ def business_day_bounds_utc(ref=None):
     return _fmt(start_local), _fmt(end_local)
 
 
-def parse_daily_limit(value, default: int = 20, ceiling: int = 2000) -> int:
+def parse_daily_limit(value, default: int = 20, ceiling: int = 20000) -> int:
     """P02 item 2: explicit zero means ZERO authorized sends — never silently promoted to a
     minimum or the default. Missing/empty/unreadable values keep the default. Semantics are
     identical for global settings, per-account limits, diagnostics, scheduling and reporting."""
@@ -2110,6 +2110,114 @@ def effective_daily_cap(account: dict[str, Any]) -> int:
     except Exception:
         days = 0
     return min(limit, 8 + max(0, days) * 4)
+
+
+def dynamic_intake_target(conn: sqlite3.Connection, settings: dict[str, str], total_cap: int, steps_depth: int) -> dict[str, int]:
+    """Capacity-fill intake controller (operator directive dec 30): the sending system
+    must run at FULL daily capacity every day. Follow-ups have absolute priority;
+    first-touch intake dynamically fills whatever capacity they leave over.
+
+    Control law — today's intake target is the minimum of three ceilings:
+      1. spare capacity today: effective daily capacity minus sends already gone out,
+         minus work already staged in the queue, minus follow-ups that come due by end
+         of today and are not yet staged (their priority reservation).
+      2. rolling weekly sustainability: trailing-7-day intake plus today must stay inside
+         the weekly budget 5*cap/(depth-1) — otherwise intake floods now and the
+         follow-up wave it generates starves behind capacity next week.
+      3. the operator's explicit auto_queue_daily setting.
+
+    Replaces the static weekday/weekend formula: when follow-up demand is low, intake
+    automatically rises toward capacity; when a big follow-up wave lands, intake
+    automatically steps aside — no operator intervention either direction."""
+    zero = {"target": 0, "capacity": 0, "spare": 0, "weekly_remaining": 0, "staged": 0, "due_unstaged": 0}
+    try:
+        limit = parse_daily_limit(settings.get("daily_limit"))
+        capacity = min(total_cap, limit) if total_cap > 0 and limit > 0 else 0
+    except Exception:
+        capacity = 0
+    if capacity <= 0:
+        return zero
+    today = date.today().isoformat()
+    try:
+        sent_today = int(conn.execute(
+            "SELECT count(*) FROM sent_messages WHERE status='sent' AND substr(created_at,1,10)=?",
+            (today,),
+        ).fetchone()[0] or 0)
+    except Exception:
+        sent_today = 0
+    try:
+        staged = int(conn.execute(
+            "SELECT count(*) FROM send_queue WHERE status IN ('pending','processing')"
+        ).fetchone()[0] or 0)
+    except Exception:
+        staged = 0
+    # follow-up priority reservation: leads/enrollments coming due by end of today
+    # that have no staged queue row yet — capacity must be held for them.
+    due_unstaged = 0
+    try:
+        r = conn.execute(
+            """
+            SELECT count(*) FROM outreach_leads ol
+            WHERE ol.sequence_id IS NOT NULL
+              AND ol.status IN ('queued','follow_up','positive')
+              AND coalesce(ol.next_follow_up, ?) <= ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM send_queue q WHERE q.dot_number=ol.dot_number
+                    AND q.status IN ('pending','processing'))
+            """,
+            (today, today),
+        ).fetchone()
+        due_unstaged += int(r[0] or 0) if r else 0
+    except Exception:
+        pass
+    try:
+        r = conn.execute(
+            """
+            SELECT count(*) FROM enrollments e
+            WHERE e.status='active'
+              AND e.sequence_id IS NOT NULL
+              AND coalesce(e.contact_email,'') != ''
+              AND coalesce(e.next_follow_up, ?) <= ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM outreach_leads ol WHERE ol.dot_number=e.dot_number)
+              AND NOT EXISTS (
+                  SELECT 1 FROM send_queue q WHERE q.enrollment_id=e.id
+                    AND q.status IN ('pending','processing'))
+            """,
+            (today, today),
+        ).fetchone()
+        due_unstaged += int(r[0] or 0) if r else 0
+    except Exception:
+        pass
+    spare = max(0, capacity - sent_today - staged - due_unstaged)
+    # rolling weekly sustainability: intake over trailing 7 days + today stays in budget
+    weekly_budget = int(5 * capacity / max(1, steps_depth - 1)) if capacity else 0
+    try:
+        trailing = int(conn.execute(
+            "SELECT count(*) FROM outreach_events WHERE event_type='auto_queued' AND created_at >= clockts('-7 days')"
+        ).fetchone()[0] or 0)
+    except Exception:
+        trailing = 0
+    weekly_remaining = max(0, weekly_budget - trailing)
+    try:
+        operator_cap = int(settings.get("auto_queue_daily") or 2000)
+    except Exception:
+        operator_cap = 2000
+    # no floor override: the weekly sustainability budget is a hard constraint — intake
+    # that violates it generates a follow-up wave next week the capacity cannot absorb,
+    # which is exactly the starvation spiral this controller exists to prevent.
+    target = min(spare, weekly_remaining, operator_cap)
+    return {
+        "target": max(0, int(target)),
+        "capacity": int(capacity),
+        "spare": int(spare),
+        "weekly_remaining": int(weekly_remaining),
+        "weekly_budget": int(weekly_budget),
+        "staged": int(staged),
+        "due_unstaged": int(due_unstaged),
+        "sent_today": int(sent_today),
+    }
+
 
 
 THROTTLE_ERROR_RE = re.compile(r"421|450|452|454|4\.7\.0|rate.?limit|too many (messages|mails|recipients|requests)|throttl|try again later|daily (sending )?quota|unusual (activity|traffic)|user-rate-limit|5\.4\.5|5\.7\.1.*(detector|unusual)|temporarily blocked", re.IGNORECASE)
@@ -6354,12 +6462,11 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
         # total weekly intake is unchanged-or-slightly-lower vs the old uniform math —
         # send volume is untouched (capacity-bound either way); what improves is that
         # sequences finish on time instead of starving behind an oversubscribed backlog.
-        weekly_budget = int(5 * total_cap / max(1, steps_depth - 1)) if total_cap else 0
-        wd_weight, we_weight = 0.745, 1.638  # 5*wd + 2*we = 7, ratio ~2.2
-        dow = date.today().weekday()
-        daily_share = weekly_budget * (we_weight if dow >= 5 else wd_weight) / 7.0
-        dynamic = max(30, int(daily_share))
-        target = max(1, min(dynamic, int(settings.get("auto_queue_daily") or 2000), 2000))
+        # capacity-fill controller (operator directive dec 30): dynamically sized so the
+        # system sends at full daily capacity — follow-ups reserve first, intake backfills
+        # the rest, rolling weekly budget prevents future starvation.
+        _fill = dynamic_intake_target(conn, settings, total_cap, steps_depth)
+        target = max(1, _fill["target"])
         today = date.today().isoformat()
         already = int(conn.execute("SELECT count(*) FROM outreach_events WHERE event_type='auto_queued' AND substr(created_at,1,10)=?", (today,)).fetchone()[0] or 0)
         remaining = target - already
@@ -11271,15 +11378,10 @@ def compute_allocation_plan(conn, settings, overrides: dict | None = None) -> di
         steps_depth = int(conn.execute("SELECT count(*) FROM sequence_steps WHERE sequence_id=?", (seq_row[0],)).fetchone()[0] or 7) if seq_row else 7
     except Exception:
         steps_depth = 7
-    weekly_budget = int(5 * total_cap / max(1, steps_depth - 1)) if total_cap else 0
-    wd_weight, we_weight = 0.745, 1.638
-    dow = date.today().weekday()
-    daily_share = weekly_budget * (we_weight if dow >= 5 else wd_weight) / 7.0
-    dynamic = max(30, int(daily_share))
-    # zero capacity means zero slots (spec 04): when senders exist but compute zero warmup
-    # capacity the floor still applies only to the dynamic intake sizing, never above the
-    # operator's explicit daily setting.
-    target = max(1, min(dynamic, int(settings.get("auto_queue_daily") or 2000), 2000))
+    # capacity-fill controller — the diagnostic must report the SAME number the
+    # enrollment path computes, never the old static formula.
+    _fill = dynamic_intake_target(conn, settings, total_cap, steps_depth)
+    target = max(1, _fill["target"])
     today = date.today().isoformat()
     try:
         already = int(conn.execute("SELECT count(*) FROM outreach_events WHERE event_type='auto_queued' AND substr(created_at,1,10)=?", (today,)).fetchone()[0] or 0)
