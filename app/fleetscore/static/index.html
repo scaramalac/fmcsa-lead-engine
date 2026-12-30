@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Free domain security score · Fleet cybersecurity</title>
+<link rel="stylesheet" href="/score/assets/score.css">
+<script defer src="/score/assets/score.js"></script></head><body>
+<header><div class="wrap row"><div class="brand"><svg width="34" height="36" viewBox="0 0 40 42" fill="none" aria-hidden="true"><path d="M20 2 36 8v11c0 10-8 16-16 21C12 35 4 29 4 19V8Z" stroke="#71e5c8" stroke-width="3"/><path d="M11 13h18M11 19h13M11 25h8" stroke="#71e5c8" stroke-width="3"/></svg> Fleet cybersecurity</div><a class="book" href="/book">Book a call →</a></div></header>
+<main class="wrap">
+<noscript>Please enable JavaScript for Cloudflare verification.</noscript>
+<!-- preview notice -->
+<div id="start">
+<div class="hero"><div class="caps">For motor carriers</div><h1>How well is your email domain protected?</h1>
+<p>Get a free score for six public policy signals and a report you can review with your IT team.</p></div>
+<div class="card">
+<div class="steps"><span><b>1</b> Domain</span><span><b>2</b> Verification</span><span><b>3</b> Report</span></div>
+<div class="startgrid">
+<form id="entry" autocomplete="off"><h2>Check your company domain</h2><p class="muted">No email address or signup required.</p>
+<label class="field" for="domain">Company domain</label><input id="domain" type="text" placeholder="yourcompany.com" spellcheck="false" required maxlength="251" inputmode="url" autocapitalize="off" autocomplete="off" aria-describedby="privacy">
+<label class="consent"><input type="checkbox" id="consent" required autocomplete="off"><span>I own this domain or have permission to check its public email and DNS policies.</span></label>
+<div id="widget"></div>
+<div id="notice" aria-live="polite">Confirm your authorization to begin Cloudflare verification.</div>
+<button id="retry" type="button" class="bare" hidden>Retry verification</button>
+<button type="submit" id="submit" class="cta" disabled>Get my free score →</button>
+<p id="privacy" class="micro">Cloudflare checks the request for abuse. After verification, the service asks Google Public DNS for policy records. Checking a domain does not subscribe you to marketing.</p>
+</form>
+<aside><div class="caps">What your report covers</div>
+<h2>Six checks. One action plan.</h2>
+<div class="feature"><b>01</b><div><strong>Sender identity</strong><p>SPF and DMARC help other mail systems evaluate email sent in your name.</p></div></div>
+<div class="feature"><b>02</b><div><strong>Domain policies</strong><p>DNSSEC and certificate issuance rules help your IT team review domain safeguards.</p></div></div>
+<div class="feature"><b>03</b><div><strong>Mail transport</strong><p>See whether your domain advertises a transport policy and a way to report delivery problems.</p></div></div>
+<div class="asideFoot">Private PDF &nbsp; · &nbsp; No passwords &nbsp; · &nbsp; No software</div>
+</aside></div></div>
+<section class="faq"><h2>Before you start</h2>
+<details><summary>What can the score tell me?</summary>It measures published policy indicators for your exact domain. It cannot establish whether your dispatch inbox is compromised or whether a provider correctly enforces a policy.</details>
+<details><summary>Does this test my systems?</summary>No. The service reads public records from a DNS resolver. It does not connect to your web servers, test credentials, perform penetration tests or access internal systems.</details>
+<details><summary>Who receives the report?</summary>Your browser builds the PDF when you request it. It isn’t sent to sales or a partner. The server uses short-lived verification records and retains a pseudonymous authorization receipt for up to 30 days, with cleanup on subsequent requests.</details>
+</section>
+</div>
+<section id="result" hidden>
+<div class="row title"><div><div class="caps">Domain security report</div><h1 id="resultDomain" tabindex="-1"></h1><p class="micro" id="stamp"></p></div>
+<div class="actions"><button id="download" class="cta">Download PDF ↓</button><button id="restart">Start over</button></div></div>
+<div class="card scorebox">
+<div class="overview"><div class="caps">Public policy score</div><div class="gauge"><svg viewBox="0 0 156 156" aria-hidden="true"><circle cx="78" cy="78" r="65" fill="none" stroke="#2c535e" stroke-width="11"/><circle cx="78" cy="78" r="65" fill="none" stroke="#76e4c6" stroke-width="11" pathLength="100" stroke-linecap="round" transform="rotate(-90 78 78)" id="ring"/></svg><div><strong id="score"></strong><small>out of 100</small></div></div>
+<div class="counters" id="stats"></div></div>
+<div class="signals"><h2>Points by policy</h2><div id="breakdown"></div><p class="micro">These weights reflect our method. The result is neither a breach probability nor a measure of your entire company.</p></div>
+</div>
+<div class="nextgrid"><section class="card next"><h2 id="nextHead">What to review first</h2><div id="nextList"></div></section>
+<section class="card call"><div class="caps">15-minute consultation</div><h2>Talk through the results with Stan</h2><p>Watch a short introduction before choosing a time. You decide whether to share your report.</p><a href="/book" class="book">Book a call →</a></section></div>
+<section class="faq"><h2>Evidence and scoring</h2><p class="muted">Expand each item for the scoring rule and a practical next step.</p><div id="evidence"></div>
+<h2 class="scopeTitle">Scope of this check</h2><div id="scopeList"></div>
+<p class="micro">Only public policy signals are checked. A separate authorized review is needed for anything marked unassessed. A high score does not guarantee security.</p></section>
+</section></main>
+<footer><div class="wrap row"><span>Fleet cybersecurity</span><span>Public policy check · Method 2.0</span></div></footer>
+</body></html>

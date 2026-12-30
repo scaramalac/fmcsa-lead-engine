@@ -650,7 +650,7 @@ CADENCE_LINE = ("You’ll receive four introductory emails from me. Two weeks af
 
 
 def render_message(content: dict[str, Any], subject_choice: int, is_first_intro: bool,
-                   postal_address: str, unsub_url: str) -> dict[str, str] | None:
+                   postal_address: str, unsub_url: str, cta_arm: str | None = None) -> dict[str, str] | None:
     """Render one message. Mandatory commercial elements must be VERIFIED present —
     missing postal or unsubscribe holds delivery (returns None), never prints brackets."""
     subjects = json.loads(content["subjects_json"]) if isinstance(content.get("subjects_json"), str) else content.get("subjects", [])
@@ -669,7 +669,13 @@ def render_message(content: dict[str, Any], subject_choice: int, is_first_intro:
     # system token with a real per-row signed token URL at dispatch time. what this
     # gate verifies is that unsub infrastructure is configured (non-empty evidence).
     footer_parts.append("To stop marketing emails from me, reply “stop” or use the unsubscribe link below.\n{{unsubscribe_url}}")
-    full = body.rstrip() + "\n\n" + SIGNATURE + "\n\n" + "\n\n".join(footer_parts)
+    # typed CTA link block: exactly once, immediately above the signature. the marker
+    # is resolved at the MIME boundary — stored copy never carries raw markup or URLs.
+    cta_line = ""
+    if cta_arm:
+        from app.cyber_cta import marker as _cta_marker
+        cta_line = _cta_marker(cta_arm) + "\n\n"
+    full = body.rstrip() + "\n\n" + cta_line + SIGNATURE + "\n\n" + "\n\n".join(footer_parts)
     if "[" in full and "]" in full:
         import re
         if re.search(r"\[(Valid sender postal address|Working unsubscribe link|[^\]]*placeholder[^\]]*)\]", full, re.I):
@@ -892,8 +898,16 @@ def reconcile_series(conn: sqlite3.Connection, series_row: sqlite3.Row, biz: sql
         unsub = (ur["value"] if ur else "").strip()
     except Exception:
         unsub = ""
+    cta_arm = ""
+    try:
+        from app.cyber_cta import cta_enabled as _cta_on
+        cr = conn.execute("SELECT value FROM settings WHERE key='cyber_cta_enabled'").fetchone()
+        if cr and _cta_on({"cyber_cta_enabled": cr["value"]}):
+            cta_arm = (biz["arm"] or "A").strip().upper()
+    except Exception:
+        cta_arm = ""
     rendered = render_message(content, subject_choice, is_first_intro=(kind == "intro" and n == 1),
-                              postal_address=postal, unsub_url=unsub)
+                              postal_address=postal, unsub_url=unsub, cta_arm=cta_arm or None)
     if rendered is None:
         trace["actions"].append("HELD: mandatory commercial elements missing (postal/unsubscribe) or copy invalid — live delivery held")
         return trace

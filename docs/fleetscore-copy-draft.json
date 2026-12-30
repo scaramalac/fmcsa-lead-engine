@@ -1,0 +1,64 @@
+{
+  "program_key": "freight_cybersecurity_2027_carriers_50_plus",
+  "status": "review_only",
+  "proposed_replacements": [
+    {
+      "id": "C1A",
+      "body": "On December 13, 2026, Mississippi’s transportation department reported a cybersecurity incident. The agency said it caught the attack early and its systems were operating.\n\nWho would notice a problem on a dispatch computer at 2 a.m.?\n\nI represent a cybersecurity team specializing in transportation and logistics. I can arrange a consultation and provide you with a customized proposal for protecting your business. Coverage can include 24/7 monitoring, email protection and incident response.\n\nUse your company domain to get a free score for six public email and domain settings.",
+      "subjects": [
+        "What a December cyber incident means for dispatch",
+        "Mississippi DOT’s December cybersecurity incident",
+        "Cybersecurity for dispatch after a DOT incident",
+        "Would dispatch spot a cyberattack after hours?"
+      ]
+    },
+    {
+      "id": "C1B",
+      "body": "A driver calls about a new delivery address. Your dispatcher finds the email in the sent folder but says nobody on shift sent it.\n\nWho can check the account while dispatch verifies the instructions with a trusted contact?\n\nI represent a cybersecurity team specializing in transportation and logistics. I can arrange a consultation and provide you with a customized proposal for protecting your business. Coverage can include 24/7 monitoring, email protection and incident response.\n\nSee which public email protections are published for your company domain. You only need the domain to get your score.",
+      "subjects": [
+        "Who handles a cyberattack on your night shift?",
+        "Dispatch cybersecurity while you sleep",
+        "If a dispatcher’s email gets hacked at 2 a.m.",
+        "Can your night shift spot a hacked inbox?"
+      ]
+    },
+    {
+      "id": "C4B",
+      "body": "Your fleet relies on email for delivery instructions and driver settlements. How do other mail systems know what to do with a message that only looks like it came from your company?\n\nEnter your company domain for a free score covering six public email and DNS settings. No signup or password is needed.\n\nI can review the report with you in 15 minutes and arrange a written proposal for ongoing coverage. You’d contract directly with the service provider.",
+      "subjects": [
+        "A free cybersecurity score for your trucking business",
+        "How does your fleet’s email security measure up?",
+        "Cybersecurity before the next dispatch shift",
+        "Could someone impersonate your dispatch domain?"
+      ]
+    },
+    {
+      "id": "M03A",
+      "body": "A customer receives a payment request that appears to come from your company. What helps their email system recognize an impersonation attempt?\n\nYour free domain score checks six public policy signals, including how your domain identifies permitted senders. It can’t tell whether an inbox has been hacked.",
+      "subjects": [
+        "A free cybersecurity score for your domain"
+      ]
+    },
+    {
+      "id": "M03B",
+      "body": "Who checks the settings that help other mail systems recognize your company’s email?\n\nEnter your company domain to see its public email and DNS policy score. You can download the PDF to discuss with your IT team.",
+      "subjects": [
+        "Could a fake email look like it came from you?"
+      ]
+    },
+    {
+      "id": "C1A_EVERGREEN",
+      "body": "A dispatcher’s computer starts behaving strangely while three drivers are waiting on instructions. Who checks the computer, and who makes sure the drivers get trusted updates?\n\nI represent a cybersecurity team specializing in transportation and logistics. I can arrange a consultation and provide you with a customized proposal for protecting your business. Coverage can include 24/7 monitoring, email protection and incident response.\n\nYou can start with a free score for the domain your dispatch team uses for email.",
+      "subjects": [
+        "Who notices a cyberattack while dispatch is busy?"
+      ]
+    },
+    {
+      "id": "SCORE",
+      "body": "Here’s the free domain security score you requested. Enter the company domain you manage to see the results of six public policy checks. You can download a PDF without signing up.\n\nI can review the findings with you in a 15-minute call and arrange a proposal for ongoing protection.",
+      "subjects": [
+        "Your free domain security score"
+      ]
+    }
+  ]
+}
