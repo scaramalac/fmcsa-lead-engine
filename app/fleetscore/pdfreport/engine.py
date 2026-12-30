@@ -122,7 +122,7 @@ def _footer_header(canv, doc, confidential_text, branding, compact=False):
     """Professional header/footer on every content page: brand, confidential, page number."""
     canv.saveState()
     if doc.page > 1:
-        header_h = 22 if compact else 30
+        header_h = 48
         canv.setFillColor(NAVY)
         canv.rect(0, PAGE_H - header_h, PAGE_W, header_h, fill=1, stroke=0)
         canv.setFillColor(WHITE)
@@ -130,10 +130,10 @@ def _footer_header(canv, doc, confidential_text, branding, compact=False):
         rt = branding.get("report_title", "Cybersecurity Assessment Report")
         while len(rt) > 8 and stringWidth(rt + " ", FONT_BOLD, 7.8 if compact else 8.5) > CONTENT_WIDTH - 110:
             rt = rt[:-2]
-        canv.drawString(PAGE_MARGIN, PAGE_H - (14 if compact else 19), rt)
+        canv.drawString(PAGE_MARGIN, PAGE_H - 44, rt)
         canv.setFont(FONT, 7 if compact else 8)
-        canv.drawRightString(PAGE_W - PAGE_MARGIN, PAGE_H - (14 if compact else 19), "CONFIDENTIAL")
-    footer_y = 16 if compact else 22
+        canv.drawRightString(PAGE_W - PAGE_MARGIN, PAGE_H - 44, "CONFIDENTIAL")
+    footer_y = 39
     canv.setFillColor(LINE)
     canv.rect(0, footer_y + 10, PAGE_W, 0.7, fill=1, stroke=0)
     canv.setFillColor(SLATE)
@@ -210,13 +210,13 @@ def build_report(snapshot: dict, branding: dict | None = None, template: str = "
 
     top_margin = 40 if compact else 48
     bottom_margin = 40 if compact else 48
-    frame_h = PAGE_H - 44 - top_margin if not compact else PAGE_H - 36 - top_margin
+    frame_h = PAGE_H - 110
     doc = BaseDocTemplate(buf, pagesize=letter, leftMargin=PAGE_MARGIN, rightMargin=PAGE_MARGIN,
                           topMargin=top_margin, bottomMargin=bottom_margin, title="%s — %s" % (report_title, domain),
                           author="%s, %s" % (advisor_name, advisor_title),
                           subject="Public email and DNS policy assessment",
                           creator="FleetScore reporting engine 1.0")
-    frame = Frame(PAGE_MARGIN, 36 if compact else 44, CONTENT_WIDTH, frame_h, id="main", leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
+    frame = Frame(PAGE_MARGIN, 54, CONTENT_WIDTH, frame_h, id="main", leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
     cover_frame = Frame(0, 0, PAGE_W, PAGE_H, id="cover", leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
 
     def on_page(canv, d):
@@ -360,11 +360,11 @@ def _cover_page(snapshot, score, grade, report_id, generated, report_title, bran
                 ty -= 19
             c.setFillColor(TEAL_LIGHT)
             c.setFont(FONT_BOLD, 9)
-            c.drawString(PAGE_MARGIN, 60, "CONFIDENTIAL")
+            c.drawString(PAGE_MARGIN, 72, "CONFIDENTIAL")
             c.setFillColor(Color(1, 1, 1, alpha=0.75))
             c.setFont(FONT, 8)
-            c.drawString(PAGE_MARGIN, 46, "Prepared for the authorized requester of this domain. Not a comprehensive audit,")
-            c.drawString(PAGE_MARGIN, 35, "penetration test, certification or guarantee of security. See Methodology and Limitations.")
+            c.drawString(PAGE_MARGIN, 58, "Prepared for the authorized requester of this domain. Not a comprehensive audit,")
+            c.drawString(PAGE_MARGIN, 47, "penetration test, certification or guarantee of security. See Methodology and Limitations.")
             c.restoreState()
 
     return [CoverPage()]
@@ -756,7 +756,7 @@ def _consultation(st, advisor_name, advisor_title, booking_url, score_url, phone
         def __init__(self):
             super().__init__()
             self.width = CONTENT_WIDTH
-            self.height = PAGE_H - 44 - 48  # exact main-frame height
+            self.height = PAGE_H - 110  # exact main-frame height
 
         def wrap(self, aw, ah):
             return self.width, self.height
