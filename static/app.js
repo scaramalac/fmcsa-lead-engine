@@ -2756,7 +2756,13 @@ async function loadDashboard() {
     const dueTasks = (tasks.rows || []).filter(t => !t.due_date || t.due_date <= new Date().toISOString().slice(0, 10));
     const newInbound = (inbound.rows || []).filter(r => r.status === 'new');
     const period = ($('dashPeriod') && $('dashPeriod').value) || 'today';
-    const ps = await fetchJson('/api/ses/period-stats?period=' + period).catch(() => null);
+    let psUrl = '/api/ses/period-stats?period=' + period;
+    if (period === 'custom') {
+      const cs = ($('dashCustomStart') && $('dashCustomStart').value) || '';
+      const ce = ($('dashCustomEnd') && $('dashCustomEnd').value) || '';
+      if (cs && ce) psUrl += '&start=' + cs + '&end=' + ce;
+    }
+    const ps = await fetchJson(psUrl).catch(() => null);
     loadSendHealth().catch(() => {});
     loadPerfPanel(); loadTimingPanel().catch(() => {});
     const dv = $('dashboardView');
@@ -2784,7 +2790,7 @@ async function loadDashboard() {
         }
       }
     }
-    const labels = {today: 'sent today', week: 'sent this week', month: 'sent this month', all: 'sent all time'};
+    const labels = {today: 'sent today', yesterday: 'sent yesterday', last7: 'sent last 7 days', last30: 'sent last 30 days', week: 'sent this week', month: 'sent this month', all: 'sent all time', custom: 'sent in range'};
     const stats = [
       [unclassified.length, 'replies to classify', unclassified.length ? 'warn' : '', 'inboxView'],
       [ps ? ps.positive : 0, 'positive replies', (ps && ps.positive) ? 'good' : '', 'inboxView'],
@@ -3728,7 +3734,13 @@ window._wsDuplicateCampaign = async function(id) {
   $('templateSubject')?.addEventListener('input', () => runSpamCheck());
   $('saveFilterBtn')?.addEventListener('click', saveCurrentFilter);
   $('replyFilter')?.addEventListener('change', () => loadSesReplies().catch(() => {}));
-  $('dashPeriod')?.addEventListener('change', () => loadDashboard().catch(() => {}));
+  $('dashPeriod')?.addEventListener('change', () => {
+    const cr = $('dashCustomRange');
+    if (cr) cr.style.display = ($('dashPeriod').value === 'custom') ? 'inline-flex' : 'none';
+    loadDashboard().catch(() => {});
+  });
+  $('dashCustomStart')?.addEventListener('change', () => loadDashboard().catch(() => {}));
+  $('dashCustomEnd')?.addEventListener('change', () => loadDashboard().catch(() => {}));
   $('reloadPipelineBtn')?.addEventListener('click', () => loadPipeline().catch(e => showToast(e.message)));
   $('reloadDealsBtn')?.addEventListener('click', () => loadDeals().catch(e => showToast(e.message)));
   $('tagFilter')?.addEventListener('change', () => loadOutreachQueue().catch(() => {}));
@@ -4831,7 +4843,7 @@ async function loadStatusAnalytics() {
   const host = $('statusAnalytics');
   if (!host) return;
   try {
-    const apDays = {today: 1, last7: 7, week: 7, month: 31, all: 3650}[($('anaPeriod') && $('anaPeriod').value) || 'all'] || 30;
+    const apDays = {today: 1, yesterday: 1, last7: 7, last30: 30, week: 7, month: 31, all: 3650}[($('anaPeriod') && $('anaPeriod').value) || 'all'] || 30;
     const d = await fetchJson('/api/ses/analytics-by-status?days=' + apDays);
     if (!d.rows || !d.rows.length) { host.innerHTML = '<div class="empty">No sends in the last 30 days yet.</div>'; return; }
     host.innerHTML = '<table class="data-table"><thead><tr><th>Status</th><th>Sends</th><th>Bounces</th><th>Complaints</th><th>Replies</th><th>Positive</th><th>Pos/100</th><th>Bounce %</th><th>Reply %</th></tr></thead><tbody>' +

@@ -10072,6 +10072,8 @@ def _period_since(period: str) -> str:
         return (date.today() - timedelta(days=1)).isoformat() + "T00:00:00Z"
     if period == "last7":
         return (date.today() - timedelta(days=7)).isoformat() + "T00:00:00Z"
+    if period == "last30":
+        return (date.today() - timedelta(days=30)).isoformat() + "T00:00:00Z"
     if period == "week":
         return (date.today() - timedelta(days=date.today().weekday())).isoformat() + "T00:00:00Z"
     if period == "month":
@@ -12349,7 +12351,7 @@ def workspace_replies_scope(conn: sqlite3.Connection, workspace_param: str, colu
     return f" AND lower({column}) IN ({ph})", emails
 
 @router.get("/api/ses/period-stats")
-def period_stats(period: str = "today", workspace: str = "", campaign: str = ""):
+def period_stats(period: str = "today", workspace: str = "", campaign: str = "", start: str = "", end: str = ""):
     conn = connect()
     try:
         if os.path.exists(_fmcsa_path_str()):
@@ -12368,6 +12370,22 @@ def period_stats(period: str = "today", workspace: str = "", campaign: str = "")
         elif period == "last7":
             since = ct_midnight(date.today() - timedelta(days=7))
             until = None
+        elif period == "last30":
+            since = ct_midnight(date.today() - timedelta(days=30))
+            until = None
+        elif period == "custom":
+            # explicit operator-chosen inclusive date range; malformed input falls
+            # back to today rather than erroring the whole panel
+            try:
+                d0 = date.fromisoformat(start[:10])
+                d1 = date.fromisoformat(end[:10])
+                if d1 < d0:
+                    d0, d1 = d1, d0
+                since = ct_midnight(d0)
+                until = ct_midnight(d1 + timedelta(days=1))
+            except Exception:
+                since = ct_midnight(date.today())
+                until = None
         elif period == "week":
             since = ct_midnight(date.today() - timedelta(days=date.today().weekday()))
             until = None
