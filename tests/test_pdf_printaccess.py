@@ -98,8 +98,10 @@ def test_project_fonts_embedded_dejavu():
     assert any("DejaVu" in b or "DVS" in b for b in embedded), f"expected embedded DejaVu/DVS fonts, got: {embedded}"
 
 
-@pytest.mark.xfail(strict=True, reason="engine.py/theme.py register DejaVu but PDF also references unembedded base-14 /Helvetica (font inspection shows /Helvetica without FontFile/FontFile2/FontFile3)")
 def test_all_fonts_embedded_including_base14():
+    """Regression: was OC-15's defect (unembedded base-14 Helvetica on every page).
+    Fixed by aliasing Helvetica metrics to embedded DejaVu in theme.register_fonts —
+    this now passes permanently and guards the fix."""
     r = _reader()
     missing = []
     for font in _iter_font_dicts(r):

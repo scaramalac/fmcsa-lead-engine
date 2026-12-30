@@ -47,6 +47,18 @@ def _progress(client, sid, ranges, ended):
     return client.post("/book/api/progress", json={"session": sid, "ranges": ranges, "ended": ended})
 
 
+def _backdate(sid, seconds=3600):
+    """Simulate elapsed wall-clock playback time (integrator update for the pacing
+    hardening, PR after OC-6): honest viewers always have elapsed >= duration, so
+    completion-path tests backdate session creation. Instant-completion attempts
+    are a separate, explicitly-tested attack path."""
+    import os, sqlite3
+    conn = sqlite3.connect(os.environ["SCORE_DB"], timeout=10)
+    conn.execute("UPDATE book_session SET created = created - ? WHERE id=?", (seconds, sid))
+    conn.commit()
+    conn.close()
+
+
 # ---------------- seek manipulation (jump to end) ----------------
 
 def test_seek_jump_to_end_only_denied(env):
@@ -102,32 +114,41 @@ def test_replay_overlapping_ranges_merge_not_double_count(env):
 
 # ---------------- fabricated coverage events ----------------
 
-def test_fabricated_full_coverage_single_post_unlocks_without_real_playback(env):
-    """BYPASS (documented): server accepts client-reported ranges with no playback proof.
-    A scripted client can POST a full contiguous range + ended=True and receive an
-    authorization without ever playing media. The server verifies range arithmetic only,
-    not actual media playback/clock time. See n1-videogate-OC-6.md."""
+def test_instant_fabricated_coverage_blocked_by_wallclock_pacing(env):
+    """FIXED (was OC-6 HIGH bypass): instant fabrication is now denied — completion
+    requires elapsed wall-clock >= 80% of duration. RESIDUAL (inherent): a script that
+    waits out the wall clock can still fabricate coverage, because client-reported
+    ranges are unprovable server-side; pacing scales the cost of farming linearly.
+    See n1-videogate-OC-6.md and the pacing fix PR."""
     sid = _session(env)
-    # no media playback occurs - we just assert the API accepts fabricated ranges
     r = _progress(env, sid, [[0.0, DURATION]], ended=True)
     assert r.status_code == 200
     body = r.json()
-    # Current behavior: this IS accepted (arithmetic-complete). This is the bypass.
-    assert body.get("complete") is True
-    assert isinstance(body.get("authorization"), str)
+    assert body.get("complete") is False
+    assert "authorization" not in body
+    # residual documented: with simulated elapsed time the fabrication still passes —
+    # this pins the inherent limit honestly rather than pretending it is solved
+    _backdate(sid)
+    r2 = _progress(env, sid, [[0.0, DURATION]], ended=True)
+    assert r2.json().get("complete") is True
 
 
-def test_fabricated_chunked_coverage_unlocks_without_real_playback(env):
-    """BYPASS (documented): fabricated contiguous chunks, no playback, still unlocks."""
+def test_fabricated_chunked_coverage_instant_denied_elapsed_residual(env):
+    """Instant chunked fabrication denied by pacing; after simulated wall-clock
+    elapsed it passes — the documented inherent residual of client-reported coverage."""
     sid = _session(env)
     r = _progress(env, sid, [[0.0, 10.0], [10.0, 20.0]], ended=True)
-    assert r.json().get("complete") is True
-    assert r.json().get("authorization")
+    assert r.json().get("complete") is False
+    _backdate(sid)
+    r2 = _progress(env, sid, [[0.0, 10.0], [10.0, 20.0]], ended=True)
+    assert r2.json().get("complete") is True
+    assert r2.json().get("authorization")
 
 
 def test_fabricated_coverage_then_auth_grants_slots_endpoint(env):
     """BYPASS impact: fabricated authorization is accepted by gated endpoints."""
     sid = _session(env)
+    _backdate(sid)
     token = _progress(env, sid, [[0.0, DURATION]], ended=True).json()["authorization"]
     r = env.post("/book/api/slots", json={"authorization": token, "timezone": "America/Chicago"})
     # 503 = provider-not-configured honest response, but NOT 403 (auth was accepted)
@@ -155,6 +176,7 @@ def test_fabricated_out_of_bounds_range_rejected(env):
 def test_boundary_start_just_inside_epsilon_accepted(env):
     """Start at COVERAGE_EPS (0.25) is the acceptance boundary."""
     sid = _session(env)
+    _backdate(sid)
     r = _progress(env, sid, [[0.25, DURATION]], ended=True)
     assert r.json().get("complete") is True
 
@@ -170,6 +192,7 @@ def test_boundary_start_just_outside_epsilon_denied(env):
 def test_boundary_end_just_inside_tolerance_accepted(env):
     """End at duration-END_TOLERANCE (18.5) is the acceptance boundary."""
     sid = _session(env)
+    _backdate(sid)
     r = _progress(env, sid, [[0.0, DURATION - 1.5]], ended=True)
     assert r.json().get("complete") is True
 
@@ -215,6 +238,7 @@ def test_session_splitting_auth_from_one_session_not_transferable_to_other(env):
     B remains incomplete regardless."""
     a = _session(env)
     b = _session(env)
+    _backdate(a)
     token_a = _progress(env, a, [[0.0, DURATION]], ended=True).json()["authorization"]
     assert token_a
     # session B still incomplete
@@ -241,6 +265,7 @@ def test_concurrent_sessions_same_viewer_each_independent(env):
     completing one does not complete others."""
     sessions = [_session(env) for _ in range(3)]
     # complete only the middle one
+    _backdate(sessions[1])
     r_mid = _progress(env, sessions[1], [[0.0, DURATION]], ended=True)
     assert r_mid.json().get("complete") is True
     # others remain incomplete
@@ -256,6 +281,7 @@ def test_concurrent_sessions_same_viewer_can_farm_multiple_auths(env):
     tokens = []
     for _ in range(3):
         sid = _session(env)
+        _backdate(sid)
         tok = _progress(env, sid, [[0.0, DURATION]], ended=True).json().get("authorization")
         tokens.append(tok)
     assert len(tokens) == 3
