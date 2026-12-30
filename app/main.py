@@ -65,13 +65,25 @@ async def no_cache_static(request, call_next):
     p = request.url.path
     if p == "/" or p.startswith("/static") or p.endswith(".html"):
         response.headers["Cache-Control"] = "no-cache, must-revalidate"
-    response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    if p == "/score" or p.startswith("/score/") or p == "/book" or p.startswith("/book/"):
+        # the fleetscore kit routes set their own strict CSP per response — the outer
+        # policy must not clobber it
+        pass
+    else:
+        response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
     return response
 app.include_router(outreach_router)
 app.include_router(ses_router)
 from app.onboarding_api import router as onboarding_router
 app.include_router(onboarding_router)
+try:
+    from app.fleetscore.routes import router as score_router
+    app.include_router(score_router)
+    from app.fleetscore.booking import router as book_router
+    app.include_router(book_router)
+except Exception as _score_exc:
+    print("score api load error:", _score_exc, flush=True)
 
 ALLOWED_ORIGIN_SUFFIXES = ("truck-provider.com", "localhost", "127.0.0.1")
 

@@ -489,10 +489,14 @@ def mail_client(settings: dict[str, str]):
     return ses_client(settings)
 
 
-def rewrite_links_for_click_tracking(html_body: str, click_base: str, skip_url: str = "") -> str:
+def rewrite_links_for_click_tracking(html_body: str, click_base: str, skip_url: str = "", skip_prefixes: tuple[str, ...] = ()) -> str:
     def rewrite(match: re.Match) -> str:
         url = match.group(2)
         if not url.startswith("http") or (skip_url and url.startswith(skip_url.rsplit("/api/", 1)[0]) and "/api/unsub/" in url):
+            return match.group(0)
+        # typed program links (score/book) are excluded from generic click tracking —
+        # direct stable destinations, no wrapping, no redirection through another site
+        if any(url.startswith(p) for p in skip_prefixes if p):
             return match.group(0)
         encoded = base64.urlsafe_b64encode(url.encode()).decode().rstrip("=")
         return f'{match.group(1)}href="{click_base}?u={encoded}"'
@@ -1024,12 +1028,20 @@ def send_email(client, settings: dict[str, str], recipient: str, subject: str, b
             _postal_ovr = ""
             _sig_ovr = ""
     body = apply_compliance_footer(body, settings, unsubscribe_url, _postal_ovr, _sig_ovr)
+    # typed CTA link block (cyber program): plaintext carries the reply-instruction
+    # fallback — never a raw sales URL. if the marker is present but the approved
+    # first-party origin is unconfigured/invalid the HTML resolution below raises
+    # CtaHold BEFORE anything transmits — a hold, never a degraded send.
+    from app.cyber_cta import plaintext_with_cta, resolve_cta_in_html, approved_origin as _cta_origin
+    body_with_markers = body
+    body = plaintext_with_cta(body)
     # HTML part shows a clean linked "Unsubscribe" instead of the raw URL line;
     # the plain-text part keeps the bare URL (plaintext can't hyperlink).
-    body_for_html = body
+    body_for_html = body_with_markers
     if unsubscribe_url:
         body_for_html = body_for_html.replace("\n\nUnsubscribe: " + unsubscribe_url, "").replace("Unsubscribe: " + unsubscribe_url, "")
     html_body = "<html><body>" + html.escape(body_for_html).replace("\n", "<br>") + "</body></html>"
+    html_body = resolve_cta_in_html(html_body, "A", settings)
     if unsubscribe_url:
         # any unsubscribe URL embedded in the template body ("unsubscribe here: <url>")
         # must render as a linked word, never a raw URL. this replacement MUST run
@@ -1047,7 +1059,9 @@ def send_email(client, settings: dict[str, str], recipient: str, subject: str, b
         pixel = html.escape(tracking_pixel_url, quote=True)
         html_body = html_body.replace("</body></html>", f'<img src="{pixel}" width="1" height="1" alt="" style="display:none;border:0;" /></body></html>')
     if click_base:
-        html_body = rewrite_links_for_click_tracking(html_body, click_base, unsubscribe_url)
+        _cta_o = _cta_origin(settings) or ""
+        _cta_skips = (_cta_o + "/score", _cta_o + "/book") if _cta_o else ()
+        html_body = rewrite_links_for_click_tracking(html_body, click_base, unsubscribe_url, skip_prefixes=_cta_skips)
     provider = email_provider(settings)
     acct_provider = ((account or {}).get("provider") or "").strip().lower()
     use_ses = acct_provider == "ses" or (not account and provider not in {"gmail", "google", "google_workspace", "workspace"})

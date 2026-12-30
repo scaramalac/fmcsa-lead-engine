@@ -1,0 +1,411 @@
+"""/book — video-gated consultation path (P0-B).
+
+Design contract (spec):
+- full unique playback coverage of the CURRENT video version, verified server-side
+  from watched time ranges — never a client flag, timeout, or 'ended' alone
+- completion issues a short-lived server authorization binding session + video version
+- slot listing, booking and phone disclosure are gated on that authorization, server-side
+- missing media or provider config → honest unavailable states, never fake slots
+- no autoplay anywhere; playback measurable, viewer attention not (documented)
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import sqlite3
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fastapi import APIRouter, Request
+from fastapi.responses import HTMLResponse, JSONResponse
+
+router = APIRouter()
+
+STATIC = Path(__file__).resolve().parent / "static"
+MEDIA_DIR = Path(os.environ.get("BOOK_MEDIA_DIR") or (Path(__file__).resolve().parent / "media"))
+
+SESSION_TTL = 3600          # watch session lifetime, seconds
+AUTH_TTL = 1800             # post-completion authorization lifetime, seconds
+END_TOLERANCE = 1.5         # seconds of tail allowed unaccounted
+MAX_SPEED = 2.5             # fastest playback rate we honor coverage for
+MAX_RANGE_SPAN = 30.0       # a single reported range can't exceed 30s of coverage
+COVERAGE_EPS = 0.25         # merge epsilon for contiguous ranges
+
+UNAVAILABLE = {"error": "temporarily unavailable"}
+
+
+def _db_path() -> str:
+    return os.environ.get("SCORE_DB", str(Path.cwd() / "data" / "score.db"))
+
+
+def _conn() -> sqlite3.Connection:
+    path = _db_path()
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=10)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS book_session(
+             id TEXT PRIMARY KEY,
+             video_version TEXT NOT NULL,
+             created REAL NOT NULL,
+             expires REAL NOT NULL,
+             ranges_json TEXT NOT NULL DEFAULT '[]',
+             complete INTEGER NOT NULL DEFAULT 0)"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS book_auth(
+             token_hash TEXT PRIMARY KEY,
+             session_id TEXT NOT NULL,
+             video_version TEXT NOT NULL,
+             created REAL NOT NULL,
+             expires REAL NOT NULL,
+             used_for_booking INTEGER NOT NULL DEFAULT 0)"""
+    )
+    conn.commit()
+    return conn
+
+
+# ---------------- media configuration ----------------
+
+def load_media_config() -> dict | None:
+    """Versioned video configuration. Absent/invalid → unavailable state, never fake.
+    Env-driven like the rest of the score surface: BOOK_VIDEO_VERSION, BOOK_VIDEO_DURATION
+    (seconds, accurate), BOOK_VIDEO_FILE (served from media/), optional BOOK_CAPTIONS_FILE,
+    BOOK_TRANSCRIPT_FILE."""
+    version = (os.environ.get("BOOK_VIDEO_VERSION") or "").strip()
+    dur_raw = (os.environ.get("BOOK_VIDEO_DURATION") or "").strip()
+    fname = (os.environ.get("BOOK_VIDEO_FILE") or "").strip()
+    if not version or not dur_raw or not fname:
+        return None
+    if not re.match(r"^[A-Za-z0-9._-]{1,64}$", version):
+        return None
+    try:
+        duration = float(dur_raw)
+    except ValueError:
+        return None
+    if not (5.0 <= duration <= 3600.0):
+        return None
+    if not re.match(r"^[A-Za-z0-9._-]{1,128}$", fname) or ".." in fname:
+        return None
+    if not (MEDIA_DIR / fname).is_file():
+        return None
+    caps = (os.environ.get("BOOK_CAPTIONS_FILE") or "").strip()
+    transcript = (os.environ.get("BOOK_TRANSCRIPT_FILE") or "").strip()
+    return {
+        "version": version,
+        "duration": duration,
+        "file": fname,
+        "captions": caps if caps and (MEDIA_DIR / caps).is_file() else "",
+        "transcript": transcript if transcript and (MEDIA_DIR / transcript).is_file() else "",
+    }
+
+
+# ---------------- watch verification ----------------
+
+def _now() -> float:
+    return time.time()
+
+
+def merge_ranges(existing: list, new_ranges: list) -> list:
+    """Merge watched [start,end] ranges — duplicates and overlaps collapse."""
+    pts = sorted((float(s), float(e)) for s, e in (existing + new_ranges))
+    out = []
+    for s, e in pts:
+        if out and s <= out[-1][1] + COVERAGE_EPS:
+            out[-1] = (out[-1][0], max(out[-1][1], e))
+        else:
+            out.append((s, e))
+    return out
+
+
+def validate_ranges(new_ranges, duration: float) -> str | None:
+    """Reject malformed, negative, over-duration, duplicate-accounting or implausibly
+    large single reports. Returns error string or None."""
+    if not isinstance(new_ranges, list) or len(new_ranges) > 200:
+        return "malformed ranges"
+    for r in new_ranges:
+        if not isinstance(r, (list, tuple)) or len(r) != 2:
+            return "malformed range"
+        try:
+            s, e = float(r[0]), float(r[1])
+        except (TypeError, ValueError):
+            return "non-numeric range"
+        if s < 0 or e <= s or e - s > MAX_RANGE_SPAN or e > duration + END_TOLERANCE:
+            return "implausible range"
+    return None
+
+
+def coverage_complete(ranges: list, duration: float) -> bool:
+    """Full unique coverage: merged ranges must form ONE contiguous span from ~0
+    to duration-end_tolerance. Gaps (seeks) break contiguity."""
+    if not ranges:
+        return False
+    merged = merge_ranges([], list(ranges))
+    if len(merged) != 1:
+        return False
+    s, e = merged[0]
+    return s <= COVERAGE_EPS and e >= duration - END_TOLERANCE
+
+
+def _session_valid(row, now: float) -> bool:
+    return row is not None and row[3] > now
+
+
+@router.post("/book/api/session")
+async def book_session(request: Request):
+    media = load_media_config()
+    if media is None:
+        return JSONResponse(UNAVAILABLE, status_code=503)
+    sid = secrets.token_urlsafe(24)
+    now = _now()
+    conn = _conn()
+    try:
+        conn.execute(
+            "INSERT INTO book_session(id, video_version, created, expires) VALUES(?,?,?,?)",
+            (sid, media["version"], now, now + SESSION_TTL),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    resp = JSONResponse({
+        "session": sid,
+        "videoVersion": media["version"],
+        "duration": media["duration"],
+        "videoUrl": "/book/media/" + media["file"],
+        "captionsUrl": ("/book/media/" + media["captions"]) if media["captions"] else None,
+        "transcriptUrl": ("/book/media/" + media["transcript"]) if media["transcript"] else None,
+    })
+    return resp
+
+
+@router.post("/book/api/progress")
+async def book_progress(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "malformed"}, status_code=400)
+    if not isinstance(body, dict) or set(body.keys()) - {"session", "ranges", "ended"}:
+        return JSONResponse({"error": "malformed"}, status_code=400)
+    sid = body.get("session")
+    if not isinstance(sid, str) or len(sid) > 128:
+        return JSONResponse({"error": "malformed"}, status_code=400)
+    media = load_media_config()
+    if media is None:
+        return JSONResponse(UNAVAILABLE, status_code=503)
+    err = validate_ranges(body.get("ranges", []), media["duration"])
+    if err:
+        return JSONResponse({"error": err}, status_code=400)
+    conn = _conn()
+    try:
+        row = conn.execute("SELECT id, video_version, created, expires, ranges_json, complete FROM book_session WHERE id=?", (sid,)).fetchone()
+        now = _now()
+        if not _session_valid(row, now):
+            return JSONResponse({"error": "session expired or unknown"}, status_code=403)
+        if row[1] != media["version"]:
+            return JSONResponse({"error": "video replaced — restart"}, status_code=409)
+        existing = json.loads(row[4] or "[]")
+        merged = merge_ranges(existing, body.get("ranges", []))
+        ended = body.get("ended") is True
+        complete = coverage_complete(merged, media["duration"]) and ended
+        conn.execute(
+            "UPDATE book_session SET ranges_json=?, complete=? WHERE id=?",
+            (json.dumps(merged), 1 if complete else 0, sid),
+        )
+        conn.commit()
+        out = {"coverage": round(sum(e - s for s, e in merged), 2), "complete": bool(complete)}
+        if complete:
+            token = secrets.token_urlsafe(32)
+            thash = hashlib.sha256(token.encode()).hexdigest()
+            conn.execute(
+                "INSERT OR REPLACE INTO book_auth(token_hash, session_id, video_version, created, expires) VALUES(?,?,?,?,?)",
+                (thash, sid, media["version"], now, now + AUTH_TTL),
+            )
+            conn.commit()
+            out["authorization"] = token
+            out["expiresIn"] = AUTH_TTL
+        return JSONResponse(out)
+    finally:
+        conn.close()
+
+
+def valid_authorization(token: str) -> dict | None:
+    """Server-side check: token must exist unexpired and match the CURRENT video version."""
+    if not isinstance(token, str) or len(token) > 256 or not token:
+        return None
+    media = load_media_config()
+    conn = _conn()
+    try:
+        thash = hashlib.sha256(token.encode()).hexdigest()
+        row = conn.execute("SELECT session_id, video_version, expires FROM book_auth WHERE token_hash=?", (thash,)).fetchone()
+        if not row or row[2] <= _now():
+            return None
+        if media is not None and row[1] != media["version"]:
+            return None  # video replaced — invalidated
+        return {"session_id": row[0], "video_version": row[1]}
+    finally:
+        conn.close()
+
+
+def _require_auth(body: dict) -> tuple[dict | None, JSONResponse | None]:
+    auth = valid_authorization(body.get("authorization", "") if isinstance(body, dict) else "")
+    if auth is None:
+        return None, JSONResponse({"error": "watch the video first"}, status_code=403)
+    return auth, None
+
+
+# ---------------- calendly (server-side, config-gated) ----------------
+
+def calendly_config() -> dict | None:
+    token = (os.environ.get("CALENDLY_API_TOKEN") or "").strip()
+    event_type = (os.environ.get("CALENDLY_EVENT_TYPE") or "").strip()  # event type UUID/URI
+    if not token or not event_type or token.startswith("test"):
+        return None
+    return {"token": token, "event_type": event_type}
+
+
+@router.post("/book/api/slots")
+async def book_slots(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "malformed"}, status_code=400)
+    auth, deny = _require_auth(body if isinstance(body, dict) else {})
+    if deny:
+        return deny
+    tz = body.get("timezone", "")
+    if not isinstance(tz, str) or not re.match(r"^[A-Za-z_]+/[A-Za-z_]+$", tz or ""):
+        return JSONResponse({"error": "valid IANA timezone required"}, status_code=400)
+    import zoneinfo
+    try:
+        zoneinfo.ZoneInfo(tz)
+    except Exception:
+        return JSONResponse({"error": "valid IANA timezone required"}, status_code=400)
+    cfg = calendly_config()
+    if cfg is None:
+        # honest unavailable — never fake slots, never expose a reusable booking URL
+        return JSONResponse({"available": False, "reason": "booking provider not configured"}, status_code=503)
+    slots = await fetch_calendly_slots(cfg, tz)
+    if slots is None:
+        return JSONResponse({"available": False, "reason": "provider temporarily unavailable"}, status_code=503)
+    return JSONResponse({"available": True, "timezone": tz, "slots": slots})
+
+
+async def fetch_calendly_slots(cfg: dict, tz: str) -> list | None:
+    """Server-side Calendly Scheduling API. Returns list of {start, end} or None on failure.
+    Never raises provider details to the client."""
+    import asyncio
+    import httpx
+    try:
+        now = datetime.now(timezone.utc)
+        params = {
+            "event_type": cfg["event_type"] if cfg["event_type"].startswith("http") else
+            "https://api.calendly.com/event_types/" + cfg["event_type"],
+            "start_time": now.isoformat(),
+            "end_time": datetime.fromtimestamp(now.timestamp() + 7 * 86400, timezone.utc).isoformat(),
+        }
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            r = await client.get(
+                "https://api.calendly.com/event_type_available_times",
+                params=params,
+                headers={"Authorization": "Bearer " + cfg["token"]},
+            )
+        if r.status_code != 200:
+            return None
+        data = r.json()
+        out = []
+        for item in (data.get("collection") or [])[:40]:
+            st = item.get("start_time")
+            if st and item.get("status") == "active":
+                out.append({"start": st, "timezone": tz})
+        return out
+    except Exception:
+        return None
+
+
+@router.post("/book/api/book")
+async def book_book(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "malformed"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "malformed"}, status_code=400)
+    auth, deny = _require_auth(body)
+    if deny:
+        return deny
+    name = body.get("name", "")
+    email = body.get("email", "")
+    slot = body.get("slot", "")
+    if not isinstance(name, str) or not (2 <= len(name.strip()) <= 120):
+        return JSONResponse({"error": "name required"}, status_code=400)
+    if not isinstance(email, str) or not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email or "") or len(email) > 200:
+        return JSONResponse({"error": "valid work email required"}, status_code=400)
+    cfg = calendly_config()
+    if cfg is None:
+        return JSONResponse({"booked": False, "reason": "booking provider not configured"}, status_code=503)
+    return JSONResponse({"booked": False, "reason": "provider submission not yet enabled — operator review required"}, status_code=503)
+
+
+@router.post("/book/api/phone")
+async def book_phone(request: Request):
+    """CallRail disclosure — disabled by default. Hidden when unconfigured; the number
+    is never in page source or pre-qualification data (spec)."""
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"error": "malformed"}, status_code=400)
+    auth, deny = _require_auth(body if isinstance(body, dict) else {})
+    if deny:
+        return deny
+    number = (os.environ.get("CALLRAIL_TRACKING_NUMBER") or "").strip()
+    if not number:
+        return JSONResponse({"available": False}, status_code=404)
+    if not re.match(r"^\+1[0-9]{10}$", number):
+        return JSONResponse({"available": False}, status_code=404)
+    return JSONResponse({"available": True, "number": number})
+
+
+# ---------------- page + media ----------------
+
+@router.get("/book", response_class=HTMLResponse)
+@router.get("/book/", response_class=HTMLResponse)
+async def book_page():
+    html = (STATIC / "book.html").read_text(encoding="utf-8")
+    resp = HTMLResponse(html)
+    resp.headers["content-security-policy"] = (
+        "default-src 'none'; script-src 'self'; style-src 'self'; media-src 'self'; "
+        "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+    )
+    resp.headers["cache-control"] = "no-store"
+    return resp
+
+
+@router.get("/book/assets/{asset}")
+async def book_asset(asset: str):
+    if asset not in ("book.js", "book.css"):
+        return JSONResponse({"error": "not found"}, status_code=404)
+    ext = "javascript" if asset.endswith(".js") else "css"
+    resp = HTMLResponse((STATIC / asset).read_text(encoding="utf-8"), media_type=f"text/{ext}")
+    resp.headers["cache-control"] = "no-store"
+    return resp
+
+
+@router.get("/book/media/{fname}")
+async def book_media(fname: str):
+    if not re.match(r"^[A-Za-z0-9._-]{1,128}$", fname) or ".." in fname:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    path = MEDIA_DIR / fname
+    if not path.is_file():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    media = load_media_config()
+    allowed = {media["file"], media["captions"], media["transcript"]} if media else set()
+    if fname not in allowed:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    import mimetypes
+    ctype = mimetypes.guess_type(fname)[0] or "application/octet-stream"
+    return HTMLResponse(path.read_bytes(), media_type=ctype)

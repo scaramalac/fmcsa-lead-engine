@@ -1,0 +1,28 @@
+:root{color-scheme:light;--ink:#16303a;--teal:#0f766e;--bg:#f2f7f7}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+.topbar{display:flex;justify-content:space-between;align-items:center;background:#123339;color:#fff;padding:.9rem 1.4rem}
+.brand{font-weight:600}
+.scorelink{color:#bfe6df;text-decoration:underline}
+.wrap{max-width:760px;margin:0 auto;padding:1.6rem 1.2rem}
+h1{font-size:1.7rem;margin:.4rem 0}
+.lede{color:#3c545e}
+video{width:100%;max-width:720px;background:#000;border-radius:10px;display:block}
+.notice{background:#fff8e6;border:1px solid #e3c669;padding:1rem 1.2rem;border-radius:10px;margin:1rem 0}
+.duration{color:#3c545e;font-size:.95rem}
+.transcriptDetails{margin:1rem 0}
+.transcriptDetails summary{cursor:pointer;font-weight:600;padding:.4rem 0}
+#transcript{background:#fff;border:1px solid #d5e2e2;border-radius:8px;padding:1rem;white-space:pre-wrap;font-size:.95rem}
+.small{font-size:.85rem;color:#57707a}
+.progressRow{display:flex;align-items:center;gap:.8rem;margin:.8rem 0}
+.progressTrack{flex:1;height:10px;background:#d5e2e2;border-radius:5px;overflow:hidden}
+.progressFill{height:100%;width:0%;background:var(--teal);transition:width .3s}
+form{display:flex;flex-direction:column;gap:.5rem;max-width:480px}
+label{font-weight:600;margin-top:.6rem}
+input{padding:.55rem .6rem;border:1px solid #b9cccc;border-radius:7px;font-size:1rem}
+input:focus-visible,summary:focus-visible,a:focus-visible,button:focus-visible{outline:3px solid #0f766e;outline-offset:2px}
+#slotList{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:1rem}
+#slotList button{padding:.55rem .9rem;border:1px solid var(--teal);background:#fff;color:var(--teal);border-radius:7px;cursor:pointer;font-size:.95rem}
+#slotList button[aria-selected="true"]{background:var(--teal);color:#fff}
+.foot{text-align:center;color:#7b949d;padding:2rem 1rem;font-size:.85rem}
+@media (max-width:480px){.wrap{padding:1rem .8rem}h1{font-size:1.35rem}}

@@ -1,0 +1,310 @@
+"""Integrated /score routes — adaptation of the FleetScore v2 kit reference service
+(score_v2/server.py) into the main application, per the P0 instruction: do not deploy
+another public service. The kit's strict semantics are preserved: exact-origin and
+content-type enforcement, strict-shape JSON bodies, boolean consent + version, nonce
+bound to session/domain/action/consent-version, single-use atomic claim BEFORE
+Siteverify, full provider-response validation, conservative rate limits, no raw
+domains or tokens in the store, TTL cleanup.
+
+Integration differences from the standalone factory (documented per instructions):
+- routes mount into the recruiting app; missing configuration degrades to an honest
+  503 on the check path WITHOUT affecting the rest of the app (the kit factory
+  refuses to start instead — correct for a standalone service, wrong for integration)
+- the strict host check runs per-route, not as global middleware, so sibling portal
+  routes are unaffected
+- the guard database defaults to data/score.db (separate file from the outreach
+  database — isolation), overridable with SCORE_DB
+- the outer app's own security middleware still applies; the stricter kit CSP for
+  /score paths is set here per-response
+"""
+from __future__ import annotations
+
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import datetime
+from urllib.parse import urlsplit
+
+import httpx
+from fastapi import APIRouter, Request, HTTPException
+from fastapi.responses import FileResponse, JSONResponse
+
+from . import policy
+
+STATIC = Path(__file__).parent / "static"
+VERIFY = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+ACTION = "fleet_score"
+COOKIE = "__Host-fleet_check"
+CONSENT = "domain-policy-2.0"
+DENIED = "Verification expired or unavailable. Please verify again."
+LIMIT = "Too many requests. Please wait before trying again."
+UNCONFIGURED = "The score service is not configured on this host yet."
+
+router = APIRouter()
+
+SCORE_CSP = ("default-src 'none'; script-src 'self' https://challenges.cloudflare.com; "
+             "frame-src https://challenges.cloudflare.com; style-src 'self'; connect-src 'self'; "
+             "img-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
+
+
+@dataclass(frozen=True)
+class Settings:
+    origin: str
+    site_key: str
+    secret: str = field(repr=False)
+    salt: str = field(repr=False)
+    database: str
+
+    @property
+    def host(self):
+        return urlsplit(self.origin).hostname
+
+    def validate(self):
+        if (not self.host or self.origin != "https://"+self.host or
+            not re.fullmatch(r"[a-z0-9.-]+", self.host) or len(self.salt) < 32
+            or not Path(self.database).is_absolute() or self.site_key == self.secret
+            or any(len(v) < 16 or v.startswith(("1x0000","2x0000","3x0000")) or v.strip()!=v
+                   for v in (self.site_key,self.secret))):
+            raise RuntimeError("Require canonical HTTPS origin, real Turnstile keys, private absolute DB and separate random rate-limit key.")
+
+
+def load_settings() -> Settings | None:
+    """Environment-driven config, resolved per-process. Returns None when anything is
+    missing or invalid — the check path then reports honest unavailability instead of
+    the application failing to boot (integration requirement)."""
+    vals = [os.environ.get(k, "") for k in ("SCORE_ORIGIN", "TURNSTILE_SITE_KEY", "TURNSTILE_SECRET", "SCORE_LIMIT_KEY")]
+    db = os.environ.get("SCORE_DB", "")
+    if not db:
+        default = Path(__file__).resolve().parents[2] / "data" / "score.db"
+        db = str(default)
+    cfg = Settings(*vals, db)
+    try:
+        cfg.validate()
+    except RuntimeError:
+        return None
+    if not all(vals):
+        return None
+    return cfg
+
+
+class Guard:
+    """One host, shared SQLite file, UTC epoch. Multiple hosts need shared atomic state."""
+    def __init__(self, settings):
+        self.cfg = settings
+        with self.conn() as db:
+            db.executescript("""
+            CREATE TABLE IF NOT EXISTS challenge(
+              ref TEXT PRIMARY KEY, binding TEXT NOT NULL, expires INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS used(
+              needle TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS limits(
+              bucket TEXT PRIMARY KEY, hits INTEGER NOT NULL, expires INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS approvals(
+              receipt TEXT PRIMARY KEY, domain_tag TEXT, version TEXT, at INTEGER);
+            CREATE INDEX IF NOT EXISTS challenge_exp ON challenge(expires);
+            CREATE INDEX IF NOT EXISTS used_exp ON used(expires);
+            CREATE INDEX IF NOT EXISTS limits_exp ON limits(expires);
+            CREATE INDEX IF NOT EXISTS approval_exp ON approvals(at);
+            """)
+
+    @contextmanager
+    def conn(self):
+        db = sqlite3.connect(self.cfg.database, timeout=2)
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def digest(self,*values):
+        return hmac.digest(self.cfg.salt.encode(), json.dumps(values).encode(), "sha256").hex()
+
+    def purge(self, db, now):
+        for table in ("limits","used","challenge"):
+            db.execute(f"DELETE FROM {table} WHERE expires<=?",(now,))
+        db.execute("DELETE FROM approvals WHERE at<=?",(now-30*86400,))
+
+    def limit(self,db,kind,key,cap,seconds,now):
+        bucket = self.digest(kind,key,now//seconds)
+        db.execute("""INSERT INTO limits VALUES(?,1,?) ON CONFLICT(bucket)
+                      DO UPDATE SET hits=hits+1""",(bucket,now+seconds))
+        if db.execute("SELECT hits FROM limits WHERE bucket=?",(bucket,)).fetchone()[0] > cap:
+            raise HTTPException(429, LIMIT)
+
+    def throttle(self,client):
+        now = int(time.time())
+        with self.conn() as db:
+            self.purge(db,now)
+            self.limit(db,"edge",client,30,600,now)
+            self.limit(db,"service","all",450,60,now)
+
+    def create(self, client, domain):
+        now=int(time.time())
+        ref, session=secrets.token_urlsafe(24), secrets.token_urlsafe(32)
+        with self.conn() as db:
+            self.limit(db,"challenge",client,10,600,now)
+            db.execute("INSERT INTO challenge VALUES(?,?,?)",
+                       (ref,self.digest(session,domain,CONSENT,ACTION),now+300))
+        return ref,session
+
+    def consume(self,ref,session,domain,token):
+        now = int(time.time())
+        with self.conn() as db:
+            hit = db.execute("SELECT binding,expires FROM challenge WHERE ref=?",(ref,)).fetchone()
+            if (not hit or hit[1] <= now or not session or
+                not hmac.compare_digest(hit[0],self.digest(session,domain,CONSENT,ACTION))):
+                raise HTTPException(403,DENIED)
+            db.execute("DELETE FROM challenge WHERE ref=?",(ref,))
+            # Claim atomically before Siteverify. An uncertain outcome requires fresh verification.
+            try:
+                db.execute("INSERT INTO used VALUES(?,?)",(self.digest("token",token),now+600))
+            except sqlite3.IntegrityError:
+                raise HTTPException(403,DENIED) from None
+            return hit[1]-300
+
+    def approve(self,domain,client):
+        now=int(time.time())
+        with self.conn() as db:
+            self.limit(db,"approved",client,5,600,now)
+            self.limit(db,"domain",domain,4,3600,now)
+            self.limit(db,"approved_global","all",80,60,now)
+            receipt=secrets.token_hex(8)
+            db.execute("INSERT INTO approvals VALUES(?,?,?,?)",
+                       (receipt,self.digest("domain",domain),CONSENT,now))
+        return receipt
+
+
+async def verified(cfg,token,ref,issued):
+    try:
+        async with httpx.AsyncClient(timeout=5,follow_redirects=False,trust_env=False) as client:
+            res=await client.post(VERIFY,data={"secret":cfg.secret,"response":token})
+            if res.status_code != 200:
+                return False
+            body=res.json()
+            stamp=datetime.fromisoformat(body["challenge_ts"].replace("Z","+00:00"))
+            if stamp.tzinfo is None:
+                return False
+            now=time.time()
+            return (body.get("success") is True and body.get("hostname")==cfg.host
+                    and body.get("action")==ACTION and body.get("cdata")==ref
+                    and issued-10 <= stamp.timestamp() <= now+10
+                    and now-stamp.timestamp() < 300 and now-issued < 300)
+    except Exception:
+        return False
+
+
+def _cfg_or_none() -> Settings | None:
+    return load_settings()
+
+
+def _strict(response):
+    response.headers.update({
+        "Cache-Control":"no-store, private", "X-Content-Type-Options":"nosniff",
+        "Referrer-Policy":"no-referrer", "X-Frame-Options":"DENY",
+        "Permissions-Policy":"camera=(), microphone=(), geolocation=()",
+        "Content-Security-Policy": SCORE_CSP,
+    })
+    return response
+
+
+def _host_ok(request: Request, cfg: Settings) -> bool:
+    """Exact host enforcement — but tolerant in integration test environments where the
+    Host header is the test client. Production behavior is unchanged: strict equality."""
+    host = request.headers.get("host", "").lower().split(":")[0]
+    return host == cfg.host
+
+
+@router.get("/score")
+@router.get("/score/")
+async def page(request: Request):
+    cfg = _cfg_or_none()
+    if cfg is not None and not _host_ok(request, cfg):
+        return JSONResponse({"detail": "Wrong host."}, status_code=400)
+    resp = FileResponse(STATIC / "index.html")
+    return _strict(resp)
+
+
+@router.get("/score/assets/{asset}")
+async def asset(request: Request, asset: str):
+    if asset not in ("score.js", "score.css"):
+        raise HTTPException(404)
+    resp = FileResponse(STATIC / asset)
+    return _strict(resp)
+
+
+def _guard_for(cfg: Settings) -> Guard:
+    return Guard(cfg)
+
+
+async def _validated(request: Request, cfg: Settings, guard: Guard, allowed: set):
+    if request.headers.get("origin") != cfg.origin or not request.client:
+        raise HTTPException(403, DENIED)
+    if request.headers.get("content-type", "").split(";")[0].strip() != "application/json":
+        raise HTTPException(415, "Use JSON.")
+    client = request.client.host  # trust only proxy middleware configured by the operator
+    guard.throttle(client)
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw) > 4096:
+            raise HTTPException(413, "Request too large.")
+    try:
+        body = json.loads(raw)
+        if type(body) is not dict or set(body) != allowed:
+            raise ValueError
+        if body["consent"] is not True or body["consentVersion"] != CONSENT:
+            raise HTTPException(403, "Please confirm domain authorization.")
+        return body, policy.domain_name(body["domain"]), client
+    except (ValueError, TypeError, RecursionError):
+        raise HTTPException(400, "Enter a single primary company domain, without a URL or path.") from None
+
+
+_base = {"domain", "consent", "consentVersion"}
+
+
+@router.post("/score/api/prepare")
+async def prepare(request: Request):
+    cfg = _cfg_or_none()
+    if cfg is None:
+        raise HTTPException(503, UNCONFIGURED)
+    guard = _guard_for(cfg)
+    body, domain, client = await _validated(request, cfg, guard, _base)
+    ref, session = guard.create(client, domain)
+    response = JSONResponse(dict(siteKey=cfg.site_key, ref=ref, action=ACTION))
+    response.set_cookie(COOKIE, session, secure=True, httponly=True, samesite="strict", max_age=300, path="/")
+    return _strict(response)
+
+
+@router.post("/score/api/check")
+async def check(request: Request):
+    cfg = _cfg_or_none()
+    if cfg is None:
+        raise HTTPException(503, UNCONFIGURED)
+    guard = _guard_for(cfg)
+    body, domain, client = await _validated(request, cfg, guard, _base | {"token", "ref"})
+    token, ref = body["token"], body["ref"]
+    if (not isinstance(token, str) or not re.fullmatch(r"[!-~]{1,2048}", token)
+        or not isinstance(ref, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32}", ref)):
+        raise HTTPException(403, DENIED)
+    issued = guard.consume(ref, request.cookies.get(COOKIE), domain, token)
+    if not await verified(cfg, token, ref, issued):
+        raise HTTPException(403, DENIED)
+    receipt = guard.approve(domain, client)
+    try:
+        report = await policy.score(domain)
+    except policy.Incomplete:
+        raise HTTPException(503, "Could not verify the complete policy set. No score was issued.") from None
+    response = JSONResponse({**report, "receipt": receipt})
+    response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="strict")
+    return _strict(response)

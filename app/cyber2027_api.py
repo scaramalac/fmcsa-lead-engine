@@ -657,3 +657,32 @@ def header_scoring_preview(request: Request):
         return demonstration()
     finally:
         conn.close()
+
+
+@router.post("/api/cyber2027/copydrafts/load")
+def copydrafts_load(request: Request):
+    """Load the FleetScore v2 kit copy revisions as PENDING-REVIEW drafts. Never
+    touches live copy — application is a separate approved step that does not exist yet."""
+    conn = _conn()
+    try:
+        c27.ensure_cyber2027_schema(conn)
+        _enforce(conn, request, "campaign_manager")
+        from pathlib import Path
+        from app.cyber2027_copydraft import load_drafts
+        path = Path(__file__).resolve().parents[1] / "docs" / "fleetscore-copy-draft.json"
+        result = load_drafts(conn, str(path), c27.PROGRAM_KEY)
+        return result
+    finally:
+        conn.close()
+
+
+@router.get("/api/cyber2027/copydrafts")
+def copydrafts_list(request: Request):
+    conn = _conn()
+    try:
+        c27.ensure_cyber2027_schema(conn)
+        _enforce(conn, request, "viewer")
+        from app.cyber2027_copydraft import list_drafts
+        return {"drafts": list_drafts(conn, c27.PROGRAM_KEY)}
+    finally:
+        conn.close()

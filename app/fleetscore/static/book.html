@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Book a consultation — Fleet cybersecurity</title>
+<link rel="stylesheet" href="/book/assets/book.css">
+</head><body>
+<header class="topbar"><span class="brand">Fleet cybersecurity</span><a class="scorelink" href="/score">Free security score</a></header>
+<main class="wrap">
+<h1>Book a 15-minute consultation</h1>
+<p class="lede">Watch this short video about what a consultation covers. When it finishes, you can pick a time with Stan. Watching the video is required before booking — it makes sure the call is useful for both of us.</p>
+
+<section id="videoSection" aria-labelledby="videoHeading">
+<h2 id="videoHeading">What the consultation covers</h2>
+<div id="mediaUnavailable" class="notice" hidden>
+  <p><strong>The video isn't available yet.</strong> Booking opens when the video is published. You can still get your <a href="/score">free domain security score</a> now.</p>
+</div>
+<div id="playerWrap" hidden>
+  <video id="player" controls preload="metadata" playsinline>
+    <track id="captionTrack" kind="captions" label="English captions" srclang="en" default>
+    Your browser does not support the video element. A transcript is provided below.
+  </video>
+  <p class="duration">Video length: <span id="durationLabel">—</span></p>
+  <details class="transcriptDetails"><summary>Read the transcript</summary><div id="transcript">Loading transcript…</div></details>
+  <p class="small">Playback progress is measured to make sure the video was watched. Viewer attention can't be measured and isn't claimed. Pausing, replaying and changing speed are fine — skipping ahead doesn't count.</p>
+  <div class="progressRow"><div class="progressTrack"><div id="coverageBar" class="progressFill"></div></div><span id="coverageLabel">0% watched</span></div>
+</div>
+</section>
+
+<section id="bookingSection" aria-labelledby="bookingHeading" hidden>
+<h2 id="bookingHeading">Pick your time</h2>
+<div id="bookingLocked" class="notice"><p>The calendar unlocks when the video finishes.</p></div>
+<div id="bookingOpen" hidden>
+  <form id="bookForm">
+    <label for="guestName">Your name</label>
+    <input id="guestName" name="name" type="text" autocomplete="name" required maxlength="120">
+    <label for="guestEmail">Work email</label>
+    <input id="guestEmail" name="email" type="email" autocomplete="email" required maxlength="200">
+    <label for="guestCompany">Company (optional)</label>
+    <input id="guestCompany" name="company" type="text" autocomplete="organization" maxlength="200">
+    <label for="guestConcern">Primary concern (optional)</label>
+    <input id="guestConcern" name="concern" type="text" maxlength="300">
+    <div id="slotList" role="listbox" aria-label="Available times"></div>
+    <p id="bookingStatus" class="small" role="status"></p>
+  </form>
+</div>
+<div id="phoneWrap" hidden>
+  <p>Prefer to talk? <a id="phoneLink" href="#">Call us</a></p>
+</div>
+</section>
+</main>
+<footer class="foot">Fleet cybersecurity · Consultations are informational; no obligation.</footer>
+<script src="/book/assets/book.js" defer></script>
+</body></html>

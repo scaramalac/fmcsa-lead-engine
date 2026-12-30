@@ -1,0 +1,11 @@
+==================== text/plain ====================
+Hello dispatch — quick question about email security.
+
+Reply 'score' for the free domain score or 'call' for the video and booking page.
+
+Stan C, Cybersecurity Advisor
+
+100 Test Ave, Chicago IL 60601
+
+==================== text/html ====================
+<html><body>Hello dispatch — quick question about email security.<br><br><a href="https://score.truck-provider.com/score" style="text-decoration:underline;">Free security score</a>&nbsp;&nbsp;|&nbsp;&nbsp;<a href="https://score.truck-provider.com/book" style="text-decoration:underline;">Book a call</a><br><br>Stan C, Cybersecurity Advisor<br><br>100 Test Ave, Chicago IL 60601</body></html>
