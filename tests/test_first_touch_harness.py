@@ -185,13 +185,16 @@ def test_checks_on_sent_body():
 
     # Test 2: unsubscribe detection
     print("--- Test 2: unsubscribe mechanism ---")
+    # Harness logic: unsub = [r["id"] for r in rows if "unsubscribe" not in (r["body"] or "").lower()]
+    # FAIL if len(unsub) > 0, i.e. if any send is MISSING "unsubscribe"
     body_with_unsubscribe = "Thanks for subscribing! Unsubscribe here."
-    body_without_unsubscribe = "Thanks for subscribing! No unsubscribe."
+    body_without_unsubscribe = "Thanks for subscribing! No thanks."
     has_unsubscribe = "unsubscribe" in body_with_unsubscribe.lower()
     no_unsubscribe = "unsubscribe" not in body_without_unsubscribe.lower()
-    assert has_unsubscribe, "unsubscribe should be detected in body"
-    assert no_unsubscribe, "missing unsubscribe should be detected"
-    print("  PASS: unsubscribe detection works")
+    assert has_unsubscribe, "unsubscribe should be in body with unsubscribe"
+    assert no_unsubscribe, "body without unsubscribe should be detected"
+    # Harness would PASS if unsubscribe present, FAIL if missing
+    print("  PASS: unsubscribe detection logic verified")
 
     # Test 3: postal address detection
     print("--- Test 3: postal address ---")
