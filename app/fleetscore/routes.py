@@ -34,7 +34,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, Request, HTTPException
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from . import policy
 
@@ -305,6 +305,176 @@ async def check(request: Request):
         report = await policy.score(domain)
     except policy.Incomplete:
         raise HTTPException(503, "Could not verify the complete policy set. No score was issued.") from None
-    response = JSONResponse({**report, "receipt": receipt})
+    extra = {}
+    try:
+        from app.fleetscore.pdfreport.snapshots import store_snapshot, engine_enabled, record_metric
+        if engine_enabled():
+            extra["reportToken"] = store_snapshot(domain, report.get("all", []), report.get("score", 0), receipt)
+            record_metric("assessments_completed")
+    except Exception:
+        pass  # report availability must never break scoring
+    response = JSONResponse({**report, "receipt": receipt, **extra})
     response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="strict")
     return _strict(response)
+
+
+# in-memory sliding-window rate limiting for the report endpoint — bounded maps,
+# per-token (stops hammering one snapshot) and global (stops aggregate CPU burn)
+_RATE_TOKEN: dict = {}
+_RATE_GLOBAL: list = []
+_SAMPLE_CACHE: bytes | None = None
+
+
+def _report_rate_ok() -> bool:
+    now = time.time()
+    global _RATE_GLOBAL
+    _RATE_GLOBAL = [t for t in _RATE_GLOBAL if now - t < 3600]
+    if len(_RATE_GLOBAL) >= 120:  # 120 reports/hour fleet-wide — far above honest use
+        return False
+    _RATE_GLOBAL.append(now)
+    return True
+
+
+def _token_rate_ok(token: str) -> bool:
+    # validate shape before keying — adversarial junk must never allocate limiter state
+    if not (20 <= len(token) <= 200):
+        return True  # invalid tokens are rejected downstream anyway; no state needed
+    import hashlib as _hl
+    key = _hl.sha256(token.encode()).hexdigest()[:32]
+    now = time.time()
+    hits = [t for t in _RATE_TOKEN.get(key, []) if now - t < 600]
+    if len(hits) >= 10:  # 10 downloads per 10min per assessment — generous for retries
+        _RATE_TOKEN[key] = hits
+        return False
+    hits.append(now)
+    _RATE_TOKEN[key] = hits
+    if len(_RATE_TOKEN) > 5000:  # bound memory
+        for k in list(_RATE_TOKEN)[:1000]:
+            _RATE_TOKEN.pop(k, None)
+    return True
+
+
+@router.get("/score/api/report")
+async def report_pdf(token: str = ""):
+    """Server-authorized professional PDF — generated in memory from the stored
+    assessment snapshot only. Feature-flagged (PDF_ENGINE=reportlab); 404 when off
+    so the browser fallback is the only path. Generation runs in a worker thread."""
+    from app.fleetscore.pdfreport.snapshots import engine_enabled, load_snapshot, load_branding, record_metric
+    if not engine_enabled():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    record_metric("report_requests")
+    if not _report_rate_ok():
+        return JSONResponse({"error": "too many report requests — please retry in a few minutes"}, status_code=429)
+    if not _token_rate_ok(token):
+        return JSONResponse({"error": "too many report requests — please retry in a few minutes"}, status_code=429)
+    snap = load_snapshot(token)
+    if snap is None:
+        return JSONResponse({"error": "report access expired or unknown — run the check again"}, status_code=403)
+    import asyncio
+    from app.fleetscore.pdfreport.engine import build_report
+
+    def _generate():
+        return build_report(snap, load_branding())
+
+    try:
+        started = time.time()
+        pdf = await asyncio.get_event_loop().run_in_executor(None, _generate)
+        record_metric("reports_generated")
+    except Exception:
+        record_metric("report_failures")
+        return JSONResponse({"error": "report generation failed — please retry"}, status_code=500)
+    import re as _re
+    safe = _re.sub(r"[^A-Za-z0-9.-]+", "_", snap["domain"])[:80]
+    fname = "Cybersecurity_Assessment_%s_%s.pdf" % (safe, time.strftime("%Y-%m-%d", time.gmtime()))
+    record_metric("report_downloads")
+    resp = Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": 'attachment; filename="%s"' % fname,
+            "Cache-Control": "no-store, private",
+            "X-Robots-Tag": "noindex, nofollow",
+        },
+    )
+    return _strict(resp)
+
+
+# deterministic synthetic sample — clearly fictional, no assessment required,
+# generated from fixed data only (never visitor input)
+SAMPLE_ROWS = [
+    {"title": "DMARC", "value": 30, "max": 35, "status": "Quarantine policy published"},
+    {"title": "SPF", "value": 20, "max": 25, "status": "Soft fail published"},
+    {"title": "DNSSEC", "value": 10, "max": 10, "status": "Authenticated"},
+    {"title": "MTA-STS", "value": 0, "max": 10, "status": "No policy ID published"},
+    {"title": "TLS reporting", "value": 0, "max": 10, "status": "Not observed"},
+    {"title": "Certificate policy", "value": 10, "max": 10, "status": "Issue rule published"},
+]
+
+
+SAMPLE_ROWS_HIGH = [
+    {"title": "DMARC", "value": 30, "max": 35, "status": "Quarantine policy published"},
+    {"title": "SPF", "value": 25, "max": 25, "status": "Hard fail published"},
+    {"title": "DNSSEC", "value": 10, "max": 10, "status": "Authenticated"},
+    {"title": "MTA-STS", "value": 10, "max": 10, "status": "Enforce mode published"},
+    {"title": "TLS reporting", "value": 10, "max": 10, "status": "Reporting address published"},
+    {"title": "Certificate policy", "value": 10, "max": 10, "status": "Issue rule published"},
+]
+
+SAMPLE_ROWS_LOW = [
+    {"title": "DMARC", "value": 0, "max": 35, "status": "No DMARC record published"},
+    {"title": "SPF", "value": 0, "max": 25, "status": "No SPF record published"},
+    {"title": "DNSSEC", "value": 0, "max": 10, "status": "Not confirmed"},
+    {"title": "MTA-STS", "value": 0, "max": 10, "status": "No policy ID published"},
+    {"title": "TLS reporting", "value": 0, "max": 10, "status": "Not observed"},
+    {"title": "Certificate policy", "value": 5, "max": 10, "status": "Partial issue rule"},
+]
+
+
+@router.api_route("/score/api/sample-report", methods=["GET", "HEAD"])
+async def sample_report(request: Request):
+    """Public sample: fixed synthetic snapshot for a fictional company. Watermarked
+    SAMPLE in metadata; the same engine renders it, so it's a truthful preview."""
+    from app.fleetscore.pdfreport.snapshots import engine_enabled, load_branding, record_metric
+    if not engine_enabled():
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if request.method == "HEAD":
+        return Response(status_code=200, headers={"Cache-Control": "no-store"})
+    import asyncio
+
+    global _SAMPLE_CACHE
+    if _SAMPLE_CACHE is not None:
+        # fixed deterministic content — serve the cached bytes; no per-hit CPU cost,
+        # which also closes the unthrottled-generation DoS vector
+        return _strict(Response(content=_SAMPLE_CACHE, media_type="application/pdf",
+                                headers={"Content-Disposition": 'inline; filename="Sample_Cybersecurity_Assessment.pdf"',
+                                         "Cache-Control": "no-store", "X-Robots-Tag": "noindex"}))
+
+    snap = {
+        "domain": "sample-greatlakes-hauling.example.com",
+        "rows": SAMPLE_ROWS,
+        "score": sum(r["value"] for r in SAMPLE_ROWS),
+        "receipt": "SAMPLE",
+        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()),
+    }
+
+    def _generate():
+        from app.fleetscore.pdfreport.engine import build_report
+        branding = load_branding()
+        branding["report_title"] = "SAMPLE — Cybersecurity Assessment Report"
+        return build_report(snap, branding)
+
+    try:
+        pdf = await asyncio.get_event_loop().run_in_executor(None, _generate)
+        _SAMPLE_CACHE = pdf
+    except Exception:
+        return JSONResponse({"error": "sample generation failed"}, status_code=500)
+    resp = Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": 'inline; filename="SAMPLE_Cybersecurity_Assessment.pdf"',
+            "Cache-Control": "no-store",
+            "X-Robots-Tag": "noindex, nofollow",
+        },
+    )
+    return _strict(resp)

@@ -1,6 +1,8 @@
 (()=>{
 'use strict';
 const by=id=>document.getElementById(id);
+fetch('/score/api/sample-report',{method:'HEAD'}).then(r=>{if(!r.ok)document.querySelectorAll('a[href="/score/api/sample-report"]').forEach(a=>{const p=a.closest('p');(p||a).hidden=true})}).catch(()=>{});
+
 function elem(tag,text='',cls=''){const n=document.createElement(tag);n.textContent=text;n.className=cls;return n}
 const help=[{"title": "DMARC", "max": 35, "owner": "Email administrator", "proof": "Confirm legitimate senders are aligned and review recent delivery reports.", "explain": "How receivers are asked to handle messages that fail domain authentication.", "action": "Ask IT to check that dispatch, payroll and invoicing mail is authenticated before considering a stricter DMARC policy.", "rule": "35 reject, 30 quarantine, 10 monitoring only. A missing or unclear requested policy earns 0."}, {"title": "SPF", "max": 25, "owner": "Email administrator", "proof": "Compare the approved sender list with dispatch and billing services.", "explain": "How your domain describes who can send mail on its behalf.", "action": "Have your administrator reconcile legitimate senders with the SPF policy, including your dispatch and billing services.", "rule": "25 hard fail, 20 soft fail, 10 other single sender policy, 0 for an unrestricted, missing or ambiguous policy. Sender sources are not expanded."}, {"title": "DNSSEC", "max": 10, "owner": "Domain administrator", "proof": "Ask the registrar and DNS provider to confirm validation status.", "explain": "Whether the resolver marked the domain\u2019s authority response as authenticated.", "action": "Ask your domain provider to confirm whether DNSSEC validation is supported and correctly maintained.", "rule": "10 for an authenticated response to the domain authority query, otherwise 0."}, {"title": "MTA-STS", "max": 10, "owner": "Mail provider", "proof": "Confirm actual policy delivery and monitoring with the mail host.", "explain": "Whether the domain announces a transport security policy for inbound mail. The policy itself is not fetched.", "action": "Ask your email host whether MTA-STS is appropriate and how it monitors policy delivery.", "rule": "10 for one STSv1 marker with a policy ID, otherwise 0. Enforcement is not tested."}, {"title": "TLS reporting", "max": 10, "owner": "Mail provider", "proof": "Confirm that an assigned team receives and reads delivery reports.", "explain": "Whether the domain publishes a destination for mail transport failure reports. Delivery is not tested.", "action": "Ask your mail provider who receives and reviews reports about encrypted mail delivery.", "rule": "10 for one TLSRPTv1 record with a recognizable reporting destination, otherwise 0."}, {"title": "Certificate policy", "max": 10, "owner": "Website administrator", "proof": "Check issuer requirements against the certificate renewal process.", "explain": "Whether a CAA issuance rule is published directly on the domain.", "action": "Ask the website administrator to review certificate issuers and renewal requirements before changing CAA settings.", "rule": "10 for an issue rule in a CAA record, otherwise 0. Issuers and certificate validity are not evaluated."}];
 const scopes=[
@@ -21,6 +23,8 @@ function showResult(r){
  const all=r.all.map((q,i)=>({...help[i],value:q.value,status:q.status})),score=r.score;
  const issues=all.filter(x=>x.value<x.max).sort((a,b)=>(b.max-b.value)-(a.max-a.value)),priority=issues.slice(0,3);
  report={...r,priority,all};
+ if(r.reportToken){by('proReport').hidden=false;by('proReport').dataset.token=r.reportToken}else{by('proReport').hidden=true}
+ if(!r.sample){by('sampleReport').hidden=false}
  by('resultDomain').textContent=r.domain;by('stamp').textContent=r.time+' · Method 2.0 · Ref '+r.receipt;
  by('score').textContent=score;by('ring').setAttribute('stroke-dasharray',score+' 100');
  by('stats').replaceChildren(...[[6,'Checked'],[issues.length,'To review'],[6-issues.length,'Full points']].map(([n,t])=>{let e=elem('span',t);e.prepend(elem('b',n));return e}));
@@ -120,7 +124,23 @@ function download(){
 };
 
 by('download').onclick=download;
-by('restart').onclick=()=>{report=null;form.reset();domain.value='';consent.checked=false;lock(false);reset();by('start').hidden=false;by('result').hidden=true;for(const id of ['stamp','resultDomain','score','stats','breakdown','evidence','nextList','scopeList'])by(id).replaceChildren();domain.focus({preventScroll:true});window.scrollTo(0,0)};
+by('proReport').onclick=async()=>{
+ const btn=by('proReport'),status=by('proStatus'),token=btn.dataset.token;
+ if(!token)return;
+ btn.disabled=true;status.textContent='Building your full report — a few seconds…';
+ try{
+  const reply=await fetch('/score/api/report?token='+encodeURIComponent(token),{credentials:'same-origin'});
+  if(!reply.ok)throw new Error('unavailable');
+  const blob=await reply.blob();
+  const a=elem('a'),url=URL.createObjectURL(blob);
+  a.href=url;a.download='Cybersecurity_Assessment_'+(report.domain||'report').replace(/[^A-Za-z0-9.-]+/g,'_')+'_'+report.time.slice(0,10)+'.pdf';
+  document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
+  status.textContent='';
+ }catch(e){
+  status.textContent='The full report is unavailable right now — the quick PDF still works and contains the same score.';
+ }finally{btn.disabled=false}
+};
+by('restart').onclick=()=>{report=null;by('proReport').hidden=true;by('sampleReport').hidden=true;by('proStatus').textContent='';form.reset();domain.value='';consent.checked=false;lock(false);reset();by('start').hidden=false;by('result').hidden=true;for(const id of ['stamp','resultDomain','score','stats','breakdown','evidence','nextList','scopeList'])by(id).replaceChildren();domain.focus({preventScroll:true});window.scrollTo(0,0)};
 let generation=0,widgetId=null,token='',context=null,timeout,scriptWait;
 async function post(path,body){
  const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),23500);

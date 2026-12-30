@@ -622,6 +622,29 @@
       <div class="card"><h3>Next sends</h3><div id="cyberUpcoming" class="cyber-upcoming"></div></div>
       <div class="card"><h3>Results by arm</h3><div id="cyberKpis" class="cyber-kpis"></div></div>
       <div class="card" id="cyberHeaderPreviewCard" style="display:none"><h3>Web security · HTTP headers <span class="muted" style="font-size:11px;font-weight:normal">private preview — synthetic evidence</span></h3><div id="cyberHeaderPreview"></div></div>
+      <div class="card" id="cyberPdfSettingsCard" style="display:none"><h3>PDF report settings <span class="muted" style="font-size:11px;font-weight:normal">professional reporting engine</span></h3>
+<p class="muted" style="font-size:12px">Branding and contact details rendered into generated assessment reports. Anything left empty is simply omitted — no placeholders are ever printed. Workspace-isolated; changes are versioned.</p>
+<div id="pdfSettingsForm" style="display:grid;grid-template-columns:1fr 1fr;gap:6px 14px;font-size:13px">
+<label>Report title<input id="pdfSet_report_title" class="input" maxlength="200" placeholder="Cybersecurity Assessment Report"></label>
+<label>Brand line<input id="pdfSet_brand_line" class="input" maxlength="200" placeholder="Fleet cybersecurity"></label>
+<label>Advisor name<input id="pdfSet_advisor_name" class="input" maxlength="120"></label>
+<label>Advisor title<input id="pdfSet_advisor_title" class="input" maxlength="120" placeholder="Cybersecurity Advisor"></label>
+<label>Business phone<input id="pdfSet_phone" class="input" maxlength="40"></label>
+<label>Contact email<input id="pdfSet_email" class="input" maxlength="200"></label>
+<label>Website URL<input id="pdfSet_website" class="input" maxlength="300" placeholder="https://…"></label>
+<label>Booking URL<input id="pdfSet_booking_url" class="input" maxlength="300" placeholder="https://…/book"></label>
+<label>Score URL<input id="pdfSet_score_url" class="input" maxlength="300" placeholder="https://…/score"></label>
+<label>Disclaimer<input id="pdfSet_disclaimer" class="input" maxlength="300"></label>
+</div>
+<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center">
+<button class="button primary" id="pdfSettingsSave">Save settings</button>
+<a class="button secondary" id="pdfPreviewHigh" href="/api/cyber2027/pdf-report-preview?variant=high" target="_blank" rel="noopener">Preview — strong</a>
+<a class="button secondary" href="/api/cyber2027/pdf-report-preview?variant=medium" target="_blank" rel="noopener">Preview — average</a>
+<a class="button secondary" href="/api/cyber2027/pdf-report-preview?variant=low" target="_blank" rel="noopener">Preview — poor</a>
+</div>
+<div id="pdfSettingsStatus" class="muted" style="font-size:12px;margin-top:6px"></div>
+<div id="pdfSettingsHistory" class="muted" style="font-size:11px;margin-top:4px"></div>
+</div>
       <div class="card" id="cyberAutofillCard"><h3>Enrollment autofill — eligible 50+ carriers</h3>
 <p class="muted" style="font-size:12px">Two-phase mass enrollment: scan the registry dry-run first, review the counts, then commit with a batch attestation. Nothing here sends email — enrollment only.</p>
 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0">
