@@ -35,3 +35,11 @@ def test_period_strings_are_valid_iso():
     for p in ("today", "yesterday", "last7", "week", "month", "all"):
         v = ses._period_since(p)
         assert isinstance(v, str) and len(v) >= 10, f"{p} produced invalid cutoff {v!r}"
+
+
+def test_period_since_last30():
+    import app.ses as ses
+    from datetime import date, timedelta
+    assert ses._period_since("last30") == (date.today() - timedelta(days=30)).isoformat() + "T00:00:00Z"
+    # ordering sanity: last30 is the oldest rolling window short of all-time
+    assert ses._period_since("last30") < ses._period_since("last7")

@@ -85,7 +85,7 @@
           <div id="dashSendHealth" class="dash-list">Loading…</div>
         </div>
         <div class="crm-panel dash-card-wide">
-          <div class="section-header"><div><h2 id="dashGreeting">Results</h2><p id="dashDateLine"></p></div><div class="section-actions"><select id="dashPeriod" aria-label="Dash period"><option value="today" selected>Today</option><option value="yesterday">Yesterday</option><option value="last7">Last 7 days</option><option value="week">This week</option><option value="month">This month</option><option value="all">All time</option></select></div></div>
+          <div class="section-header"><div><h2 id="dashGreeting">Results</h2><p id="dashDateLine"></p></div><div class="section-actions"><select id="dashPeriod" aria-label="Dash period"><option value="today" selected>Today</option><option value="yesterday">Yesterday</option><option value="last7">Last 7 days</option><option value="last30">Last 30 days</option><option value="week">This week</option><option value="month">This month</option><option value="all">All time</option><option value="custom">Custom range</option></select><span id="dashCustomRange" style="display:none;align-items:center;gap:4px"><input type="date" id="dashCustomStart" aria-label="Start date"><span>–</span><input type="date" id="dashCustomEnd" aria-label="End date"></span></div></div>
           <div class="ana-strip" id="dashStats" style="padding:6px 18px 18px"></div>
         </div>
       </div>
@@ -583,7 +583,7 @@
 <section class="view-section hidden crm-panel" id="analyticsView">
       <div class="section-header">
         <div><h2>Analytics</h2><p>What is working — templates, timing, states, deliverability.</p></div>
-        <div class="section-actions"><select id="anaPeriod" aria-label="Ana period"><option value="last7">Last 7 days</option><option value="today">Today</option><option value="week">This week</option><option value="month" selected>This month</option><option value="all">All time</option></select></div>
+        <div class="section-actions"><select id="anaPeriod" aria-label="Ana period"><option value="last7">Last 7 days</option><option value="last30">Last 30 days</option><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="week">This week</option><option value="month" selected>This month</option><option value="all">All time</option></select></div>
       </div>
       <div class="crm-card">
           <div class="card-heading"><h3>Campaign analytics</h3></div>
