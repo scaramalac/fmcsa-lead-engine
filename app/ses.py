@@ -2350,17 +2350,41 @@ def _norm_for_intent_match(text: str) -> str:
     return t.translate(homo)
 
 
-NEGATIVE_REPLY_RE = re.compile(r"\b(unsubscribe|remove me|not interested|stop emailing|do not contact|don't contact|no thanks|opt.?out|wrong person|leave me alone|stop contacting|take me off|don't email)\b|^\s*stop\s*[.!]*\s*$", re.IGNORECASE)
+# broadened n5-01 (OC-1 pins): covers "opt me out", "do not email", "remove us",
+# "no more emails", "please stop", hyphenated un-subscribe — missing a real opt-out
+# is a CAN-SPAM violation; a rare false positive costs one warm lead. compliance-first.
+NEGATIVE_REPLY_RE = re.compile(r"\b(un-?subscribe|remove (me|us)|not interested|stop emailing|do not contact|don't contact|do not email|no thanks|opt.?out|opt (me|us) out|wrong person|leave (me|us) alone|stop contacting|take (me|us) off|don't email|no more emails?|please stop)\b|^\s*stop\s*[.!]*\s*$", re.IGNORECASE)
 OOO_REPLY_RE = re.compile(r"out of office|automatic reply|auto-?reply|on vacation|away from (the )?office|will return|maternity leave|paternity leave|limited access to (my )?email|currently out of the office|en vacances|fuera de la oficina", re.I)
 POSITIVE_REPLY_RE = re.compile(r"\b(interested|send (me |us )?(over |the )?(details|info|information|terms)|tell me more|sounds good|let'?s talk|call me|sign me up|how do (i|we) (start|sign up|get started)|when can (i|we) start|yes[,!.\s]|i'?m in|count me in|more details|what are the terms|how does it work|how much|what('s| is| are) the (rate|rates|cost|price|pricing|fee|percentage|split)|what do (i|you) need|send (me )?(the )?(application|paperwork|contract)|where do i sign|pricing\??|still have (spots|trucks|openings))\b", re.IGNORECASE)
 
 
+def _match_variants(text: str):
+    """Yield normalized variants for matching: zero-width chars removed entirely
+    (unsub\\u200bscribe -> unsubscribe) AND treated as word boundaries
+    (remove\\u200bme -> remove me). Either variant matching counts — a sender
+    can't evade by placement (n5-01 OC-3 zero-width pin)."""
+    import unicodedata
+    base = _norm_for_intent_match(text or "")
+    yield base
+    zw = "".join(ch if unicodedata.category(ch) != "Cf" else " " for ch in unicodedata.normalize("NFKC", text or ""))
+    zw = re.sub(r"\s+", " ", zw)
+    yield zw
+
+
 def _neg_search(text: str) -> bool:
-    return bool(NEGATIVE_REPLY_RE.search(_norm_for_intent_match(text or "")))
+    return any(NEGATIVE_REPLY_RE.search(v) for v in _match_variants(text))
+
+
+def _neg_search_combined(fresh_text: str, subject: str) -> bool:
+    """Per-field OR combined match — catches split attacks ('remove' in subject,
+    'me' in body) that evade per-field matching (n5-01 OC-1 pin)."""
+    if _neg_search(fresh_text) or _neg_search(subject):
+        return True
+    return _neg_search((subject or "") + " " + (fresh_text or ""))
 
 
 def _pos_search(text: str) -> bool:
-    return bool(POSITIVE_REPLY_RE.search(_norm_for_intent_match(text or "")))
+    return any(POSITIVE_REPLY_RE.search(v) for v in _match_variants(text))
 
 def _ambiguous_quoted_chain(fresh_text: str) -> bool:
     """True when positive intent is in the FIRST blank-line-separated block but
@@ -3183,7 +3207,7 @@ def imap_poll_once() -> dict[str, Any]:
                                 # fresh text always suppresses — ambiguity never shields it. Ambiguity only
                                 # changes routing: suppress + flag for operator review (warm-lead recovery)
                                 # instead of silent terminal auto-negative.
-                                negative_present = _neg_search(fresh_text) or _neg_search(subject)
+                                negative_present = _neg_search_combined(fresh_text, subject)
                                 auto_negative = negative_present and not ambiguous_chain
                                 review_negative = negative_present and ambiguous_chain
                                 auto_positive = (not negative_present) and not ambiguous_chain and _pos_search(fresh_text)
@@ -8926,7 +8950,7 @@ def record_inbound_message(conn: sqlite3.Connection, sender: str, subject: str, 
     ambiguous_chain = _ambiguous_quoted_chain(fresh_text)
     # compliance-first (round n4 OC-5): see ingest path — opt-out language always suppresses;
     # ambiguity routes to suppress+review instead of terminal auto-negative.
-    negative_present = _neg_search(fresh_text) or _neg_search(subject)
+    negative_present = _neg_search_combined(fresh_text, subject)
     auto_negative = negative_present and not ambiguous_chain
     review_negative = negative_present and ambiguous_chain
     auto_positive = (not negative_present) and not ambiguous_chain and _pos_search(fresh_text)

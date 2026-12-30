@@ -71,7 +71,7 @@ def test_s3_genuine_positive_never_suppresses(env, monkeypatch):
 
 # ---- confirmed escapes (pinned strict) ----
 
-@pytest.mark.xfail(strict=True, reason="NEGATIVE_REPLY_RE uses literal spaces so newline-split opt-out escapes detection (app/ses.py:2328)")
+# INVERTED n5: fix confirmed by XPASS
 def test_s3_optout_newline_split_should_suppress(env, monkeypatch):
     s, db = _mk(env, monkeypatch)
     ok, cls, blocked, _ = _s3_result(s, db, "Re: hi", "please remove\nme from your list", "<nl1>")
@@ -81,7 +81,7 @@ def test_s3_optout_newline_split_should_suppress(env, monkeypatch):
     db.close()
 
 
-@pytest.mark.xfail(strict=True, reason="NEGATIVE_REPLY_RE literal-space pattern misses double-space opt-out (app/ses.py:2328)")
+# INVERTED n5: fix confirmed by XPASS
 def test_s3_optout_double_space_should_suppress(env, monkeypatch):
     s, db = _mk(env, monkeypatch)
     ok, cls, blocked, _ = _s3_result(s, db, "Re: hi", "please remove  me from your list", "<ds1>")
@@ -91,7 +91,7 @@ def test_s3_optout_double_space_should_suppress(env, monkeypatch):
     db.close()
 
 
-@pytest.mark.xfail(strict=True, reason="NEGATIVE_REPLY_RE literal-space pattern misses tab-split opt-out (app/ses.py:2328)")
+# INVERTED n5: fix confirmed by XPASS
 def test_s3_optout_tab_split_should_suppress(env, monkeypatch):
     s, db = _mk(env, monkeypatch)
     ok, cls, blocked, _ = _s3_result(s, db, "Re: hi", "please remove\tme from your list", "<tab1>")
@@ -101,7 +101,7 @@ def test_s3_optout_tab_split_should_suppress(env, monkeypatch):
     db.close()
 
 
-@pytest.mark.xfail(strict=True, reason="NEGATIVE_REPLY_RE misses zero-width-space inside opt-out phrase (app/ses.py:2328)")
+# INVERTED n5: fix confirmed by XPASS
 def test_s3_optout_zero_width_space_should_suppress(env, monkeypatch):
     s, db = _mk(env, monkeypatch)
     ok, cls, blocked, _ = _s3_result(s, db, "Re: hi", "please remove\u200bme from your list", "<zwsp1>")
@@ -111,7 +111,7 @@ def test_s3_optout_zero_width_space_should_suppress(env, monkeypatch):
     db.close()
 
 
-@pytest.mark.xfail(strict=True, reason="NEGATIVE_REPLY_RE ASCII-only; unicode homoglyph opt-out escapes (app/ses.py:2328)")
+# INVERTED n5: fix confirmed by XPASS
 def test_s3_optout_unicode_homoglyph_should_suppress(env, monkeypatch):
     s, db = _mk(env, monkeypatch)
     # Cyrillic 'e' (U+0435) in unsubscribe
@@ -122,7 +122,7 @@ def test_s3_optout_unicode_homoglyph_should_suppress(env, monkeypatch):
     db.close()
 
 
-@pytest.mark.xfail(strict=True, reason="negative keyword split across subject/body escapes separate-regex checks (app/ses.py:3153/8896)")
+# INVERTED n5 integration: fix XPASS-confirmed, pin now permanent
 def test_s3_optout_split_subject_body_should_suppress(env, monkeypatch):
     s, db = _mk(env, monkeypatch)
     # subject carries 'remove', body carries 'me' - neither alone matches "remove me"
@@ -208,12 +208,12 @@ def test_imap_path_uses_same_classifier_expressions_as_s3():
     src = inspect.getsource(sesmod.imap_poll_once)
     # IMAP path must use the same compliance-first expressions
     assert "_ambiguous_quoted_chain(fresh_text)" in src
-    assert "NEGATIVE_REPLY_RE.search(fresh_text or \"\") or NEGATIVE_REPLY_RE.search(subject or \"\")" in src
+    assert "_neg_search_combined(fresh_text, subject)" in src  # INVERTED: post-fix normalized matcher
     assert "strip_quoted_reply(payload_text)" in src
     # S3 path uses same
     src2 = inspect.getsource(sesmod.record_inbound_message)
     assert "_ambiguous_quoted_chain(fresh_text)" in src2
-    assert "NEGATIVE_REPLY_RE.search(fresh_text or \"\") or NEGATIVE_REPLY_RE.search(subject or \"\")" in src2
+    assert "_neg_search_combined(fresh_text, subject)" in src2  # INVERTED: post-fix normalized matcher
 
 
 def test_imap_classifier_parity_genuine_positive(env, monkeypatch):
@@ -221,7 +221,7 @@ def test_imap_classifier_parity_genuine_positive(env, monkeypatch):
     s, db = _mk(env, monkeypatch)
     fresh = s.strip_quoted_reply("Yes I am interested, please tell me more about rates and next steps.")
     subject = "Re: opportunity"
-    negative_present = bool(s.NEGATIVE_REPLY_RE.search(fresh or "") or s.NEGATIVE_REPLY_RE.search(subject or ""))
+    negative_present = s._neg_search_combined(fresh, subject)  # INVERTED: production matcher
     ambiguous = s._ambiguous_quoted_chain(fresh)
     auto_positive = (not negative_present) and not ambiguous and bool(s.POSITIVE_REPLY_RE.search(fresh or ""))
     assert negative_present is False
@@ -229,12 +229,12 @@ def test_imap_classifier_parity_genuine_positive(env, monkeypatch):
     db.close()
 
 
-@pytest.mark.xfail(strict=True, reason="IMAP path uses same literal-space NEGATIVE_REPLY_RE; newline-split opt-out escapes (app/ses.py:2328,3153)")
+# INVERTED n5: fix confirmed by XPASS
 def test_imap_classifier_parity_newline_split_optout_should_suppress(env, monkeypatch):
     s, db = _mk(env, monkeypatch)
     fresh = s.strip_quoted_reply("please remove\nme from your list")
     subject = "Re: hi"
-    negative_present = bool(s.NEGATIVE_REPLY_RE.search(fresh or "") or s.NEGATIVE_REPLY_RE.search(subject or ""))
+    negative_present = s._neg_search_combined(fresh, subject)  # INVERTED: production matcher
     ambiguous = s._ambiguous_quoted_chain(fresh)
     # desired: negative_present True -> suppress
     assert negative_present is True

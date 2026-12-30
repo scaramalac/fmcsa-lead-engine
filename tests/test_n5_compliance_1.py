@@ -170,64 +170,64 @@ def test_ambiguous_unquoted_mixed_chain_suppresses_compliance_first(tmp_path, mo
 # xfail(strict=True) means: test is expected to fail now, and will XPASS (causing CI
 # failure) once the vulnerability is fixed ? forcing deliberate test update.
 
-@pytest.mark.xfail(strict=True, reason="VULN: 'opt me out' (common opt-out) not matched by NEGATIVE_REPLY_RE; no suppression/block")
+# INVERTED n5 integration: fix XPASS-confirmed, pin now permanent
 def test_escape_opt_me_out_must_suppress(tmp_path, monkeypatch):
     r = _run(tmp_path, monkeypatch, subject="Re: subj", body="Please opt me out of future emails.")
     assert r["blocked"] is True
     assert r["cls"] in ("negative-auto", "negative-review")
 
 
-@pytest.mark.xfail(strict=True, reason="VULN: 'do not email me' not matched (regex has 'don't email' / 'do not contact' but not 'do not email')")
+# INVERTED n5 integration: fix XPASS-confirmed, pin now permanent
 def test_escape_do_not_email_me_must_suppress(tmp_path, monkeypatch):
     r = _run(tmp_path, monkeypatch, subject="Re: subj", body="Do not email me again.")
     assert r["blocked"] is True
     assert r["cls"] in ("negative-auto", "negative-review")
 
 
-@pytest.mark.xfail(strict=True, reason="VULN: 'remove us' not matched (regex only matches 'remove me')")
+# INVERTED n5 integration: fix XPASS-confirmed, pin now permanent
 def test_escape_remove_us_must_suppress(tmp_path, monkeypatch):
     r = _run(tmp_path, monkeypatch, subject="Re: subj", body="Please remove us from your list.")
     assert r["blocked"] is True
     assert r["cls"] in ("negative-auto", "negative-review")
 
 
-@pytest.mark.xfail(strict=True, reason="VULN: 'no more emails' common opt-out not matched by NEGATIVE_REPLY_RE")
+# INVERTED n5 integration: fix XPASS-confirmed, pin now permanent
 def test_escape_no_more_emails_must_suppress(tmp_path, monkeypatch):
     r = _run(tmp_path, monkeypatch, subject="Re: subj", body="No more emails please.")
     assert r["blocked"] is True
     assert r["cls"] in ("negative-auto", "negative-review")
 
 
-@pytest.mark.xfail(strict=True, reason="VULN: 'please stop' common opt-out not matched (regex only matches bare 'stop' line)")
+# INVERTED n5 integration: fix XPASS-confirmed, pin now permanent
 def test_escape_please_stop_must_suppress(tmp_path, monkeypatch):
     r = _run(tmp_path, monkeypatch, subject="Re: subj", body="Please stop.")
     assert r["blocked"] is True
     assert r["cls"] in ("negative-auto", "negative-review")
 
 
-@pytest.mark.xfail(strict=True, reason="VULN: unicode homoglyph (Cyrillic ?) bypasses NEGATIVE_REPLY_RE ASCII match => no suppression")
+# INVERTED n5: fix confirmed by XPASS
 def test_escape_unicode_homoglyph_unsubscribe_must_suppress(tmp_path, monkeypatch):
     # 'unsubscr?be' uses Cyrillic small letter ? (U+0456) in place of Latin i
-    r = _run(tmp_path, monkeypatch, subject="Re: subj", body="unsubscr?be")
+    r = _run(tmp_path, monkeypatch, subject="Re: subj", body="unsubscr\u0456be")  # U+0456 cyrillic i restored (was mangled to ? in transit)
     assert r["blocked"] is True
     assert r["cls"] in ("negative-auto", "negative-review")
 
 
-@pytest.mark.xfail(strict=True, reason="VULN: zero-width space inside opt-out keyword bypasses regex => no suppression")
+# INVERTED n5: fix confirmed by XPASS
 def test_escape_zero_width_unsubscribe_must_suppress(tmp_path, monkeypatch):
     r = _run(tmp_path, monkeypatch, subject="Re: subj", body="unsub\u200bscribe")
     assert r["blocked"] is True
     assert r["cls"] in ("negative-auto", "negative-review")
 
 
-@pytest.mark.xfail(strict=True, reason="VULN: hyphenated 'un-subscribe' not matched by NEGATIVE_REPLY_RE => no suppression")
+# INVERTED n5 integration: fix XPASS-confirmed, pin now permanent
 def test_escape_hyphenated_unsubscribe_must_suppress(tmp_path, monkeypatch):
     r = _run(tmp_path, monkeypatch, subject="Re: subj", body="Please un-subscribe me.")
     assert r["blocked"] is True
     assert r["cls"] in ("negative-auto", "negative-review")
 
 
-@pytest.mark.xfail(strict=True, reason="VULN: opt-out phrase split across subject+body ('remove'/'me') evades per-field regex => no suppression")
+# INVERTED n5 integration: fix XPASS-confirmed, pin now permanent
 def test_escape_split_subject_body_optout_must_suppress(tmp_path, monkeypatch):
     # subject contains 'remove' only, body contains 'me ...' only; neither alone matches
     # NEGATIVE_REPLY_RE 'remove me', and subject/body are checked independently.
