@@ -56,6 +56,16 @@ PROGRESS_WINDOW = 60
 
 def _rate_ok(kind: str, ip: str, cap: int, window: int) -> bool:
     now = time.time()
+    # opportunistic sweep: unique-IP flooding must not grow this dict unboundedly —
+    # entries older than their window are dead weight (self-analysis finding)
+    if len(_BOOK_RATE) > 4096:
+        for k, (_c, st) in list(_BOOK_RATE.items()):
+            if now - st > SESSION_WINDOW:
+                del _BOOK_RATE[k]
+        if len(_BOOK_RATE) > 8192:
+            # hard bound: sustained in-window unique-IP flood — shed new keys rather
+            # than grow memory without limit; honest viewers share few IPs per window
+            return False
     key = (kind, ip)
     count, start = _BOOK_RATE.get(key, (0, now))
     if now - start >= window:
