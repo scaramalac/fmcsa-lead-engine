@@ -53,8 +53,18 @@ def _encrypt(path: Path, pw: str) -> Path:
             except OSError:
                 pass
         raise
-    os.replace(out, final)  # rename over a symlink never follows it (n5-04)
-    path.unlink()
+    try:
+        os.replace(out, final)  # rename over a symlink never follows it (n5-04)
+        path.unlink()
+    except Exception:
+        # fail-closed: a rename/unlink failure must not strand plaintext or a
+        # plaintext-copy temp at rest (n5-04 OC-13 F2/F3)
+        for victim in (path, out):
+            try:
+                victim.unlink()
+            except OSError:
+                pass
+        raise
     return final
 
 
@@ -79,9 +89,22 @@ def main() -> int:
     src = sqlite3.connect(str(DATA))
     try:
         dst = sqlite3.connect(str(raw))
-        with dst:
-            src.backup(dst)
-        dst.close()
+        try:
+            with dst:
+                src.backup(dst)
+            dst.close()
+        except Exception:
+            # fail-closed: a failed online backup must not leave the plaintext
+            # copy at rest — .bk-tmp-* matches no rotation glob (n5-04 OC-13 F1)
+            try:
+                dst.close()
+            except Exception:
+                pass
+            try:
+                raw.unlink()
+            except OSError:
+                pass
+            raise
     finally:
         src.close()
     gz_final = BKDIR / f"outreach-{stamp}.db.gz"
@@ -99,7 +122,15 @@ def main() -> int:
                 pass
         raise
     raw.unlink()
-    os.replace(gz, gz_final)
+    try:
+        os.replace(gz, gz_final)
+    except Exception:
+        # a failed rename strands the gzip'd plaintext temp — fail closed (n5-04 OC-13)
+        try:
+            gz.unlink()
+        except OSError:
+            pass
+        raise
     gz = gz_final
     pw = _passphrase()
     if not pw:
@@ -125,7 +156,14 @@ def main() -> int:
             except OSError:
                 pass
             raise
-        os.replace(docs_gz, docs_gz_final)
+        try:
+            os.replace(docs_gz, docs_gz_final)
+        except Exception:
+            try:
+                docs_gz.unlink()
+            except OSError:
+                pass
+            raise
         docs_gz = _encrypt(docs_gz_final, pw)
         logger.info("documents backup (encrypted): %s (%s KB)", docs_gz.name, docs_gz.stat().st_size // 1024)
 
@@ -136,9 +174,20 @@ def main() -> int:
         src2 = sqlite3.connect(str(leads_db))
         try:
             dst2 = sqlite3.connect(str(raw2))
-            with dst2:
-                src2.backup(dst2)
-            dst2.close()
+            try:
+                with dst2:
+                    src2.backup(dst2)
+                dst2.close()
+            except Exception:
+                try:
+                    dst2.close()
+                except Exception:
+                    pass
+                try:
+                    raw2.unlink()
+                except OSError:
+                    pass
+                raise
         finally:
             src2.close()
         gz2_final = BKDIR / f"leads-{stamp}.db.gz"
@@ -154,7 +203,14 @@ def main() -> int:
                     pass
             raise
         raw2.unlink()
-        os.replace(gz2, gz2_final)
+        try:
+            os.replace(gz2, gz2_final)
+        except Exception:
+            try:
+                gz2.unlink()
+            except OSError:
+                pass
+            raise
         gz2 = _encrypt(gz2_final, pw)
         logger.info("registry backup (encrypted): %s (%s MB)", gz2.name, gz2.stat().st_size // 1024 // 1024)
 
@@ -162,6 +218,13 @@ def main() -> int:
     for old in backups[:-KEEP_LOCAL]:
         old.unlink()
         logger.info("rotated out: %s", old.name)
+    for stale in BKDIR.glob(".bk-tmp-*"):
+        # residue from a previous crashed/failed run — plaintext at rest otherwise (n5-04 OC-13)
+        try:
+            stale.unlink()
+            logger.info("removed stale backup temp: %s", stale.name)
+        except OSError:
+            pass
     for legacy in sorted(BKDIR.glob("outreach-*.db.gz")) + sorted(BKDIR.glob("lead-docs-*.tar.gz")) + sorted(BKDIR.glob("leads-*.db.gz")):
         legacy.unlink()
         logger.info("removed legacy plaintext backup: %s", legacy.name)

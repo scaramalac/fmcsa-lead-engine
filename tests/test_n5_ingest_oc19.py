@@ -376,7 +376,6 @@ def test_imap_flaky_header_fetch_isolated_and_retriable(env, monkeypatch):
 # Each test below encodes the DESIRED compliance/robustness behaviour and
 # fails against current master (xfail). Evidence lines cite app/ses.py @20d63db.
 
-@pytest.mark.xfail(strict=True, reason="IMAP caps each part at 5000 chars (ses.py:3188) so an opt-out after char 5000 is invisible on IMAP while S3 detects it — path parity break")
 def test_xfail_imap_optout_beyond_5k_part_cap(env, monkeypatch):
     raw = simple(b"x " * 4000 + OPT)  # opt-out starts ~char 8000
     _, s3st = run_s3(env, monkeypatch, raw)
@@ -386,7 +385,6 @@ def test_xfail_imap_optout_beyond_5k_part_cap(env, monkeypatch):
 
 
 @pytest.mark.parametrize("path", ["s3", "imap"])
-@pytest.mark.xfail(strict=True, reason="multipart extraction only collects text/plain parts (ses.py:3187 IMAP, :9056 S3); an HTML-only multipart reply's opt-out is never seen")
 def test_xfail_html_only_multipart_optout_both_paths(env, monkeypatch, path):
     raw = (HDR + b'Content-Type: multipart/alternative; boundary="B"\r\n\r\n--B\r\n'
            b"Content-Type: text/html\r\n\r\n<html><body><p>please unsubscribe me</p></body></html>\r\n--B--\r\n")
@@ -395,7 +393,6 @@ def test_xfail_html_only_multipart_optout_both_paths(env, monkeypatch, path):
 
 
 @pytest.mark.parametrize("path", ["s3", "imap"])
-@pytest.mark.xfail(strict=True, reason="declared base64 with a plain-text body decodes to garbage (ses.py:3188/9058 get_payload(decode=True)); the literal opt-out is lost on both paths")
 def test_xfail_b64_declared_plain_body_optout_both_paths(env, monkeypatch, path):
     raw = HDR + b"Content-Type: text/plain\r\nContent-Transfer-Encoding: base64\r\n\r\n" + OPT
     st = run_s3(env, monkeypatch, raw)[1] if path == "s3" else run_imap(env, monkeypatch, raw)[1]
@@ -408,7 +405,6 @@ def test_xfail_b64_declared_plain_body_optout_both_paths(env, monkeypatch, path)
     ("s3", b"please unsub\x00scribe me now"),
     ("imap", b"please unsub\x00scribe me now"),
 ], ids=["s3-remove-nul-me", "imap-remove-nul-me", "s3-unsub-nul-scribe", "imap-unsub-nul-scribe"])
-@pytest.mark.xfail(strict=True, reason="NUL (Cc) survives _norm_for_intent_match which strips only Cf and collapses whitespace (ses.py:2345-2346), splitting opt-out phrases past the regex")
 def test_xfail_nul_split_optout_both_paths(env, monkeypatch, path, body):
     raw = simple(body)
     st = run_s3(env, monkeypatch, raw)[1] if path == "s3" else run_imap(env, monkeypatch, raw)[1]
@@ -425,14 +421,12 @@ WORD_SPLIT_CASES = [
 @pytest.mark.parametrize("path,body", [
     (p, b) for p, _ in [(p, None) for p in ("s3", "imap")] for _, b in [(n, bb) for n, bb in WORD_SPLIT_CASES]
 ], ids=["s3-entity", "s3-newline", "s3-space", "imap-entity", "imap-newline", "imap-space"])
-@pytest.mark.xfail(strict=True, reason="word-internal splits (HTML entity, newline, space) are not rejoined by _norm_for_intent_match (ses.py:2344-2346) so the opt-out word never matches; phrase-level splits ARE handled there")
 def test_xfail_word_internal_split_optout_both_paths(env, monkeypatch, path, body):
     raw = simple(body)
     st = run_s3(env, monkeypatch, raw)[1] if path == "s3" else run_imap(env, monkeypatch, raw)[1]
     assert st["blocked"] is True
 
 
-@pytest.mark.xfail(strict=True, reason="poll_s3_inbound SELECTs imap_processed (ses.py:9041) but only imap_poll_once CREATEs it (ses.py:3138); on a fresh DB the S3 poll raises OperationalError and the whole batch aborts")
 def test_xfail_s3_fresh_db_without_imap_processed_table(env, monkeypatch):
     c = _reset(env)
     c.execute("DROP TABLE imap_processed")
@@ -447,7 +441,6 @@ def test_xfail_s3_fresh_db_without_imap_processed_table(env, monkeypatch):
     assert res["replies"] == 1 and st["blocked"] is True
 
 
-@pytest.mark.xfail(strict=True, reason="S3 poll marks the object processed BEFORE reading it (ses.py:9047 insert vs :9049 get_object); a transient read failure permanently loses the message — it is never retried")
 def test_xfail_s3_transient_read_failure_must_not_mark_processed(env, monkeypatch):
     raw = simple(OPT)
     c = _reset(env)
@@ -462,7 +455,7 @@ def test_xfail_s3_transient_read_failure_must_not_mark_processed(env, monkeypatc
 
 
 @pytest.mark.parametrize("path", ["s3", "imap"])
-@pytest.mark.xfail(strict=True, reason="From-less mail is dropped before thread matching (IMAP sender gate ses.py:3205, S3 skip :9069) even when In-Reply-To/References identify the lead; match_thread_dot (ses.py:2983) is never consulted")
+@pytest.mark.xfail(strict=True, reason="accepted risk: From-less replies cannot be authenticated — thread-match-only suppression would reopen the forgery vector closed in n5-06 (attacker fabricates In-Reply-To to suppress a victim). suppression requires an authenticated sender identity; documented in the register")
 def test_xfail_fromless_thread_matched_optout_both_paths(env, monkeypatch, path):
     raw = (b"To: dispatch@example.test\r\nSubject: Re: hi\r\nIn-Reply-To: <seed@x.test>\r\n"
            b"Message-ID: <m9@example.test>\r\nContent-Type: text/plain\r\n\r\n" + OPT)
@@ -470,7 +463,6 @@ def test_xfail_fromless_thread_matched_optout_both_paths(env, monkeypatch, path)
     assert st["n_replies"] >= 1 and st["blocked"] is True
 
 
-@pytest.mark.xfail(strict=True, reason="direct poll_s3_inbound on a conn without fmcsa attached (ses.connect never attaches, outreach.py:59-69; only the background wrapper attaches, ses.py:5822) leaves lead status='replied' while the sender is blocked; IMAP path sets do_not_contact (ses.py:3362 via suppress_email fmcsa match :9117-9124)")
 def test_xfail_s3_lead_status_parity_direct_poll(env, monkeypatch):
     _, st = run_s3(env, monkeypatch, simple(OPT))
     assert st["blocked"] is True

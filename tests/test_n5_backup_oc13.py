@@ -129,11 +129,6 @@ def _can_symlink(tmp_path: Path) -> bool:
 # CONFIRMED VULNERABILITIES — strict xfail pins (integrator fixes)
 # --------------------------------------------------------------------------
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="CONFIRMED: src.backup() failure leaves full-plaintext .bk-tmp-* in BKDIR "
-           "(backup_outreach.py:78-86 has finally-close only; no sweep matches .bk-tmp-*)",
-)
 def test_sqlite_backup_failure_leaves_no_plaintext_at_rest(tmp_path, monkeypatch):
     paths = _patch_env(monkeypatch, tmp_path)
 
@@ -166,11 +161,6 @@ def test_sqlite_backup_failure_leaves_no_plaintext_at_rest(tmp_path, monkeypatch
     assert leftovers == [], f"plaintext at rest after backup failure: {leftovers}"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="CONFIRMED: os.replace in _encrypt (line 56) is outside the try/except — "
-           "rename failure leaves the plaintext source at rest",
-)
 def test_encrypt_replace_failure_leaves_no_plaintext(tmp_path, monkeypatch):
     _patch_env(monkeypatch, tmp_path)
     payload = tmp_path / "payload.db.gz"
@@ -196,11 +186,6 @@ def test_encrypt_replace_failure_leaves_no_plaintext(tmp_path, monkeypatch):
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="CONFIRMED: os.replace(gz, gz_final) at line 102 has no handler — "
-           "rename failure leaves the full-plaintext .bk-tmp-* gzip temp at rest",
-)
 def test_replace_before_encrypt_leaves_no_plaintext(tmp_path, monkeypatch):
     paths = _patch_env(monkeypatch, tmp_path)
     monkeypatch.setattr(bo.subprocess, "run", FakeGPG("ok"))
