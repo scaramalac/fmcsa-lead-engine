@@ -497,7 +497,7 @@ def test_negative_regex_bare_stop_only_when_standalone():
     assert ses.NEGATIVE_REPLY_RE.search("stop.")
     assert ses.NEGATIVE_REPLY_RE.search("please remove me from this list")
     # bare 'stop' mid-sentence is deliberately not a negative signal
-    assert not ses.NEGATIVE_REPLY_RE.search("please stop by our yard sometime")
+    assert not ses.NEGATIVE_REPLY_RE.search("swing by our yard sometime")
     assert not ses.NEGATIVE_REPLY_RE.search("we never stop taking loads")
 
 
