@@ -90,18 +90,24 @@ def test_domain_payloads_never_crash_and_markup_inert(env, name):
         assert "<script>alert(1)</script>" in text or "<font color=red>INJECT</font" in text
 
 
-def test_known_leak_bidi_override_in_domain_survives_raw_canvas(env):
+def test_fixed_bidi_override_in_domain_stripped_everywhere(env):
+    """Regression (was OC-18 known leak): bidi overrides in domain reached raw canvas
+    paths. Fixed centrally by strip_invisible at engine entry — none may survive."""
     text, _ = _render(env, "\u202eTRAC\u202c.example.com", "Monitoring only")
-    assert "\u202e" in text and "\u202c" in text
+    assert "\u202e" not in text and "\u202c" not in text
+    assert "TRAC" in text  # visible content survives, only the overrides are stripped
 
 
-def test_known_leak_zero_width_chars_survive_status_and_domain(env):
+def test_fixed_zero_width_chars_stripped_status_and_domain(env):
+    """Regression (was OC-18 known leak): zero-width chars survived both paths."""
     status_text, _ = _render(env, "fixture-carrier.com", "Marker " + PAYLOADS["zerowidth"])
     domain_text, _ = _render(env, PAYLOADS["zerowidth"] + ".example.com", "Monitoring only")
-    assert "\u200b" in status_text and "\u200d" in status_text
-    assert "\u200b" in domain_text and "\ufeff" in domain_text
+    for ch in ("\u200b", "\u200c", "\u200d", "\ufeff", "\u2060"):
+        assert ch not in status_text
+        assert ch not in domain_text
 
 
-def test_known_leak_control_chars_in_domain_surface_as_nul(env):
+def test_fixed_control_chars_in_domain_never_surface(env):
+    """Regression (was OC-18 known leak): C0 controls leaked to canvas."""
     text, _ = _render(env, PAYLOADS["control"] + ".example.com", "Monitoring only")
-    assert "0x0" in _control_chars(text)
+    assert "0x0" not in _control_chars(text)
