@@ -322,6 +322,7 @@ async def check(request: Request):
 # per-token (stops hammering one snapshot) and global (stops aggregate CPU burn)
 _RATE_TOKEN: dict = {}
 _RATE_GLOBAL: list = []
+_SAMPLE_CACHE: bytes | None = None
 
 
 def _report_rate_ok() -> bool:
@@ -335,13 +336,18 @@ def _report_rate_ok() -> bool:
 
 
 def _token_rate_ok(token: str) -> bool:
+    # validate shape before keying — adversarial junk must never allocate limiter state
+    if not (20 <= len(token) <= 200):
+        return True  # invalid tokens are rejected downstream anyway; no state needed
+    import hashlib as _hl
+    key = _hl.sha256(token.encode()).hexdigest()[:32]
     now = time.time()
-    hits = [t for t in _RATE_TOKEN.get(token, []) if now - t < 600]
+    hits = [t for t in _RATE_TOKEN.get(key, []) if now - t < 600]
     if len(hits) >= 10:  # 10 downloads per 10min per assessment — generous for retries
-        _RATE_TOKEN[token] = hits
+        _RATE_TOKEN[key] = hits
         return False
     hits.append(now)
-    _RATE_TOKEN[token] = hits
+    _RATE_TOKEN[key] = hits
     if len(_RATE_TOKEN) > 5000:  # bound memory
         for k in list(_RATE_TOKEN)[:1000]:
             _RATE_TOKEN.pop(k, None)
@@ -435,6 +441,14 @@ async def sample_report(request: Request):
         return Response(status_code=200, headers={"Cache-Control": "no-store"})
     import asyncio
 
+    global _SAMPLE_CACHE
+    if _SAMPLE_CACHE is not None:
+        # fixed deterministic content — serve the cached bytes; no per-hit CPU cost,
+        # which also closes the unthrottled-generation DoS vector
+        return _strict(Response(content=_SAMPLE_CACHE, media_type="application/pdf",
+                                headers={"Content-Disposition": 'inline; filename="Sample_Cybersecurity_Assessment.pdf"',
+                                         "Cache-Control": "no-store", "X-Robots-Tag": "noindex"}))
+
     snap = {
         "domain": "sample-greatlakes-hauling.example.com",
         "rows": SAMPLE_ROWS,
@@ -451,6 +465,7 @@ async def sample_report(request: Request):
 
     try:
         pdf = await asyncio.get_event_loop().run_in_executor(None, _generate)
+        _SAMPLE_CACHE = pdf
     except Exception:
         return JSONResponse({"error": "sample generation failed"}, status_code=500)
     resp = Response(
