@@ -108,7 +108,11 @@ def test_all_statuses_queued_when_on(env):
     assert n >= 7
 
 
-def test_switch_off_skips_status(env):
+def test_switch_off_backfills_after_unheld_priority(env):
+    """Pre-dec-30 this pinned hard exclusion of switched-off statuses. Operator directive
+    dec 30: capacity never idles — held/manual-off pools BACKFILL remaining capacity after
+    unheld pools are exhausted. Pin here: unheld leads always enroll first (priority).
+    Strict ordering/exhaustion pins live in test_held_fallback_fill.py."""
     conn = get_conn(env)
     conn.execute("INSERT INTO settings(key,value,updated_at) VALUES('send_status_revoked','0','2026-01-01')")
     conn.execute("INSERT INTO settings(key,value,updated_at) VALUES('send_status_inactive','0','2026-01-01')")
@@ -116,9 +120,7 @@ def test_switch_off_skips_status(env):
     conn.close()
     env["ses"].auto_queue_leads()
     q = queued(env)
-    assert "R1" not in q, "revoked must be skipped when switch off"
-    assert "I1" not in q, "inactive must be skipped when switch off"
-    assert "A1" in q
+    assert "A1" in q and "A2" in q and "P1" in q, f"unheld pools must fill first: {q}"
 
 
 def test_shares_respected(env):

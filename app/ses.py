@@ -11561,12 +11561,23 @@ def compute_allocation_plan(conn, settings, overrides: dict | None = None) -> di
     per_status: dict[str, int] = {fk: 0 for fk in fine_keys}
     consumed: dict[str, int] = {}
     simulated_added = 0
-    for fine_raw in fine_keys + [f + "__fill" for f in fill_keys]:
-        fill = fine_raw.endswith("__fill")
-        fine = fine_raw[:-6] if fill else fine_raw
+    # Operator directive (dec 30): capacity never idles because of status holds. Order of
+    # preference: (1) main passes over unheld statuses, (2) fill passes over unheld statuses,
+    # (3) held-status fallback passes, (4) held fill passes consuming whatever capacity remains.
+    # Holds still shape priority and remain recorded/monitored — they just no longer zero out
+    # the day's volume: when enabled pools are exhausted, held pools backfill the remainder.
+    held_keys = [f for f in fine_keys if not status_targeting_enabled(conn, f)]
+    held_fill_keys = [f for f in fill_keys if f in held_keys]
+    pass_order = (
+        [(f, False, False) for f in fine_keys]
+        + [(f, True, False) for f in fill_keys]
+        + [(f, False, True) for f in held_keys]
+        + [(f, True, True) for f in held_fill_keys]
+    )
+    for fine, fill, held_pass in pass_order:
         if simulated_added >= remaining:
             break
-        if not status_targeting_enabled(conn, fine):
+        if not held_pass and not status_targeting_enabled(conn, fine):
             continue
         share_key = fine if fine_mode else (fine if fine in ("active", "pending", "inactive") else "other")
         budget = (remaining - simulated_added) if fill else (round(remaining * share_of(fine) / total_share) - consumed.get(share_key, 0))
@@ -11580,7 +11591,8 @@ def compute_allocation_plan(conn, settings, overrides: dict | None = None) -> di
         simulated_added += take
         per_status[fine] = per_status.get(fine, 0) + take
         if take:
-            passes.append({"status": fine, "fill_pass": fill, "budget": budget, "inventory": inventory.get(fine, 0), "planned": take})
+            passes.append({"status": fine, "fill_pass": fill, "held_fallback": held_pass,
+                           "budget": budget, "inventory": inventory.get(fine, 0), "planned": take})
 
     unused = remaining - simulated_added
     return {
