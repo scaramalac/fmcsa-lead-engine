@@ -6154,7 +6154,7 @@ async function loadCyberPdfSettings() {
     btn.dataset.wired = '1';
     btn.onclick = async () => {
       const payload = {};
-      ['report_title','brand_line','advisor_name','advisor_title','phone','email','website','booking_url','score_url','disclaimer'].forEach(k => {
+      ['report_title','brand_line','advisor_name','advisor_title','phone','email','website','booking_url','score_url','disclaimer','template'].forEach(k => {
         const el = $('pdfSet_' + k);
         if (el) payload[k] = el.value;
       });
