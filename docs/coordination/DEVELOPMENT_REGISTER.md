@@ -90,7 +90,7 @@ Evidence-backed % per phase (integrator-assessed):
 1. deliverability placement ~28% inbox — domain reputation warming; mailbox-probe VPS option documented, needs Stan's AWS decision
 2. Postmaster zero-sync — needs Stan's OAuth re-consent (user action)
 3. census power_units self-reported noise — mitigated by driver-ratio plausibility filter in fill; inherent to source
-4. 6 uncertain queue rows in production — quarantined mid-handoff around deploy windows; awaiting Stan's reconcile-vs-accept decision
+4. ~~6 uncertain queue rows~~ RESOLVED 2026-12-30 — Stan accepted the loss; all 6 cancelled in production with explanatory error rows, zero uncertain remaining
 6. From-less thread-matched replies never suppress — ACCEPTED RISK (2026-12-30): a From-less message is unauthenticated by definition; thread-match-only suppression would reopen the forgery vector closed in n5-06 (fabricated In-Reply-To suppresses a victim carrier). Pin restored as documented xfail.
 7. scan-full vs scan-cap tension — RESOLVED for scanning (2026-12-30): both ingest transports scan the full decoded body for intent; only STORAGE is capped at 20000 chars. Tail opt-outs can never be missed; memory exposure unchanged (bytes already fetched). Tradeoff: hostile tail content can flip classification — mitigated by quote-stripping + ambiguity routing, accepted per compliance-first.
 
