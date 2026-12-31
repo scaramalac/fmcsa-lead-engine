@@ -719,3 +719,58 @@ async def public_testimonials(request: Request):
         return _strict(JSONResponse({"testimonials": [dict(r) for r in rows]}))
     finally:
         conn.close()
+
+
+# ---------------- content management (P0 section 12) — published-only public endpoint ----------------
+# Content records carry editable copy. The public endpoint serves ONLY published
+# content; absent keys fall back to the HTML/JS embedded defaults, so the page can
+# never render blank or half-edited. Drafts are workspace-internal until published.
+
+def _content_table(conn):
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS content_record(
+             key TEXT PRIMARY KEY,
+             draft TEXT NOT NULL DEFAULT '',
+             published TEXT NOT NULL DEFAULT '',
+             version INTEGER NOT NULL DEFAULT 0,          -- increments per publish
+             updated_by TEXT NOT NULL DEFAULT '',
+             updated REAL NOT NULL DEFAULT 0,
+             published_at REAL NOT NULL DEFAULT 0)""")
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS content_version(
+             key TEXT NOT NULL,
+             version INTEGER NOT NULL,
+             text TEXT NOT NULL,
+             published_by TEXT NOT NULL DEFAULT '',
+             published_at REAL NOT NULL,
+             PRIMARY KEY(key, version))""")
+    conn.commit()
+
+
+# keys the public surface is allowed to expose — the allowlist is the contract,
+# so operator mistakes can never leak internal records onto the public page
+PUBLIC_CONTENT_KEYS = frozenset({
+    "hero.A.headline", "hero.A.sub", "hero.B.headline", "hero.B.sub",
+    "hero.C.headline", "hero.C.sub",
+    "calc.headline", "threats.headline", "score.headline",
+    "proof.headline", "services.headline", "faq.headline",
+})
+
+
+@router.get("/score/api/content")
+async def public_content(request: Request):
+    cfg = _cfg_or_none()
+    if cfg is not None and not _host_ok(request, cfg):
+        return JSONResponse({"detail": "Wrong host."}, status_code=400)
+    conn = sqlite3.connect(os.environ.get("SCORE_DB", str(Path.cwd() / "data" / "score.db")))
+    conn.row_factory = sqlite3.Row
+    try:
+        _content_table(conn)
+        rows = conn.execute(
+            "SELECT key, published FROM content_record WHERE published != ''").fetchall()
+        out = {r["key"]: r["published"] for r in rows if r["key"] in PUBLIC_CONTENT_KEYS}
+        resp = JSONResponse({"content": out})
+        resp.headers["Cache-Control"] = "public, max-age=60"
+        return _strict(resp)
+    finally:
+        conn.close()

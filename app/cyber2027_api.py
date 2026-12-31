@@ -3,6 +3,7 @@ Wires the pure engine into the shared submission path with tenant enforcement.""
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 from datetime import datetime
@@ -1036,3 +1037,138 @@ async def review_testimonial(request: Request, tid: str, body: dict = Body(...))
         return {"id": tid, "status": newstatus}
     finally:
         tc.close()
+
+
+# ---------------- content management (P0 section 12): draft/publish/version/rollback ----------------
+CMS_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{1,60}$")
+
+
+def _cms_conn():
+    import os as _os
+    from pathlib import Path as _P
+    conn = sqlite3.connect(_os.environ.get("SCORE_DB", str(_P.cwd() / "data" / "score.db")), timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS content_record(
+             key TEXT PRIMARY KEY, draft TEXT NOT NULL DEFAULT '', published TEXT NOT NULL DEFAULT '',
+             version INTEGER NOT NULL DEFAULT 0, updated_by TEXT NOT NULL DEFAULT '',
+             updated REAL NOT NULL DEFAULT 0, published_at REAL NOT NULL DEFAULT 0)""")
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS content_version(
+             key TEXT NOT NULL, version INTEGER NOT NULL, text TEXT NOT NULL,
+             published_by TEXT NOT NULL DEFAULT '', published_at REAL NOT NULL,
+             PRIMARY KEY(key, version))""")
+    conn.commit()
+    return conn
+
+
+@router.get("/api/cyber2027/content")
+async def cms_list(request: Request):
+    conn = _conn()
+    _enforce(conn, request, "viewer")
+    cc = _cms_conn()
+    try:
+        rows = cc.execute("SELECT * FROM content_record ORDER BY key").fetchall()
+        return {"records": [dict(r) for r in rows]}
+    finally:
+        cc.close()
+
+
+@router.put("/api/cyber2027/content/{key}")
+async def cms_save_draft(request: Request, key: str, body: dict = Body(...)):
+    """Save draft text. Drafts never affect the public page — only publish does.
+    Angle brackets rejected: content renders via textContent everywhere, so markup
+    in copy is always a mistake, never a feature."""
+    conn = _conn()
+    email, _ = _enforce(conn, request, "recruiter")
+    if not CMS_KEY_RE.fullmatch(key or ""):
+        raise HTTPException(400, "invalid key shape")
+    text = body.get("text")
+    if not isinstance(text, str) or not (1 <= len(text.strip()) <= 2000):
+        raise HTTPException(400, "text must be 1-2000 characters")
+    if "<" in text or ">" in text:
+        raise HTTPException(400, "angle brackets not allowed in copy")
+    import time as _t
+    cc = _cms_conn()
+    try:
+        cc.execute(
+            "INSERT INTO content_record(key, draft, updated_by, updated) VALUES(?,?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET draft=excluded.draft, updated_by=excluded.updated_by, updated=excluded.updated",
+            (key, text.strip(), email or "", _t.time()))
+        cc.commit()
+        return {"key": key, "draft_saved": True}
+    finally:
+        cc.close()
+
+
+@router.post("/api/cyber2027/content/{key}/publish")
+async def cms_publish(request: Request, key: str):
+    """Publish the current draft: archives the prior published text as a version,
+    increments version, copies draft→published. Atomic per key."""
+    conn = _conn()
+    email, _ = _enforce(conn, request, "recruiter")
+    if not CMS_KEY_RE.fullmatch(key or ""):
+        raise HTTPException(400, "invalid key shape")
+    import time as _t
+    cc = _cms_conn()
+    try:
+        row = cc.execute("SELECT * FROM content_record WHERE key=?", (key,)).fetchone()
+        if not row or not row["draft"].strip():
+            raise HTTPException(409, "no draft to publish")
+        now = _t.time()
+        if row["published"]:
+            cc.execute(
+                "INSERT OR REPLACE INTO content_version(key, version, text, published_by, published_at) VALUES(?,?,?,?,?)",
+                (key, row["version"], row["published"], row["updated_by"], row["published_at"]))
+        newversion = row["version"] + 1
+        cc.execute(
+            "UPDATE content_record SET published=draft, version=?, published_at=? WHERE key=?",
+            (newversion, now, key))
+        cc.commit()
+        return {"key": key, "version": newversion, "published": True}
+    finally:
+        cc.close()
+
+
+@router.get("/api/cyber2027/content/{key}/versions")
+async def cms_versions(request: Request, key: str):
+    conn = _conn()
+    _enforce(conn, request, "viewer")
+    cc = _cms_conn()
+    try:
+        rows = cc.execute(
+            "SELECT version, text, published_by, published_at FROM content_version WHERE key=? ORDER BY version DESC LIMIT 50",
+            (key,)).fetchall()
+        return {"key": key, "versions": [dict(r) for r in rows]}
+    finally:
+        cc.close()
+
+
+@router.post("/api/cyber2027/content/{key}/rollback/{version}")
+async def cms_rollback(request: Request, key: str, version: int):
+    """Rollback = publish an archived version as the new current version. Never rewrites
+    history — rollback itself is a new version, so the audit trail stays complete."""
+    conn = _conn()
+    email, _ = _enforce(conn, request, "recruiter")
+    import time as _t
+    cc = _cms_conn()
+    try:
+        archived = cc.execute(
+            "SELECT text FROM content_version WHERE key=? AND version=?", (key, version)).fetchone()
+        if not archived:
+            raise HTTPException(404, "version not found")
+        row = cc.execute("SELECT * FROM content_record WHERE key=?", (key,)).fetchone()
+        if not row:
+            raise HTTPException(404, "key not found")
+        now = _t.time()
+        cc.execute(
+            "INSERT OR REPLACE INTO content_version(key, version, text, published_by, published_at) VALUES(?,?,?,?,?)",
+            (key, row["version"], row["published"], row["updated_by"], row["published_at"]))
+        newversion = row["version"] + 1
+        cc.execute(
+            "UPDATE content_record SET published=?, draft=?, version=?, published_at=?, updated_by=? WHERE key=?",
+            (archived["text"], archived["text"], newversion, now, email or "", key))
+        cc.commit()
+        return {"key": key, "version": newversion, "rolled_back_to": version}
+    finally:
+        cc.close()

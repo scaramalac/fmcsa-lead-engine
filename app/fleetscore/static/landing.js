@@ -92,6 +92,25 @@ if (variant !== "A" && HERO_VARIANTS[variant]) {
   if (subel) subel.textContent = HERO_VARIANTS[variant].sub;
 }
 
+/* ---- CMS published content overrides (P0 section 12) ----
+   precedence: published CMS copy > embedded variant copy > HTML default.
+   Absent keys never blank anything — the fallback chain always renders. */
+(function () {
+  fetch("/score/api/content", { credentials: "same-origin" }).then(function (r) {
+    return r.ok ? r.json() : null;
+  }).then(function (data) {
+    if (!data || !data.content) return;
+    var c = data.content;
+    document.querySelectorAll("[data-cms-key]").forEach(function (el) {
+      var key = el.getAttribute("data-cms-key");
+      if (c[key]) el.textContent = c[key];  /* textContent — markup injection impossible */
+    });
+    var hh = c["hero." + variant + ".headline"], hs = c["hero." + variant + ".sub"];
+    if (hh) { var h1el = document.querySelector(".hero h1"); if (h1el) h1el.textContent = hh; }
+    if (hs) { var subel = document.querySelector(".hero .sub"); if (subel) subel.textContent = hs; }
+  }).catch(function () {});
+})();
+
 function emit(event, meta) {
   try {
     fetch("/score/api/event", {
