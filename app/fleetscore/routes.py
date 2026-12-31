@@ -237,7 +237,7 @@ async def page(request: Request):
 
 @router.get("/score/assets/{asset}")
 async def asset(request: Request, asset: str):
-    if asset not in ("score.js", "score.css"):
+    if asset not in ("score.js", "score.css", "landing.js"):
         raise HTTPException(404)
     resp = FileResponse(STATIC / asset)
     return _strict(resp)

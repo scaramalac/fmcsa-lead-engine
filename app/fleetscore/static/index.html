@@ -1,56 +1,256 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>Free domain security score · Fleet cybersecurity</title>
+<meta name="description" content="Free cybersecurity score for trucking companies. Check your domain's public email protections in minutes — no passwords, no software, no obligation.">
+<title>Free Security Score for Trucking Companies · Fleet Cybersecurity</title>
 <link rel="stylesheet" href="/score/assets/score.css">
-<script defer src="/score/assets/score.js"></script></head><body>
-<header><div class="wrap row"><div class="brand"><svg width="34" height="36" viewBox="0 0 40 42" fill="none" aria-hidden="true"><path d="M20 2 36 8v11c0 10-8 16-16 21C12 35 4 29 4 19V8Z" stroke="#71e5c8" stroke-width="3"/><path d="M11 13h18M11 19h13M11 25h8" stroke="#71e5c8" stroke-width="3"/></svg> Fleet cybersecurity</div><a class="book" href="/book">Book a call →</a></div></header>
-<main class="wrap">
-<noscript>Please enable JavaScript for Cloudflare verification.</noscript>
-<!-- preview notice -->
+<script defer src="/score/assets/score.js"></script>
+<script defer src="/score/assets/landing.js"></script></head><body>
+
+<!-- SECTION A — minimal sticky header -->
+<header class="sitehead"><div class="wrap row">
+<div class="brand"><svg width="34" height="36" viewBox="0 0 40 42" fill="none" aria-hidden="true"><path d="M20 2 36 8v11c0 10-8 16-16 21C12 35 4 29 4 19V8Z" stroke="#71e5c8" stroke-width="3"/><path d="M11 13h18M11 19h13M11 25h8" stroke="#71e5c8" stroke-width="3"/></svg><span>Fleet <b>Cybersecurity</b></span></div>
+<nav class="headnav" aria-label="Primary"><a href="#score-section">Free Security Score</a><a class="book" href="/book">Book a Call</a></nav>
+</div></header>
+
+<main>
+<noscript><div class="wrap"><p class="noscript-note">Please enable JavaScript — Cloudflare verification and the security score require it.</p></div></noscript>
+
+<!-- SECTION B — hero and immediate offer (Variant A: financial loss) -->
 <div id="start">
-<div class="hero"><div class="caps">For motor carriers</div><h1>How well is your email domain protected?</h1>
-<p>Get a free score for six public policy signals and a report you can review with your IT team.</p></div>
-<div class="card">
+<section class="hero" id="hero"><div class="wrap">
+<div class="caps">For US trucking companies with 50+ trucks</div>
+<h1>What If Your Next $48,000 Freight Payment Went to a Cybercriminal?</h1>
+<p class="sub">A fraudulent email can redirect a payment your trucks already earned. Find out which email protections your company has in place — and what deserves attention. <span class="micro-inline">$48,000 is an illustrative scenario, not a prediction.</span></p>
+
+<div class="herogrid">
+<div class="card heroform">
 <div class="steps"><span><b>1</b> Domain</span><span><b>2</b> Verification</span><span><b>3</b> Report</span></div>
-<div class="startgrid">
-<form id="entry" autocomplete="off"><h2>Check your company domain</h2><p class="muted">No email address or signup required.</p>
+<form id="entry" autocomplete="off"><h2>Check your company domain — free</h2>
 <label class="field" for="domain">Company domain</label><input id="domain" type="text" placeholder="yourcompany.com" spellcheck="false" required maxlength="251" inputmode="url" autocapitalize="off" autocomplete="off" aria-describedby="privacy">
 <label class="consent"><input type="checkbox" id="consent" required autocomplete="off"><span>I own this domain or have permission to check its public email and DNS policies.</span></label>
 <div id="widget"></div>
 <div id="notice" aria-live="polite">Confirm your authorization to begin Cloudflare verification.</div>
 <button id="retry" type="button" class="bare" hidden>Retry verification</button>
-<button type="submit" id="submit" class="cta" disabled>Get my free score →</button>
-<p id="privacy" class="micro">Cloudflare checks the request for abuse. After verification, the service asks Google Public DNS for policy records. Checking a domain does not subscribe you to marketing.</p>
+<button type="submit" id="submit" class="cta" disabled>Get My Free Security Score →</button>
+<p id="privacy" class="micro">Cloudflare checks the request for abuse. After verification, the service reads public DNS policy records. Checking a domain does not subscribe you to marketing.</p>
+<div class="reassure"><span>Free security score</span><span>No passwords required</span><span>No software installation</span><span>No email required to see your score</span><span>No purchase obligation</span></div>
 </form>
-<aside><div class="caps">What your report covers</div>
-<h2>Six checks. One action plan.</h2>
-<div class="feature"><b>01</b><div><strong>Sender identity</strong><p>SPF and DMARC help other mail systems evaluate email sent in your name.</p></div></div>
-<div class="feature"><b>02</b><div><strong>Domain policies</strong><p>DNSSEC and certificate issuance rules help your IT team review domain safeguards.</p></div></div>
-<div class="feature"><b>03</b><div><strong>Mail transport</strong><p>See whether your domain advertises a transport policy and a way to report delivery problems.</p></div></div>
-<div class="asideFoot">Private PDF &nbsp; · &nbsp; No passwords &nbsp; · &nbsp; No software</div>
-<p class="micro" style="margin-top:12px">Curious what you'll get? <a href="/score/api/sample-report" target="_blank" rel="noopener">View a sample report</a> — fictional company, no sign-up. Or <a href="/book?src=score">book a free consultation</a>.</p>
-</aside></div></div>
-<section class="faq"><h2>Before you start</h2>
-<details><summary>What can the score tell me?</summary>It measures published policy indicators for your exact domain. It cannot establish whether your dispatch inbox is compromised or whether a provider correctly enforces a policy.</details>
-<details><summary>Does this test my systems?</summary>No. The service reads public records from a DNS resolver. It does not connect to your web servers, test credentials, perform penetration tests or access internal systems.</details>
-<details><summary>Who receives the report?</summary>Your browser builds the PDF when you request it. It isn’t sent to sales or a partner. The server uses short-lived verification records and retains a pseudonymous authorization receipt for up to 30 days, with cleanup on subsequent requests.</details>
-</section>
 </div>
+
+<aside class="heroaside">
+<div class="samplecard">
+<div class="caps">What you'll get</div>
+<h2>A score, a report, and a straight answer.</h2>
+<p>See how your domain scores across six public email and DNS policy signals — the same signals criminals check before impersonating a trucking company — plus a prioritized action plan written in plain English.</p>
+<a class="samplelink" href="/score/api/sample-report" target="_blank" rel="noopener">View a sample report<span class="micro"> — fictional company, no sign-up</span></a>
+</div>
+<div class="videocard" id="heroVideoSlot">
+<div class="videoposter" role="img" aria-label="Video: how cybercriminals target trucking payments"><span class="playbadge" aria-hidden="true">▶</span><span class="videolen">40 seconds</span></div>
+<p class="micro">How a freight payment gets redirected — dramatization. Awareness video in production; never required for your score.</p>
+<a class="booklink" href="/book?src=hero">Book a free 15-minute call instead →</a>
+</div>
+</aside>
+</div>
+</div></section>
+</div><!-- /#start -->
+
+<!-- SECTION C — cinematic cyber fraud video (slot — asset pending) -->
+<section class="videoslot" id="fraud-video"><div class="wrap">
+<div class="caps">Why this matters</div>
+<h2>Cybercriminals don't hack trucks. They hack the inbox that runs them.</h2>
+<div class="videoframe" data-video="fraud-awareness">
+<div class="videoempty"><span class="playbadge large" aria-hidden="true">▶</span>
+<p><strong>Awareness video in production.</strong> A realistic dramatization: a trucking owner discovers someone attempted to redirect a $48,000 freight payment — then the other ways criminals use email against fleets.</p>
+<p class="micro">Dramatization disclosure: scripted scenario, no real customer depicted. Watching is never required to receive your score.</p></div>
+</div>
+<details class="transcript"><summary>Read the video transcript</summary>
+<p>A dispatcher arrives Monday morning to find the inbox full of replies to messages nobody sent. Somewhere over the weekend, someone logged in and read everything — delivery instructions, driver settlements, customer contacts. Who would notice a problem on a dispatch computer at 2 a.m.?</p>
+<p class="micro">Full production transcript will be published with the finished video.</p>
+</details>
+</div></section>
+
+<!-- SECTION D — financial impact calculator -->
+<section class="calculator" id="calculator"><div class="wrap">
+<div class="caps">Run your own numbers</div>
+<h2>What Could One Cyber Incident Cost Your Fleet?</h2>
+<p class="sectionsub">Adjust the inputs to match your operation. Results are illustrative scenarios — transparent assumptions, editable inputs, nothing presented as expected or guaranteed loss.</p>
+<div class="calcgrid">
+<div class="calcinputs card">
+<div class="presets" role="group" aria-label="Fleet size presets">
+<button type="button" data-preset="50">50 trucks</button><button type="button" data-preset="100" class="on">100 trucks</button><button type="button" data-preset="250">250 trucks</button><button type="button" data-preset="500">500 trucks</button><button type="button" data-preset="1000">1,000+ trucks</button>
+</div>
+<label>Number of trucks <input type="number" id="calcTrucks" value="100" min="1" max="50000"></label>
+<label>Daily revenue per truck ($) <input type="number" id="calcRevenue" value="900" min="0" max="100000"></label>
+<label>Trucks affected by disruption <input type="number" id="calcAffected" value="40" min="0" max="50000"></label>
+<label>Days of disruption <input type="number" id="calcDays" value="3" min="0" max="365" step="0.5"></label>
+<label>Contribution margin (%) <input type="number" id="calcMargin" value="25" min="0" max="100"></label>
+<label>Suspicious payment amount ($) <input type="number" id="calcPayment" value="48000" min="0" max="10000000"></label>
+<label>Potential recovery expenses ($) <input type="number" id="calcRecovery" value="15000" min="0" max="10000000"></label>
+</div>
+<div class="calcresults card">
+<h3>Illustrative impact scenario</h3>
+<dl>
+<div><dt>Revenue exposed during disruption</dt><dd id="resRevenue">—</dd></div>
+<div><dt>Estimated lost contribution</dt><dd id="resContribution">—</dd></div>
+<div><dt>Potential diverted payment</dt><dd id="resPayment">—</dd></div>
+<div><dt>Estimated recovery expenses</dt><dd id="resRecovery">—</dd></div>
+<div class="total"><dt>Illustrative total financial impact</dt><dd id="resTotal">—</dd></div>
+</dl>
+<p class="micro">Lost contribution is margin × revenue-at-rest — never double-counted with gross revenue. The diverted payment and recovery expenses are the separate cash-loss categories. These figures are illustrative scenarios, not statistical expectations.</p>
+<a class="cta" href="#hero" id="calcCta">Check my actual protections — free →</a>
+</div>
+</div>
+</div></section>
+
+<!-- SECTION E — trucking-specific threat scenarios -->
+<section class="threats" id="threats"><div class="wrap">
+<div class="caps">Know the playbook</div>
+<h2>Cybercriminals Know How Trucking Companies Get Paid.</h2>
+<p class="sectionsub">Eight attack patterns documented across the transportation industry — how each one works, what it costs, and what prevents it.</p>
+<div class="threatgrid">
+<details class="threat"><summary><span class="threatnum">01</span>Freight payment diversion</summary><div><p>A criminal watches email between you and a customer or broker, then sends updated bank instructions from a lookalike or compromised account. The payment for work already delivered wires to them.</p><p><strong>Prevention:</strong> DMARC enforcement, out-of-band verification for any banking change, payment-change callback procedures.</p></div></details>
+<details class="threat"><summary><span class="threatnum">02</span>Factoring and invoice fraud</summary><div><p>Factoring companies are prime targets because they wire money constantly. A compromised invoice or altered remittance instructions can redirect a full week of receivables.</p><p><strong>Prevention:</strong> authenticated email channels, written verification procedures, dual approval for account changes.</p></div></details>
+<details class="threat"><summary><span class="threatnum">03</span>Dispatch email compromise</summary><div><p>Dispatch mailboxes hold everything: customer contacts, driver settlements, delivery instructions, rate confirmations. One phished password gives a criminal the operational map of your company.</p><p><strong>Prevention:</strong> multi-factor authentication, conditional access policies, sign-in monitoring.</p></div></details>
+<details class="threat"><summary><span class="threatnum">04</span>Cargo theft through impersonation</summary><div><p>Criminals impersonate legitimate carriers or use compromised carrier identities to accept loads they never intend to deliver. Industry loss estimates run into the hundreds of millions annually.</p><p><strong>Prevention:</strong> domain authentication, identity verification procedures, vigilance on contact-detail changes.</p></div></details>
+<details class="threat"><summary><span class="threatnum">05</span>Ransomware and operational downtime</summary><div><p>When dispatch systems stop, trucks stop. Every hour of downtime is revenue that doesn't come back — plus recovery costs, customer damage and potential ransom pressure.</p><p><strong>Prevention:</strong> tested backups, endpoint protection, network segmentation, incident response planning.</p></div></details>
+<details class="threat"><summary><span class="threatnum">06</span>Fuel card fraud</summary><div><p>Compromised accounts or skimmed credentials let criminals drain fuel budgets before anyone reconciles the statement.</p><p><strong>Prevention:</strong> transaction alerts, purchase controls, account credential hygiene.</p></div></details>
+<details class="threat"><summary><span class="threatnum">07</span>Payroll diversion</summary><div><p>A convincing email to accounting changes a driver's direct-deposit details. The driver doesn't get paid; the money is gone; you still owe the wages.</p><p><strong>Prevention:</strong> verification callbacks for payroll changes, dual authorization, employee awareness.</p></div></details>
+<details class="threat"><summary><span class="threatnum">08</span>TMS and fleet application compromise</summary><div><p>Your transportation management system is the operational brain. Compromised credentials expose customers, lanes, pricing and driver data — and can disrupt everything at once.</p><p><strong>Prevention:</strong> MFA enforcement, access reviews, session monitoring, vendor security assessment.</p></div></details>
+</div>
+<p class="micro claimsnote">Attack patterns are generalized from public industry reporting (FBI IC3, CISA, transportation trade press). Specific statistics are published only with verifiable sources — editable in the operator content system.</p>
+</div></section>
+
+<!-- SECTION F — free security score experience -->
+<section class="scoreexpl" id="score-section"><div class="wrap">
+<div class="caps">The free assessment</div>
+<h2>Six public signals. One honest score. Zero obligation.</h2>
+<p class="sectionsub">Your score measures published email and DNS policy signals for your exact domain — the same configurations that determine whether criminals can convincingly impersonate your company by email.</p>
+<div class="explgrid">
+<div class="explitem"><b>DMARC</b><p>How receivers are told to handle mail that fails authentication — the single most important anti-impersonation control.</p></div>
+<div class="explitem"><b>SPF</b><p>Which servers may send mail in your company's name.</p></div>
+<div class="explitem"><b>DNSSEC</b><p>Whether your domain's DNS answers are authenticated.</p></div>
+<div class="explitem"><b>MTA-STS</b><p>Whether your domain announces a transport encryption policy for inbound mail.</p></div>
+<div class="explitem"><b>TLS reporting</b><p>Whether you receive reports about encrypted mail delivery failures.</p></div>
+<div class="explitem"><b>Certificate policy</b><p>Whether a CAA record controls certificate issuance for your domain.</p></div>
+</div>
+<p class="micro">These six checks are policy signals only — clearly distinguished from fully assessed categories. They are not a penetration test, breach probability, certification or guarantee of security.</p>
+<div class="samplebanner"><a href="/score/api/sample-report" target="_blank" rel="noopener" class="cta-secondary">View the sample report first — no sign-up →</a></div>
+</div></section>
+
+<!-- assessment result — preserved hooks, appears after completion -->
 <section id="result" hidden>
+<div class="wrap">
 <div class="row title"><div><div class="caps">Domain security report</div><h1 id="resultDomain" tabindex="-1"></h1><p class="micro" id="stamp"></p></div>
-<div class="actions"><button id="proReport" class="cta" hidden>Download My Full Security Report ↓</button><button id="download">Quick PDF ↓</button><a id="sampleReport" href="/score/api/sample-report" target="_blank" rel="noopener" hidden>View sample report</a><a id="bookCta" href="/book?src=score" class="cta-secondary">Book a Free Consultation</a><button id="restart">Start over</button></div>
+<div class="actions"><button id="proReport" class="cta" hidden>Download My Full Security Report ↓</button><button id="download" class="cta-secondary">Quick PDF ↓</button><a id="sampleReport" href="/score/api/sample-report" target="_blank" rel="noopener" hidden>View sample report</a><a id="bookCta" href="/book?src=score" class="cta-secondary">Book a Free Consultation</a><button id="restart" class="bare">Start over</button></div>
 <p class="micro" id="proStatus" role="status" aria-live="polite"></p></div>
 <div class="card scorebox">
 <div class="overview"><div class="caps">Public policy score</div><div class="gauge"><svg viewBox="0 0 156 156" aria-hidden="true"><circle cx="78" cy="78" r="65" fill="none" stroke="#2c535e" stroke-width="11"/><circle cx="78" cy="78" r="65" fill="none" stroke="#76e4c6" stroke-width="11" pathLength="100" stroke-linecap="round" transform="rotate(-90 78 78)" id="ring"/></svg><div><strong id="score"></strong><small>out of 100</small></div></div>
 <div class="counters" id="stats"></div></div>
 <div class="signals"><h2>Points by policy</h2><div id="breakdown"></div><p class="micro">These weights reflect our method. The result is neither a breach probability nor a measure of your entire company.</p></div>
 </div>
+
+<!-- SECTION G — personalized conversion, shown with results -->
 <div class="nextgrid"><section class="card next"><h2 id="nextHead">What to review first</h2><div id="nextList"></div></section>
-<section class="card call"><div class="caps">15-minute consultation</div><h2>Talk through the results with Stan</h2><p>Watch a short introduction before choosing a time. You decide whether to share your report.</p><a href="/book" class="book">Book a call →</a></section></div>
-<section class="faq"><h2>Evidence and scoring</h2><p class="muted">Expand each item for the scoring rule and a practical next step.</p><div id="evidence"></div>
+<section class="card call" id="conversionCard"><div class="caps">Free 15-minute consultation</div><h2>Review My Results With Stan</h2><p id="conversionCopy">Let's review what these findings mean for your trucking company and which improvements should come first. You decide whether to share your report — nothing is forwarded automatically.</p><ul class="callpoints"><li>Personalized recommendations</li><li>Transportation and logistics specialization</li><li>No obligation — ever</li></ul><a href="/book?src=results" class="cta">Book a call →</a></section></div>
+<section class="faq evidenceblock"><h2>Evidence and scoring</h2><p class="muted">Expand each item for the scoring rule and a practical next step.</p><div id="evidence"></div>
 <h2 class="scopeTitle">Scope of this check</h2><div id="scopeList"></div>
 <p class="micro">Only public policy signals are checked. A separate authorized review is needed for anything marked unassessed. A high score does not guarantee security.</p></section>
-</section></main>
-<footer><div class="wrap row"><span>Fleet cybersecurity</span><span>Public policy check · Method 2.0</span></div></footer>
+</div></section>
+
+<!-- SECTION H — testimonials / proof (fallback mode: no fabricated testimonials) -->
+<section class="proof" id="proof"><div class="wrap">
+<div class="caps">Proof, not promises</div>
+<h2>What Transportation Leaders Say</h2>
+<p class="sectionsub">Testimonials are published only with written customer approval and verifiable outcomes. While our first engagements complete, judge the service on what you can verify yourself:</p>
+<div class="proofgrid">
+<div class="proofitem card"><h3>Run the actual assessment</h3><p>Enter your domain above and see the real analysis — your own results are the most credible proof that exists.</p><a href="#hero" class="textlink">Get my score →</a></div>
+<div class="proofitem card"><h3>Read the sample report</h3><p>The complete deliverable for a fictional company: scoring, evidence, priorities and methodology, exactly as a real customer receives it.</p><a href="/score/api/sample-report" target="_blank" rel="noopener" class="textlink">Open sample →</a></div>
+<div class="proofitem card"><h3>Check the methodology</h3><p>Transparent scoring rules, explicit scope limits and honest labeling of what six policy checks can and cannot tell you.</p><a href="#score-section" class="textlink">See what's measured →</a></div>
+</div>
+</div></section>
+
+<!-- SECTION I — service explainer video slot -->
+<section class="videoslot" id="explainer-video"><div class="wrap">
+<div class="caps">How it works</div>
+<h2>How We Help Protect Your Trucking Company</h2>
+<div class="videoframe" data-video="service-explainer">
+<div class="videoempty"><span class="playbadge large" aria-hidden="true">▶</span>
+<p><strong>Explainer video in production.</strong> What happens during the consultation, how existing IT arrangements are reviewed, and how recommendations become a protection plan.</p></div>
+</div>
+<details class="transcript"><summary>How the process works — read it instead</summary>
+<p><strong>1. Free score.</strong> Your public email and DNS protections, in plain English, in minutes.</p>
+<p><strong>2. Consultation.</strong> Fifteen minutes on your operation: email fraud exposure, dispatch systems, employee accounts, business continuity. If you completed the score, we review your findings together.</p>
+<p><strong>3. Review.</strong> We examine what your current IT arrangement actually covers — Microsoft 365 protection, endpoint security, backup and recovery, monitoring, employee awareness.</p>
+<p><strong>4. Proposal.</strong> If there's a fit, a customized protection proposal for your business. There is no obligation to purchase anything.</p>
+</details>
+</div></section>
+
+<!-- SECTION J — services -->
+<section class="services" id="services"><div class="wrap">
+<div class="caps">The protection practice</div>
+<h2>Cybersecurity Built Around the Way Trucking Companies Operate.</h2>
+<div class="servicegrid">
+<div class="service card"><h3>Protect Your Payments</h3><p>Payment-change verification, invoice and factoring fraud controls, wire transfer safeguards — the procedures that keep earned revenue in your account.</p></div>
+<div class="service card"><h3>Protect Your Dispatch</h3><p>Email account security, access monitoring and recovery planning for the operational nerve center of your fleet.</p></div>
+<div class="service card"><h3>Protect Your Employees</h3><p>Awareness programs built for transportation — dispatchers, accountants and drivers learn what freight fraud actually looks like.</p></div>
+<div class="service card"><h3>Protect Your Devices</h3><p>Endpoint protection and management for office systems, dispatch workstations and mobile devices.</p></div>
+<div class="service card"><h3>Protect Your Data</h3><p>Backup, recovery and access controls for customer information, driver records and operational data.</p></div>
+<div class="service card"><h3>Protect Your Business Continuity</h3><p>Incident response planning and recovery testing so an attack becomes a bad day, not a bad quarter.</p></div>
+</div>
+<div class="itnote card"><h3>Already have an IT provider?</h3><p>We can review your current protections, identify areas that deserve additional attention and discuss options that complement your existing arrangements. Cybersecurity specialization is different from general IT support — most providers welcome a second set of eyes.</p></div>
+</div></section>
+
+<!-- SECTION K — advisor introduction -->
+<section class="advisor" id="advisor"><div class="wrap"><div class="advisorgrid">
+<div class="advisorcopy">
+<div class="caps">Your advisor</div>
+<h2>Stan C — Cybersecurity Advisor</h2>
+<p>I represent a cybersecurity team specializing in transportation and logistics. I can arrange a consultation and provide you with a customized proposal for protecting your business.</p>
+<p>My goal is to help you understand where your business may be exposed, which improvements deserve priority and what it would take to address them.</p>
+<p class="micro">Advisor role disclosure: consultation and recommendations are arranged through a cybersecurity services team; commercial relationships are disclosed during the consultation process.</p>
+</div>
+<div class="advisorcta card"><h3>Talk to Stan — free</h3><p>15 minutes about your operation. No obligation, no pressure.</p><a href="/book?src=advisor" class="cta">Book a Free 15-Minute Call →</a></div>
+</div></div></section>
+
+<!-- SECTION L — objection handling and FAQ -->
+<section class="faq" id="faq"><div class="wrap">
+<div class="caps">Straight answers</div>
+<h2>Questions Trucking Owners Ask</h2>
+<div class="faqlist">
+<details><summary>Is the security score really free?</summary><p>Yes. The score, the report and the consultation are free. There is no obligation to purchase anything, and checking your domain does not subscribe you to marketing.</p></details>
+<details><summary>Why do I only need to enter my domain?</summary><p>The assessment reads public DNS records — the same records anyone on the internet can see. We don't need passwords, access or any internal information to evaluate published policy signals.</p></details>
+<details><summary>Will this interrupt our operations?</summary><p>No. The assessment only reads public records. Nothing connects to your systems, and your team won't notice anything.</p></details>
+<details><summary>Do you need our passwords?</summary><p>Never. Not for the score, not for the report, not for the consultation. Any service that asks for passwords to "check your security" should itself be treated with suspicion.</p></details>
+<details><summary>Does a high score mean we are secure?</summary><p>No — and we say so on the report itself. Six policy signals are one layer. Employee accounts, endpoints, backups and recovery readiness all require separate review. A high score is a good start, not a guarantee.</p></details>
+<details><summary>What happens to my information?</summary><p>Your domain and assessment results stay private. Reports are generated for you alone, results are never automatically shared with the advisor or any third party, and you explicitly choose what to share.</p></details>
+<details><summary>Will my information be shared?</summary><p>Only if you explicitly choose to share your results during the consultation booking. Nothing is forwarded automatically — not to the advisor, not to partners, not to marketers.</p></details>
+<details><summary>What if we already have an IT company?</summary><p>Most of our conversations are with companies that have IT support. General IT and cybersecurity specialization are different disciplines — we review what your arrangement covers and identify gaps, often working alongside your existing provider.</p></details>
+<details><summary>What if we have cyber insurance?</summary><p>Insurance transfers financial risk after an incident; it doesn't prevent one. Many insurers now require exactly the controls we help verify — and unmet requirements can complicate claims.</p></details>
+<details><summary>Can you help protect our Microsoft 365 accounts?</summary><p>Yes — Microsoft 365 email and account protection is one of the most common review areas, since dispatch and accounting mailboxes are the highest-value targets in a trucking company.</p></details>
+<details><summary>Can you work with our existing IT department?</summary><p>Yes. Findings are written in plain English with suggested owners, so your IT team can act on them directly if you prefer.</p></details>
+<details><summary>How much does cybersecurity typically cost?</summary><p>It depends on fleet size, existing coverage and what needs attention first — that's what the consultation establishes. The score, report and consultation cost nothing.</p></details>
+<details><summary>What happens during the consultation?</summary><p>Fifteen minutes: your operation, your current arrangements, your concerns. If you completed the score, we review findings together and outline next steps. No pressure, no obligation.</p></details>
+<details><summary>How long does implementation typically take?</summary><p>It varies with scope. Some protections are configuration changes measured in days; larger programs are phased. The consultation produces a realistic picture for your situation.</p></details>
+<details><summary>Are we obligated to purchase anything?</summary><p>No. The score, report and consultation are free with zero obligation. If there's a fit and you want a proposal, that's your decision to make afterward.</p></details>
+<details><summary>Can you support multiple terminals and locations?</summary><p>Multi-location operations are common in trucking and the review accounts for them. Bring the specifics to the consultation.</p></details>
+<details><summary>What if our company is currently experiencing an incident?</summary><p>This funnel is not an emergency incident-response service. If you believe you have an active incident, engage professional incident response immediately — then talk to us about prevention afterward.</p></details>
+</div>
+</div></section>
+
+<!-- SECTION M — final conversion -->
+<section class="finalcta" id="final"><div class="wrap">
+<h2>You've Worked Too Hard Building Your Fleet to Leave Its Security to Chance.</h2>
+<p>Find out which protections your business has in place, what deserves attention and how to take the next step.</p>
+<div class="finalctas"><a class="cta big" href="/book?src=final">Schedule My Free Cybersecurity Consultation</a><a class="cta-secondary big" href="#hero">Get My Free Security Score</a></div>
+</div></section>
+</main>
+
+<!-- mobile persistent action bar -->
+<div class="mobilebar" id="mobilebar"><a href="#hero" class="mb-score" id="mbScore">Free Score</a><a href="/book" class="mb-book" id="mbBook">Book a Call</a></div>
+
+<footer><div class="wrap">
+<div class="footrow"><span>Fleet Cybersecurity</span><span>Public policy check · Method 2.0</span></div>
+<p class="micro">Privacy: assessment results are private to you, never automatically shared, and checking a domain does not subscribe you to marketing. Service disclosure: the free security score evaluates public email and DNS policy signals only; it is not a penetration test, certification or guarantee of security. Consultations are arranged with a cybersecurity team specializing in transportation and logistics.</p>
+</div></footer>
 </body></html>
