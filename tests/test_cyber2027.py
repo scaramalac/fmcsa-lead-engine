@@ -124,7 +124,7 @@ def test_import_drift_never_overwrites(conn):
 
 # ---------- eligibility matrix ----------
 
-@pytest.mark.parametrize("trucks,verdict", [(49, "excluded"), (50, "eligible"), (51, "eligible"), (5000, "eligible")])
+@pytest.mark.parametrize("trucks,verdict", [(14, "excluded"), (15, "eligible"), (16, "eligible"), (50, "eligible"), (5000, "eligible")])
 def test_fleet_size_boundaries(trucks, verdict):
     d = c27.evaluate_eligibility(_lead(truck_units=trucks, power_units=trucks), date(2026, 12, 27))
     assert d["verdict"] == verdict, d["reasons"]
@@ -191,7 +191,7 @@ def test_enrollment_dedupes_across_dots(conn):
 
 
 def test_ineligible_records_breakdown_not_series(conn):
-    res = c27.enroll_business(conn, 2, _lead(truck_units=30, power_units=30), "ev", "test",
+    res = c27.enroll_business(conn, 2, _lead(truck_units=10, power_units=10), "ev", "test",
                               "2026-12-27T00:00:00Z", on_date=date(2026, 12, 27))
     assert res["outcome"] == "excluded"
     n = conn.execute("SELECT count(*) FROM cyber2027_series").fetchone()[0]

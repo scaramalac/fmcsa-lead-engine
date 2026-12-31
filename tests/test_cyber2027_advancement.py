@@ -249,7 +249,7 @@ def test_eligibility_loss_mid_series_stops(conn):
     bid = _enroll_active(conn)
     _run(conn, bid, datetime(2027, 1, 5, 15, tzinfo=UTC))
     _accept(conn, c27.logical_id_for(bid, "i", 1), datetime(2027, 1, 5, 16, tzinfo=UTC))
-    shrunk = _lead(truck_units=20, power_units=20)  # fleet shrinks below 50 mid-series
+    shrunk = _lead(truck_units=10, power_units=10)  # fleet shrinks below 15 mid-series
     _run(conn, bid, datetime(2027, 1, 10, 15, tzinfo=UTC), lead=shrunk)
     assert _series(conn, bid)["phase"] == "stopped"
     lid2 = c27.logical_id_for(bid, "i", 2)

@@ -596,7 +596,7 @@ def _run_commit_job(job_id: int) -> None:
 
 @router.post("/api/cyber2027/autofill/commit")
 async def autofill_commit_endpoint(request: Request):
-    """Mass-enroll the eligible 50+ shortlist with one operator-entered blanket attestation
+    """Mass-enroll the eligible 15+ shortlist with one operator-entered blanket attestation
     (Stan-approved commit model, 2026-12-28). The same evidence string is recorded on every
     business row it creates — the per-business audit trail is honest about what it is:
     one batch attestation, not per-business permission. Fresh eligibility re-evaluation at

@@ -115,12 +115,12 @@ def _registry(tmp_path, monkeypatch, rows):
     monkeypatch.setenv("FMCSA_DB_PATH", reg_path)
 
 
-def test_direct_api_cannot_lower_the_50(env, tmp_path, monkeypatch):
+def test_direct_api_cannot_lower_the_15(env, tmp_path, monkeypatch):
     """Spec proof: a direct API caller supplying doctored fleet numbers in the payload
-    cannot enroll a sub-50 carrier — eligibility reads registry evidence only."""
+    cannot enroll a sub-15 carrier — eligibility reads registry evidence only."""
     client, _ = env
     _registry(tmp_path, monkeypatch, [
-        ("555001", "Small Carrier LLC", "small@example.org", 20, 20, "active", "interstate",
+        ("555001", "Small Carrier LLC", "small@example.org", 10, 10, "active", "interstate",
          "active", "common", "general freight", "2026-06-01", "IL", "US", "AUTHORIZED FOR HIRE - PROPERTY"),
     ])
     r = client.post("/api/cyber2027/enroll", json={

@@ -193,8 +193,8 @@ async function loadStats() {
     const bigFleet = widNow && widNow !== '1';
     const cards = bigFleet ? [
       ['Large fleets indexed', fmtNum(s.fleet_15plus || 0), `15+ truck carriers · ${fmtNum(s.total_leads)} total in registry`],
-      ['50+ truck fleets', fmtNum(s.fleet_50plus || 0), 'Cybersecurity target audience'],
-      ['50+ with email', fmtNum(s.fleet_50plus_email || 0), 'Reachable by email today'],
+      ['15+ truck fleets', fmtNum(s.fleet_15plus || 0), 'Cybersecurity target audience'],
+      ['15+ with email', fmtNum(s.fleet_15plus_email || 0), 'Reachable by email today'],
       ['15+ with email', fmtNum(s.fleet_15plus_email || 0), 'Expanded audience'],
       ['Email + phone', fmtNum(s.email_phone), `${fmtNum(s.email_cell)} also have cell`],
       ['Active authority', fmtNum(s.active_authority), `${fmtNum(s.states)} states represented`],
