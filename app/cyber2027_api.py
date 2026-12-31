@@ -264,7 +264,7 @@ def preview_endpoint(payload: dict[str, Any], request: Request):
             if lead is None:
                 out["held"].append({"dot_number": dot, "reasons": ["held: no registry record"]})
                 continue
-            decision = c27.evaluate_eligibility(lead, datetime.now(c27.BUSINESS_TZ).date())
+            decision = c27.evaluate_eligibility(lead, datetime.now(c27.BUSINESS_TZ).date(), warmup_active=c27.warmup_is_active(conn))
             bucket = out["eligible"] if decision["verdict"] == "eligible" else (out["excluded"] if decision["verdict"] == "excluded" else out["held"])
             entry = {"dot_number": dot, "legal_name": lead.get("legal_name"), "fleet": decision["evidence"].get("fleet")}
             if decision["reasons"]:

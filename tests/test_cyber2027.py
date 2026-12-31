@@ -27,6 +27,9 @@ def conn():
         finished_at TEXT, outcome TEXT NOT NULL DEFAULT '', provider_message_id TEXT NOT NULL DEFAULT '',
         error TEXT NOT NULL DEFAULT '', logical_id TEXT)""")
     db.execute("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '', updated_at TEXT)")
+    # these modules pin the standard post-warmup fleet policy (15+ band). The warmup
+    # band itself is pinned explicitly in tests/test_cyber2027_warmup_band.py.
+    db.execute("INSERT INTO settings(key, value) VALUES('cyber2027_warmup_until', '2020-01-01')")
     c27.ensure_cyber2027_schema(db)
     yield db
     db.close()

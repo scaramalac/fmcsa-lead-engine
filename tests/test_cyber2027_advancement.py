@@ -8,6 +8,15 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from app import cyber2027 as c27
+
+
+@pytest.fixture(autouse=True)
+def _post_warmup_policy_mode(monkeypatch):
+    """These modules pin behavior under the standard post-warmup fleet policy
+    (15+ band) they were written for. The warmup band itself — 10-14 eligible,
+    15+ held-deferred, recheck never size-gated — is pinned explicitly in
+    tests/test_cyber2027_warmup_band.py (operator directive Dec 31)."""
+    monkeypatch.setattr(c27, "warmup_is_active", lambda conn, on_date=None: False)
 from tests.test_cyber2027 import _manifest, _import, _lead, conn as _connfixture  # reuse fixtures
 
 UTC = ZoneInfo("UTC")
@@ -252,11 +261,27 @@ def test_eligibility_loss_mid_series_stops(conn):
     bid = _enroll_active(conn)
     _run(conn, bid, datetime(2027, 1, 5, 15, tzinfo=UTC))
     _accept(conn, c27.logical_id_for(bid, "i", 1), datetime(2027, 1, 5, 16, tzinfo=UTC))
-    shrunk = _lead(truck_units=10, power_units=10)  # fleet shrinks below 15 mid-series
-    _run(conn, bid, datetime(2027, 1, 10, 15, tzinfo=UTC), lead=shrunk)
+    revoked = _lead(authority_status="revoked")  # authority loss mid-series — the
+    # continuing-eligibility invariant. (Fleet SIZE is deliberately NOT one since the
+    # Dec 31 warmup directive: the 10-14/15+ band is an intake-time funnel policy —
+    # see test_fleet_shrink_mid_series_does_not_stop below.)
+    _run(conn, bid, datetime(2027, 1, 10, 15, tzinfo=UTC), lead=revoked)
     assert _series(conn, bid)["phase"] == "stopped"
     lid2 = c27.logical_id_for(bid, "i", 2)
     assert conn.execute("SELECT count(*) c FROM send_queue WHERE logical_id=? AND status='pending'", (lid2,)).fetchone()["c"] == 0
+
+
+def test_fleet_shrink_mid_series_does_not_stop(conn):
+    """Dec 31 warmup-directive spec pin: the fleet-size band is an intake-time
+    policy only. A business enrolled at 55 trucks whose MCS-150 later shows 10
+    still completes its series — otherwise every warmup-cohort enrollment would
+    be dropped mid-conversation the day warmup ends."""
+    bid = _enroll_active(conn)
+    _run(conn, bid, datetime(2027, 1, 5, 15, tzinfo=UTC))
+    _accept(conn, c27.logical_id_for(bid, "i", 1), datetime(2027, 1, 5, 16, tzinfo=UTC))
+    shrunk = _lead(truck_units=10, power_units=10)
+    _run(conn, bid, datetime(2027, 1, 10, 15, tzinfo=UTC), lead=shrunk)
+    assert _series(conn, bid)["phase"] != "stopped"
 
 
 def test_evergreen_substitution_after_expiry(conn):

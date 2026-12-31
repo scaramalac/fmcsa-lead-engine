@@ -22,6 +22,15 @@ c27api = pytest.importorskip("app.cyber2027_api")
 UTC = ZoneInfo("UTC")
 
 
+@pytest.fixture(autouse=True)
+def _post_warmup_policy_mode(monkeypatch):
+    """These modules pin behavior under the standard post-warmup fleet policy
+    (15+ band) they were written for. The warmup band itself — 10-14 eligible,
+    15+ held-deferred, recheck never size-gated — is pinned explicitly in
+    tests/test_cyber2027_warmup_band.py (operator directive Dec 31)."""
+    monkeypatch.setattr(c27, "warmup_is_active", lambda conn, on_date=None: False)
+
+
 @pytest.fixture()
 def conn():
     db = sqlite3.connect(":memory:")

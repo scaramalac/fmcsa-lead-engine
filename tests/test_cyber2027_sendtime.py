@@ -10,6 +10,15 @@ from test_review import audit, env  # noqa: F401
 from app import cyber2027 as c27
 
 
+@pytest.fixture(autouse=True)
+def _post_warmup_policy_mode(monkeypatch):
+    """These modules pin behavior under the standard post-warmup fleet policy
+    (15+ band) they were written for. The warmup band itself — 10-14 eligible,
+    15+ held-deferred, recheck never size-gated — is pinned explicitly in
+    tests/test_cyber2027_warmup_band.py (operator directive Dec 31)."""
+    monkeypatch.setattr(c27, "warmup_is_active", lambda conn, on_date=None: False)
+
+
 def _seed_series(db, phase="intro", fleet=75):
     c27.ensure_cyber2027_schema(db)
     lead = {"dot_number": "A1", "usdot_status": "ACTIVE", "carrier_operation": "property",

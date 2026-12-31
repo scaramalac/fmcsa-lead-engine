@@ -31,6 +31,11 @@ NL1_DELAY_DAYS = 14
 ISSUE_COUNT = 12
 C1A_EXPIRY = date(2027, 1, 12)  # inclusive, program business timezone
 MIN_TRUCKS = 15  # operator directive Dec 31: 15+ trucks (was 50+)
+# operator directive Dec 31 (evening): during the sender-warmup period the intake
+# band is 10-14 trucks as the test cohort; after warmup the band is 15+.
+WARMUP_MIN_TRUCKS = 10
+WARMUP_MAX_TRUCKS = 14
+WARMUP_WEEKS = 4  # standard sender-warmup horizon; warmup_until is set at launch
 FLEET_EVIDENCE_MAX_AGE_MONTHS = 24  # MCS-150 biennial update cycle — defensible freshness rule
 
 EXPECTED_COUNTS = {"introductions": 8, "newsletters": 24, "alternates_and_reply": 3, "intro_subjects": 32}
@@ -282,8 +287,34 @@ def _text(v) -> str:
     return v
 
 
-def evaluate_eligibility(lead: dict[str, Any], on_date: date | None = None) -> dict[str, Any]:
-    """Active US freight motor carrier with 15+ trucks/truck tractors under its control.
+def warmup_is_active(conn: sqlite3.Connection, on_date: date | None = None) -> bool:
+    """Warmup state from settings key cyber2027_warmup_until (ISO date, inclusive).
+    Unset/malformed => warmup active — the conservative pre-launch default. The
+    operator (or the launch runbook) sets it to launch_date + WARMUP_WEEKS."""
+    on_date = on_date or datetime.now(BUSINESS_TZ).date()
+    try:
+        row = conn.execute("SELECT value FROM settings WHERE key='cyber2027_warmup_until'").fetchone()
+    except Exception:
+        return True
+    raw = ""
+    if row is not None:
+        raw = row["value"] if not isinstance(row, tuple) else row[0]
+    until = _parse_iso_date((raw or "").strip())
+    if until is None:
+        return True
+    return on_date <= until
+
+
+def evaluate_eligibility(lead: dict[str, Any], on_date: date | None = None,
+                         warmup_active: bool | None = False) -> dict[str, Any]:
+    """Active US freight motor carrier within the intake fleet band.
+
+    warmup_active=True — warmup band 10-14 trucks (test cohort); fleets 15+ are
+    HELD as deferred (not excluded) because they become eligible when warmup ends.
+    warmup_active=False — standard band 15+ trucks.
+    warmup_active=None — no size gate: used by the post-enrollment recheck, because
+    the intake band is a point-in-time funnel policy, not a continuing-eligibility
+    invariant (a 12-truck fleet enrolled during warmup must finish its series).
 
     power_units is a SHORTLIST input only — never proof. truck_units is the closer
     fleet signal where present; conflicting or missing evidence holds the record.
@@ -359,7 +390,12 @@ def evaluate_eligibility(lead: dict[str, Any], on_date: date | None = None) -> d
     evidence["fleet_basis"] = "truck_units" if truck_units is not None else ("power_units" if power_units is not None else None)
     if fleet is None:
         reasons.append("held: no fleet count evidence")
-    elif fleet < MIN_TRUCKS:
+    elif warmup_active is True:
+        if fleet < WARMUP_MIN_TRUCKS:
+            reasons.append(f"excluded: fleet {fleet} below warmup band ({WARMUP_MIN_TRUCKS}-{WARMUP_MAX_TRUCKS} trucks)")
+        elif fleet > WARMUP_MAX_TRUCKS:
+            reasons.append(f"held: fleet {fleet} deferred until warmup completes (warmup band {WARMUP_MIN_TRUCKS}-{WARMUP_MAX_TRUCKS}, then {MIN_TRUCKS}+)")
+    elif warmup_active is False and fleet < MIN_TRUCKS:
         reasons.append(f"excluded: fleet {fleet} below {MIN_TRUCKS} trucks")
     if truck_units is not None and power_units is not None and abs(truck_units - power_units) > max(truck_units, power_units) * 0.5:
         reasons.append(f"held: conflicting fleet evidence (truck_units={truck_units} vs power_units={power_units})")
@@ -610,7 +646,7 @@ def enroll_business(conn: sqlite3.Connection, workspace_id: int, lead: dict[str,
     NEVER creates permission from silence — permission_evidence must be a non-empty
     documented explicit request covering the series."""
     ensure_cyber2027_schema(conn)
-    decision = evaluate_eligibility(lead, on_date)
+    decision = evaluate_eligibility(lead, on_date, warmup_active=warmup_is_active(conn, on_date))
     key = canonical_business_key(lead.get("legal_name") or "", lead.get("phy_street") or "",
                                  lead.get("phy_city") or "", lead.get("phy_state") or "")
     existing = conn.execute(
@@ -618,6 +654,29 @@ def enroll_business(conn: sqlite3.Connection, workspace_id: int, lead: dict[str,
         (int(workspace_id), key),
     ).fetchone()
     if existing:
+        # warmup-deferral upgrade path (operator directive Dec 31): fleets held during
+        # warmup as "deferred" become eligible when warmup ends — and more generally any
+        # business whose evidence improves (authority reinstated, fleet corrected). An
+        # excluded/held row is NOT a permanent enrollment bar: only an active/completed
+        # series is. The arm pins here exactly once, at first real enrollment.
+        if (existing["status"] in ("excluded", "held") and decision["verdict"] == "eligible"
+                and (permission_evidence or "").strip()):
+            arm = assign_arm(key)
+            conn.execute(
+                """UPDATE cyber2027_business SET dot_number=?, legal_name=?, email=?, arm=?,
+                   permission_evidence=?, status='active', eligibility_json=?, source=?, updated_at=?
+                   WHERE id=?""",
+                (str(lead.get("dot_number") or ""), lead.get("legal_name") or "",
+                 (lead.get("email_address") or "").strip().lower(), arm, permission_evidence.strip(),
+                 json.dumps(decision), source, now_iso, int(existing["id"])),
+            )
+            conn.execute(
+                "INSERT INTO cyber2027_series(business_id, phase, intro_step, acceptances_json, newsletter_issue, updated_at) VALUES(?,?,?,?,?,?)",
+                (int(existing["id"]), "intro", 1, "[]", 1, now_iso),
+            )
+            conn.commit()
+            return {"ok": True, "outcome": "enrolled", "business_id": int(existing["id"]), "arm": arm,
+                    "note": "upgraded from " + existing["status"]}
         return {"ok": False, "outcome": "duplicate", "business_id": existing["id"],
                 "note": "business already enrolled (deduped across related DOTs)"}
     if decision["verdict"] != "eligible":
@@ -848,7 +907,7 @@ def reconcile_series(conn: sqlite3.Connection, series_row: sqlite3.Row, biz: sql
         if lead is None:
             trace["actions"].append("HELD: registry record missing — eligibility unverifiable")
             return trace
-        decision = evaluate_eligibility(lead, today)
+        decision = evaluate_eligibility(lead, today, warmup_active=None)
         if decision["verdict"] != "eligible":
             conn.execute(
                 "UPDATE cyber2027_business SET status='held', eligibility_json=?, updated_at=? WHERE id=?",
@@ -1045,7 +1104,7 @@ def autofill_scan_batch(conn: sqlite3.Connection, job_id: int, batch_size: int =
                 _pu_this = 999999
             cursor = "%d:%s" % (_pu_this, dot)
             continue
-        decision = evaluate_eligibility(lead_d, on_date)
+        decision = evaluate_eligibility(lead_d, on_date, warmup_active=warmup_is_active(conn, on_date))
         verdict = decision["verdict"]
         if verdict == "eligible":
             counts["eligible"] = counts.get("eligible", 0) + 1
