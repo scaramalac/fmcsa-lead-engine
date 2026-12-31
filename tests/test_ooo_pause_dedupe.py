@@ -141,10 +141,15 @@ def test_nonseq_template_window_dedupe(env, monkeypatch):
     )
     for k, v in [("sender_email", "ali@x.com"), ("sender_name", "Ali"), ("region", "us-east-2"), ("aws_access_key_id", "x"), ("aws_secret_access_key", "x"), ("base_url", "https://portal.truck-provider.com"), ("postal_address", "123 Test St"), ("send_window_start", "00:00"), ("send_window_end", "23:59"), ("send_weekdays_only", "0")]:
         conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES(?,?,?)", (k, v, ts))
-    # prior non-seq send (template 42) to the same human from DOTX
+    # prior non-seq send (template 42) to the same human from DOTX — 10 days ago, inside the
+    # 30-day window. dynamic + ISO-T format: hardcoded dates expire out of the window and
+    # space-format timestamps miscompare against clockts() output at equal dates (both defects
+    # found dec 30/31 when this test went red on master at the boundary).
+    from datetime import datetime as _dt, timedelta as _td
+    prior_ts = (_dt.utcnow() - _td(days=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
     conn.execute(
         "INSERT INTO sent_messages(dot_number,recipient,subject,body,status,created_at,step_order,sequence_id,template_id) VALUES(?,?,?,?,?,?,?,?,?)",
-        ("DOTX", "dup-human@gmail.com", "s", "b", "sent", "2026-12-01 09:00:00", 98, None, 42),
+        ("DOTX", "dup-human@gmail.com", "s", "b", "sent", prior_ts, 98, None, 42),
     )
     # DOTY queued with same template 42, no sequence
     conn.execute(
@@ -153,7 +158,7 @@ def test_nonseq_template_window_dedupe(env, monkeypatch):
     )
     conn.execute(
         "INSERT INTO send_queue(dot_number,recipient,subject,body,status,scheduled_at,created_at,updated_at,step_order,sequence_id,template_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-        ("DOTY", "dup-human@gmail.com", "s", "b", "pending", "2020-01-01 00:00:00", ts, ts, 98, None, 42),
+        ("DOTY", "dup-human@gmail.com", "s", "real body content over twenty chars. 123 Test St. Unsubscribe: https://portal.truck-provider.com/u/token", "pending", "2020-01-01 00:00:00", ts, ts, 98, None, 42),
     )
     conn.commit()
     conn.close()
