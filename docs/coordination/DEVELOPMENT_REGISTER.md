@@ -93,6 +93,9 @@ Evidence-backed % per phase (integrator-assessed):
 4. ~~6 uncertain queue rows~~ RESOLVED 2026-12-30 — Stan accepted the loss; all 6 cancelled in production with explanatory error rows, zero uncertain remaining
 6. From-less thread-matched replies never suppress — ACCEPTED RISK (2026-12-30): a From-less message is unauthenticated by definition; thread-match-only suppression would reopen the forgery vector closed in n5-06 (fabricated In-Reply-To suppresses a victim carrier). Pin restored as documented xfail.
 7. scan-full vs scan-cap tension — RESOLVED for scanning (2026-12-30): both ingest transports scan the full decoded body for intent; only STORAGE is capped at 20000 chars. Tail opt-outs can never be missed; memory exposure unchanged (bytes already fetched). Tradeoff: hostile tail content can flip classification — mitigated by quote-stripping + ambiguity routing, accepted per compliance-first.
+8. send_queue lacks workspace_id (n6-03, 2026-12-30) — per-workspace fair-scheduling relies on indirect boundaries; matters only when multiple tenants send concurrently. Defer to multi-tenant hardening phase (Milestone 3).
+9. no dead-letter queue for permanently-failed sends (n6-03) — rows stuck in status='error' can block re-queuing for the same dot/template. Low frequency; defer.
+10. no schema version tracking (n6-03) — accepted for single-operator deployment; defer to SaaS pilot (Milestone 4).
 
 ## Round n5 closure (2026-12-30 afternoon)
 
