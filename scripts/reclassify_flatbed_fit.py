@@ -16,6 +16,7 @@ import json
 import sqlite3
 import sys
 import time
+from datetime import datetime
 
 
 def derive_fit(tags: list[str], exclusions: list[str]) -> str:
@@ -90,6 +91,28 @@ def main() -> int:
         )
         out.commit()
         print("queue rows cancelled")
+
+    # sequence halt (operator directive Dec 31): non-flatbed leads already in a sequence
+    # must stop advancing — the follow-up generator only advances statuses in
+    # ('queued','follow_up','positive'), so moving them to 'unqualified' halts all future
+    # follow-up generation in addition to the pending-row cancellation above.
+    haltable = out.execute(
+        "SELECT dot_number, status FROM outreach_leads WHERE status IN ('queued','follow_up','positive','contacted','new')"
+    ).fetchall()
+    lost_set = set(lost_dots)
+    halt = [d for d, st in haltable if d in lost_set]
+    print(f"sequence enrollments to halt for non-flatbed leads: {len(halt)}")
+    if args.apply and halt:
+        ts = datetime.now().isoformat(timespec="seconds")
+        for i in range(0, len(halt), 500):
+            chunk = halt[i:i + 500]
+            marks = ",".join("?" * len(chunk))
+            out.execute(
+                f"UPDATE outreach_leads SET status='unqualified', notes=substr(coalesce(notes,'') || ' | flatbed-only halt Dec 31', 1, 500), updated_at=? WHERE dot_number IN ({marks}) AND status IN ('queued','follow_up','positive','contacted','new')",
+                [ts, *chunk],
+            )
+            out.commit()
+        print("sequence enrollments halted")
     conn.close()
     out.close()
     return 0
