@@ -5985,10 +5985,61 @@ async function loadCyberHeaderPreview() {
     </div>`;
 }
 
+async function loadCyberFunnel() {
+  const el = $('cyberFunnel');
+  if (!el) return;
+  const daysSel = $('funnelDays');
+  const days = daysSel ? daysSel.value : 7;
+  if (daysSel && !daysSel.dataset.wired) {
+    daysSel.dataset.wired = '1';
+    daysSel.addEventListener('change', () => loadCyberFunnel().catch(() => {}));
+  }
+  const r = await fetch('/api/cyber2027/funnel?days=' + encodeURIComponent(days));
+  if (!r.ok) { el.innerHTML = `<div class="muted">funnel unavailable (${r.status})</div>`; return; }
+  const f = await r.json();
+  if ($('funnelVisitors')) $('funnelVisitors').textContent = f.unique_visitors + ' unique visitors';
+  if (!f.available || !f.steps || !f.steps.length) {
+    el.innerHTML = '<div class="muted">no funnel events yet — events appear as visitors use the landing page</div>';
+    $('cyberFunnelVariants').innerHTML = '';
+    $('cyberFunnelSources').innerHTML = '';
+    return;
+  }
+  const max = Math.max(...f.steps.map(s => s.unique_visitors), 1);
+  let html = '';
+  let prev = null;
+  f.steps.forEach(s => {
+    const pct = Math.round(100 * s.unique_visitors / max);
+    const conv = prev ? Math.round(100 * s.unique_visitors / prev) : null;
+    html += `<div style="display:flex;align-items:center;gap:10px;margin:3px 0">
+      <span style="width:170px;font-size:12px">${esc(s.event)}</span>
+      <span style="flex:1;background:var(--line,#22395c);height:14px;border-radius:4px;overflow:hidden"><span style="display:block;height:100%;width:${pct}%;background:#2ee6c8"></span></span>
+      <span style="width:110px;text-align:right;font-size:12px">${s.unique_visitors}${conv !== null ? ` <span class="muted">(${conv}%)</span>` : ''}</span>
+    </div>`;
+    prev = s.unique_visitors || prev;
+  });
+  el.innerHTML = html;
+  const bv = f.by_variant || {};
+  const variants = Object.keys(bv);
+  $('cyberFunnelVariants').innerHTML = variants.length
+    ? '<div class="muted" style="font-size:12px;margin-bottom:4px"><strong>By hero variant</strong> — view / assessed / booking-click</div>' +
+      variants.map(v => {
+        const d = bv[v];
+        return `<div style="font-size:12px;margin:2px 0"><strong>${esc(v)}</strong>: ${d.page_view||0} / ${d.assessment_completed||0} / ${d.booking_cta_click||0}</div>`;
+      }).join('')
+    : '';
+  const bs = f.by_src || {};
+  const srcs = Object.entries(bs).slice(0, 8);
+  $('cyberFunnelSources').innerHTML = srcs.length
+    ? '<div class="muted" style="font-size:12px;margin-bottom:4px"><strong>Top sources</strong></div>' +
+      srcs.map(([s, n]) => `<div style="font-size:12px;margin:2px 0">${esc(s)}: ${n.unique_visitors||0}</div>`).join('')
+    : '';
+}
+
 async function loadCyberPanel() {
   wireCyberAutofill();
   loadCyberHeaderPreview().catch(() => {});
   loadCyberPdfSettings().catch(() => {});
+  loadCyberFunnel().catch(() => {});
   const r = await fetch('/api/cyber2027/panel');
   if (!r.ok) {
     const errEl = $('cyberBreakdown');
@@ -6181,6 +6232,7 @@ async function loadCyberPdfSettings() {
         }
         if (st) st.textContent = 'saved — new reports will use these settings';
         loadCyberPdfSettings().catch(() => {});
+  loadCyberFunnel().catch(() => {});
       } catch (e) {
         if (st) st.textContent = String(e.message || e);
       }
