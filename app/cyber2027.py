@@ -4,7 +4,7 @@ program_key: freight_cybersecurity_2027_carriers_50_plus
 
 This module implements the P0 master-prompt program as a self-contained state machine:
 - versioned idempotent manifest import into the existing Cybersecurity workspace
-- ONE eligibility policy (50+ trucks, active US freight carriers) evaluated by a single
+- ONE eligibility policy (15+ trucks, active US freight carriers) evaluated by a single
   pure function used at every boundary: preview, import, manual selection, autofill,
   scheduling and — critically — rechecked before every single send
 - acceptance-coupled series advancement: the generic enrollment machinery advances at
@@ -30,7 +30,7 @@ INTRO_GAPS = [0, 5, 7, 9]  # successive local calendar gaps for target days 0, 5
 NL1_DELAY_DAYS = 14
 ISSUE_COUNT = 12
 C1A_EXPIRY = date(2027, 1, 12)  # inclusive, program business timezone
-MIN_TRUCKS = 50
+MIN_TRUCKS = 15  # operator directive Dec 31: 15+ trucks (was 50+)
 FLEET_EVIDENCE_MAX_AGE_MONTHS = 24  # MCS-150 biennial update cycle — defensible freshness rule
 
 EXPECTED_COUNTS = {"introductions": 8, "newsletters": 24, "alternates_and_reply": 3, "intro_subjects": 32}
@@ -283,7 +283,7 @@ def _text(v) -> str:
 
 
 def evaluate_eligibility(lead: dict[str, Any], on_date: date | None = None) -> dict[str, Any]:
-    """Active US freight motor carrier with 50+ trucks/truck tractors under its control.
+    """Active US freight motor carrier with 15+ trucks/truck tractors under its control.
 
     power_units is a SHORTLIST input only — never proof. truck_units is the closer
     fleet signal where present; conflicting or missing evidence holds the record.
@@ -979,11 +979,24 @@ def autofill_scan_batch(conn: sqlite3.Connection, job_id: int, batch_size: int =
     samples = json.loads(job["samples_json"] or "{}")
     seen_keys = set(counts.get("_seen_keys") or [])
     cursor = job["cursor_dot"] or ""
+    # composite fleet-ascending cursor "power_units:dot" (smallest fleets first —
+    # operator directive Dec 31). A legacy bare-dot cursor predates the ordering
+    # change: restart the scan from the top — per-key dedupe makes re-scans no-ops.
+    if ":" in cursor:
+        _cps, _cur_dot = cursor.split(":", 1)
+        try:
+            _cur_pu = int(_cps)
+        except Exception:
+            _cur_pu, _cur_dot = -1, ""
+    elif cursor:
+        _cur_pu, _cur_dot = -1, ""
+    else:
+        _cur_pu, _cur_dot = -1, ""
     try:
         rows_batch = conn.execute(
-            """SELECT * FROM fmcsa.leads WHERE power_units >= 50 AND dot_number > ?
-               ORDER BY dot_number LIMIT ?""",
-            (cursor, int(batch_size)),
+            """SELECT * FROM fmcsa.leads WHERE power_units >= 15 AND (coalesce(power_units, 999999) > ? OR (coalesce(power_units, 999999) = ? AND dot_number > ?))
+               ORDER BY coalesce(power_units, 999999) ASC, dot_number ASC LIMIT ?""",
+            (_cur_pu, _cur_pu, _cur_dot, int(batch_size)),
         ).fetchall()
     except sqlite3.OperationalError:
         conn.execute(
@@ -1000,7 +1013,11 @@ def autofill_scan_batch(conn: sqlite3.Connection, job_id: int, batch_size: int =
                                      lead_d.get("phy_city") or "", lead_d.get("phy_state") or "")
         if key in seen_keys:
             counts["multi_dot_collapsed"] = counts.get("multi_dot_collapsed", 0) + 1
-            cursor = dot
+            try:
+                _pu_this = int(lead_d.get("power_units") or 999999)
+            except Exception:
+                _pu_this = 999999
+            cursor = "%d:%s" % (_pu_this, dot)
             continue
         seen_keys.add(key)
         existing = conn.execute(
@@ -1009,7 +1026,11 @@ def autofill_scan_batch(conn: sqlite3.Connection, job_id: int, batch_size: int =
         ).fetchone()
         if existing:
             counts["already_enrolled_duplicate"] = counts.get("already_enrolled_duplicate", 0) + 1
-            cursor = dot
+            try:
+                _pu_this = int(lead_d.get("power_units") or 999999)
+            except Exception:
+                _pu_this = 999999
+            cursor = "%d:%s" % (_pu_this, dot)
             continue
         decision = evaluate_eligibility(lead_d, on_date)
         verdict = decision["verdict"]
@@ -1027,7 +1048,11 @@ def autofill_scan_batch(conn: sqlite3.Connection, job_id: int, batch_size: int =
                 "power_units": lead_d.get("power_units"),
                 "reasons": decision.get("reasons") or [],
             })
-        cursor = dot
+        try:
+            _pu_this = int(lead_d.get("power_units") or 999999)
+        except Exception:
+            _pu_this = 999999
+        cursor = "%d:%s" % (_pu_this, dot)
     # persist — seen-key set capped: beyond 200k keys we stop exact cross-batch dedupe
     # memory-blowout protection; at real registry scale the full set fits comfortably
     counts["_seen_keys"] = sorted(seen_keys)[:200000]
@@ -1063,12 +1088,25 @@ def autofill_commit_batch(conn: sqlite3.Connection, job_id: int, batch_size: int
         return {"ok": False, "error": "job carries no permission evidence — refusing to enroll"}
     counts = json.loads(job["counts_json"] or "{}")
     cursor = job["cursor_dot"] or ""
+    # composite fleet-ascending cursor "power_units:dot" (smallest fleets first —
+    # operator directive Dec 31). A legacy bare-dot cursor predates the ordering
+    # change: restart the scan from the top — per-key dedupe makes re-scans no-ops.
+    if ":" in cursor:
+        _cps, _cur_dot = cursor.split(":", 1)
+        try:
+            _cur_pu = int(_cps)
+        except Exception:
+            _cur_pu, _cur_dot = -1, ""
+    elif cursor:
+        _cur_pu, _cur_dot = -1, ""
+    else:
+        _cur_pu, _cur_dot = -1, ""
     ts = datetime.now(UTC).isoformat()
     try:
         rows_batch = conn.execute(
-            """SELECT * FROM fmcsa.leads WHERE power_units >= 50 AND dot_number > ?
-               ORDER BY dot_number LIMIT ?""",
-            (cursor, int(batch_size)),
+            """SELECT * FROM fmcsa.leads WHERE power_units >= 15 AND (coalesce(power_units, 999999) > ? OR (coalesce(power_units, 999999) = ? AND dot_number > ?))
+               ORDER BY coalesce(power_units, 999999) ASC, dot_number ASC LIMIT ?""",
+            (_cur_pu, _cur_pu, _cur_dot, int(batch_size)),
         ).fetchall()
     except sqlite3.OperationalError:
         conn.execute(
@@ -1090,7 +1128,11 @@ def autofill_commit_batch(conn: sqlite3.Connection, job_id: int, batch_size: int
             counts["errors"] = counts.get("errors", 0) + 1
         if outcome in ("enrolled", "duplicate", "excluded", "held"):
             counts[outcome] = counts.get(outcome, 0) + 1
-        cursor = dot
+        try:
+            _pu_this = int(lead_d.get("power_units") or 999999)
+        except Exception:
+            _pu_this = 999999
+        cursor = "%d:%s" % (_pu_this, dot)
     done = len(rows_batch) < int(batch_size)
     ts2 = datetime.now(UTC).isoformat()
     conn.execute(

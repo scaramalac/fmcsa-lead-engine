@@ -118,3 +118,24 @@ def test_commit_creates_no_queue_rows(env_fixture, tmp_path, monkeypatch):
     n = conn.execute("SELECT count(*) FROM send_queue").fetchone()[0]
     conn.close()
     assert n == 0
+
+
+def test_commit_enrolls_smallest_fleets_first(env_fixture, tmp_path, monkeypatch):
+    """Operator directive Dec 31: smaller fleets are worked first, largest last.
+    The scan order is fleet-ascending, so enrollment insertion order must be
+    ascending power_units regardless of dot_number ordering."""
+    client, dbp = env_fixture
+    _registry(tmp_path, monkeypatch, [
+        _row("300", "Huge Fleet LLC", 500),
+        _row("301", "Small Fleet LLC", 20),
+        _row("302", "Mid Fleet LLC", 100),
+    ])
+    r = _commit(client)
+    assert r.status_code == 200, r.text
+    job = _wait_job(client, r.json()["job_id"])
+    assert job["status"] == "completed", job
+    conn = sqlite3.connect(dbp)
+    conn.row_factory = sqlite3.Row
+    names = [row["legal_name"] for row in conn.execute("SELECT legal_name FROM cyber2027_business ORDER BY id")]
+    conn.close()
+    assert names == ["Small Fleet LLC", "Mid Fleet LLC", "Huge Fleet LLC"], names

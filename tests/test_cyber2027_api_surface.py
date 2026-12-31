@@ -160,7 +160,7 @@ def test_preview_dry_run_evaluates_and_writes_nothing(env, tmp_path, monkeypatch
         tmp_path,
         monkeypatch,
         [
-            ("555001", "Small Carrier LLC", "small@example.org", 20, 20, "active", "interstate", "active", "common", "general freight", "2026-06-01", "IL", "US", "AUTHORIZED FOR HIRE - PROPERTY"),
+            ("555001", "Small Carrier LLC", "small@example.org", 10, 10, "active", "interstate", "active", "common", "general freight", "2026-06-01", "IL", "US", "AUTHORIZED FOR HIRE - PROPERTY"),
             ("555002", "Big Carrier LLC", "big@example.org", 55, 60, "active", "interstate", "active", "common", "general freight", "2026-06-01", "IL", "US", "AUTHORIZED FOR HIRE - PROPERTY"),
             ("555003", "Held Carrier LLC", "held@example.org", None, None, "active", "interstate", "active", "common", "general freight", "2026-06-01", "IL", "US", "AUTHORIZED FOR HIRE - PROPERTY"),
         ],
@@ -182,7 +182,7 @@ def test_preview_dry_run_evaluates_and_writes_nothing(env, tmp_path, monkeypatch
     assert [x["dot_number"] for x in body["eligible"]] == ["555002"]
     assert body["eligible"][0]["arm"] in ("A", "B")
     assert [x["dot_number"] for x in body["excluded"]] == ["555001"]
-    assert "below 50 trucks" in " ".join(body["excluded"][0]["reasons"]).lower()
+    assert "below 15 trucks" in " ".join(body["excluded"][0]["reasons"]).lower()
     held_dots = {x["dot_number"] for x in body["held"]}
     assert held_dots == {"555003", "999999"}
 

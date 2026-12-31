@@ -38,7 +38,7 @@ def test_plan_counts_verdicts_and_never_enrolls(env_fixture, tmp_path, monkeypat
     _registry(tmp_path, monkeypatch, [
         _row("100", "Alpha Freight LLC", 60),
         _row("101", "Bravo Freight LLC", 75),
-        _row("102", "Tiny Carrier LLC", 49),  # below floor — but note the scan shortlists power_units>=50 so this row is never even scanned
+        _row("102", "Tiny Carrier LLC", 14),  # below floor — but note the scan shortlists power_units>=15 so this row is never even scanned
         _row("103", "No Email Freight LLC", 80, email=""),
     ])
     r = client.post("/api/cyber2027/autofill/plan")
@@ -46,7 +46,7 @@ def test_plan_counts_verdicts_and_never_enrolls(env_fixture, tmp_path, monkeypat
     job = _wait_job(client, r.json()["job_id"])
     assert job["status"] == "completed", job
     c = job["counts"]
-    assert c["scanned"] == 3  # the 49-truck row is outside the 50+ shortlist entirely
+    assert c["scanned"] == 3  # the 14-truck row is outside the 15+ shortlist entirely
     assert c["eligible"] == 2, c
     # the no-email carrier is EXCLUDED (verified engine behavior: 'no usable business email')
     assert c.get("excluded", 0) >= 1, c

@@ -83,7 +83,7 @@ def _lead(**kw):
 def test_negative_fleet_counts_excluded_not_eligible():
     d = c27.evaluate_eligibility(_lead(truck_units=-1, power_units=-5), date(2026, 12, 27))
     assert d["verdict"] == "excluded"
-    assert any("below 50" in r for r in d["reasons"])
+    assert any("below 15" in r for r in d["reasons"])
     assert d["fleet"] == -1  # truck_units takes precedence
 
 
@@ -92,9 +92,9 @@ def test_string_numeric_fleet_counts_are_coerced():
     assert eligible["verdict"] == "eligible"
     assert eligible["fleet"] == 75
 
-    excluded = c27.evaluate_eligibility(_lead(truck_units="49", power_units="49"), date(2026, 12, 27))
+    excluded = c27.evaluate_eligibility(_lead(truck_units="14", power_units="14"), date(2026, 12, 27))
     assert excluded["verdict"] == "excluded"
-    assert excluded["fleet"] == 49
+    assert excluded["fleet"] == 14
 
 
 def test_non_numeric_string_fleet_counts_hold_as_missing():
