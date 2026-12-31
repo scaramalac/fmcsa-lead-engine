@@ -353,11 +353,16 @@ def classify(row: dict[str, str]) -> tuple[list[str], list[str], str]:
         tags.append("cargo_power_only_or_dry_van")
     tags = sorted(set(tags))
 
+    # fit requires a positive FLATBED/step-deck signal — operator directive Dec 31:
+    # all outreach leads must be flatbed-signal only. Anti-signals (power-only, reefer,
+    # dry-van cargo) never qualify a lead on their own, and neither does ambiguous
+    # General Freight. Previously ANY tag qualified — including cargo_power_only_or_dry_van
+    # — and ANY name_ tag was high_confidence, including the power-only anti-signal.
     if exclusions:
         fit = "excluded"
-    elif any(t.startswith("name_") for t in tags):
+    elif "name_flatbed" in tags:
         fit = "high_confidence"
-    elif tags:
+    elif "cargo_flatbed_strong" in tags or "cargo_flatbed_general" in tags:
         fit = "qualified"
     else:
         fit = "unclassified"
