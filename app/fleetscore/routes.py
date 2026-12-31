@@ -313,6 +313,12 @@ async def check(request: Request):
             record_metric("assessments_completed")
     except Exception:
         pass  # report availability must never break scoring
+    try:
+        from app.fleetscore.crm import record_activity
+        record_activity(domain, "assessment_completed",
+                        detail="score %s" % report.get("score", "?"), source="landing")
+    except Exception:
+        pass  # CRM recording must never break scoring
     response = JSONResponse({**report, "receipt": receipt, **extra})
     response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="strict")
     return _strict(response)
@@ -492,6 +498,11 @@ async def report_pdf(token: str = "", template: str = ""):
     safe = _re.sub(r"[^A-Za-z0-9.-]+", "_", snap["domain"])[:80]
     fname = "Cybersecurity_Assessment_%s_%s.pdf" % (safe, time.strftime("%Y-%m-%d", time.gmtime()))
     record_metric("report_downloads")
+    try:
+        from app.fleetscore.crm import record_activity
+        record_activity(snap["domain"], "pro_report_downloaded", source="report")
+    except Exception:
+        pass  # CRM recording must never break report delivery
     resp = Response(
         content=pdf,
         media_type="application/pdf",

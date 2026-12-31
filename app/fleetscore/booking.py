@@ -466,6 +466,14 @@ async def book_book(request: Request):
             thash = hashlib.sha256((body.get("authorization") or "").encode()).hexdigest()
             conn.execute("UPDATE book_auth SET used_for_booking=1 WHERE token_hash=?", (thash,))
             conn.commit()
+            try:
+                from app.fleetscore.crm import record_activity
+                email_domain = email.split("@", 1)[1] if "@" in email else email
+                record_activity(email_domain, "booking_confirmed",
+                                detail="%s %s company=%s" % (slot, tz, (body.get("company") or "")[:80]),
+                                source="booking")
+            except Exception:
+                pass  # CRM recording must never break a confirmed booking
             return JSONResponse({"booked": True, "message": "Booked — a calendar invitation is on its way to your email.", "start": slot, "timezone": tz})
         if result.get("uncertain"):
             # the provider may or may not have accepted — NEVER silently retry (double-booking);
