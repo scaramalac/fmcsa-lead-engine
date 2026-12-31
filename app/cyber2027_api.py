@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -868,3 +869,75 @@ def pdf_report_metrics(request: Request):
         "cta_conversion": (round(totals.get("cta_clicks", 0) / totals["assessments_completed"], 3)
                            if totals.get("assessments_completed") else None),
     }
+
+
+# ---------------- P0 conversion funnel (spec sections 7/9) ----------------
+
+FUNNEL_ORDER = [
+    "page_view", "sample_report_click", "calculator_interaction", "assessment_started",
+    "assessment_completed", "pdf_downloaded", "pro_report_downloaded", "booking_cta_click",
+    "threat_scenario_opened", "faq_opened", "video_slot_click", "hero_cta_click", "calculator_cta_click",
+]
+
+
+def _funnel_conn():
+    """The funnel store lives in score.db — the public surface's database — deliberately
+    separate from outreach data. Read-only here."""
+    import os as _os
+    from pathlib import Path as _P
+    path = _os.environ.get("SCORE_DB", str(_P.cwd() / "data" / "score.db"))
+    if not _P(path).exists():
+        return None
+    conn = sqlite3.connect(path, timeout=10)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+@router.get("/api/cyber2027/funnel")
+def funnel_endpoint(request: Request, days: int = 7):
+    """Complete conversion funnel with drop-off at every measured step, segmented by
+    variant and campaign source. Anonymous pseudonymous events only — this endpoint
+    can never expose domains, emails or findings because the store cannot hold them."""
+    conn = _conn()
+    try:
+        _enforce(conn, request, "viewer")
+    finally:
+        conn.close()
+    days = max(1, min(int(days or 7), 90))
+    fc = _funnel_conn()
+    if fc is None:
+        return {"available": False, "reason": "no funnel data yet", "steps": [], "by_variant": {}, "by_src": {}}
+    try:
+        exists = fc.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='funnel_event'").fetchone()
+        if not exists:
+            return {"available": False, "reason": "no funnel data yet", "steps": [], "by_variant": {}, "by_src": {}}
+        since = time.time() - days * 86400
+        counts = {}
+        visitors_by_step = {}
+        for row in fc.execute("SELECT event, count(*) n, count(distinct visitor) v FROM funnel_event WHERE ts >= ? GROUP BY event", (since,)).fetchall():
+            counts[row["event"]] = {"events": int(row["n"]), "unique_visitors": int(row["v"])}
+        steps = []
+        for ev in FUNNEL_ORDER:
+            if ev in counts:
+                steps.append({"event": ev, **counts[ev]})
+        for ev in sorted(set(counts) - set(FUNNEL_ORDER)):
+            steps.append({"event": ev, **counts[ev]})
+        by_variant = {}
+        for row in fc.execute(
+            "SELECT variant, event, count(distinct visitor) v FROM funnel_event WHERE ts >= ? AND event IN ('page_view','assessment_completed','booking_cta_click') GROUP BY variant, event",
+            (since,),
+        ).fetchall():
+            by_variant.setdefault(row["variant"] or "(none)", {})[row["event"]] = int(row["v"])
+        by_src = {}
+        for row in fc.execute(
+            "SELECT src, count(distinct visitor) v, count(*) n FROM funnel_event WHERE ts >= ? AND src != '' GROUP BY src ORDER BY v DESC LIMIT 20",
+            (since,),
+        ).fetchall():
+            by_src[row["src"]] = {"unique_visitors": int(row["v"]), "events": int(row["n"])}
+        total_visitors = fc.execute("SELECT count(distinct visitor) v FROM funnel_event WHERE ts >= ?", (since,)).fetchone()["v"]
+        return {
+            "available": True, "days": days, "unique_visitors": int(total_visitors or 0),
+            "steps": steps, "by_variant": by_variant, "by_src": by_src,
+        }
+    finally:
+        fc.close()
