@@ -1289,3 +1289,9 @@ html.dark .sqc-branch.sqc-neg { background: #450a0a; color: #fca5a5; }
 .perf-link-row { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; border-bottom: 1px solid var(--border, #e5e7eb); font-size: 13px; }
 .perf-link-url { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 70%; }
 .perf-link-n { color: var(--muted, #6b7280); white-space: nowrap; }
+
+.perf-senders { margin-top: 10px; }
+.perf-sender-row { display: grid; grid-template-columns: 1fr 70px 70px 70px 70px; gap: 8px; padding: 4px 8px; font-size: 12px; border-bottom: 1px solid rgba(255,255,255,.05); }
+.perf-sender-head { font-weight: 600; color: #8b9bb4; text-transform: uppercase; font-size: 10px; letter-spacing: .05em; }
+.perf-sender-email { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.psr-good { color: #4ade80; } .psr-mid { color: #facc15; } .psr-bad { color: #f87171; }

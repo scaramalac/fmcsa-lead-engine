@@ -5015,6 +5015,22 @@ async function loadPerfPanel() {
       : '';
   }
 
+  const sd = $('perfSenders');
+  if (sd) {
+    const senders = data.senders || [];
+    if (senders.length) {
+      sd.innerHTML = '<div class="perf-links-h">Deliverability by mailbox ' + win + ' — human opens (placement is per-domain)</div>' +
+        '<div class="perf-sender-row perf-sender-head"><span>mailbox</span><span>sent</span><span>open %</span><span>bounce %</span><span>reply %</span></div>' +
+        senders.map(s => {
+          const oc = s.sent >= 50 ? (s.open_rate >= 10 ? 'good' : s.open_rate >= 3 ? 'mid' : 'bad') : '';
+          const bc = s.bounce_rate >= 3 ? 'bad' : s.bounce_rate >= 1.5 ? 'mid' : 'good';
+          return `<div class="perf-sender-row"><span class="perf-sender-email">${esc(s.email)}</span><span>${s.sent.toLocaleString()}</span><span class="psr-${oc}">${s.open_rate}%</span><span class="psr-${bc}">${s.bounce_rate}%</span><span>${s.reply_rate}%</span></div>`;
+        }).join('');
+    } else {
+      sd.innerHTML = '';
+    }
+  }
+
   const ch = $('perfChart');
   const W = 720, H = 150, padL = 34, padB = 20, padT = 8, padR = 6;
   const n = data.days.length;

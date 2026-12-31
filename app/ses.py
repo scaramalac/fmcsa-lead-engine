@@ -12745,6 +12745,35 @@ def analytics_trend(days: int = 14, workspace: str = "", campaign: str = "", per
             top_links = [{"url": r["url"], "clicks": int(r["clicks"]), "leads": int(r["leads"])} for r in tl_rows]
         except Exception:
             top_links = []
+        # per-sender breakdown in the same scope+window — deliverability is a
+        # per-domain property; aggregates hide exactly the pattern that matters
+        sender_rows: list[dict] = []
+        try:
+            srows = conn.execute(
+                """
+                SELECT coalesce(sa.sender_email, 'sender #' || sm.sender_account_id) email,
+                       count(*) sent,
+                       sum(case when sm.opened_at is not null and coalesce(sm.bot_open,0)=0 then 1 else 0 end) opened,
+                       sum(case when sm.bounced_at is not null then 1 else 0 end) bounced,
+                       sum(case when sm.replied_at is not null then 1 else 0 end) replied
+                FROM sent_messages sm LEFT JOIN sender_accounts sa ON sa.id=sm.sender_account_id
+                WHERE sm.status='sent'
+                """ + ws_sql.replace("created_at", "sm.created_at") + bound.replace("created_at", "sm.created_at") + """
+                GROUP BY email ORDER BY sent DESC LIMIT 40
+                """,
+                (*ws_params, *bound_params),
+            ).fetchall()
+            sender_rows = [
+                {
+                    "email": r["email"], "sent": int(r["sent"]),
+                    "open_rate": round(100.0 * (r["opened"] or 0) / r["sent"], 1) if r["sent"] else 0,
+                    "bounce_rate": round(100.0 * (r["bounced"] or 0) / r["sent"], 1) if r["sent"] else 0,
+                    "reply_rate": round(100.0 * (r["replied"] or 0) / r["sent"], 2) if r["sent"] else 0,
+                }
+                for r in srows
+            ]
+        except Exception:
+            sender_rows = []
         sent_all = int(tot["sent"] or 0)
         opened_all = int(tot["opened"] or 0)
         replied_all = int(tot["replied"] or 0)
@@ -12769,6 +12798,7 @@ def analytics_trend(days: int = 14, workspace: str = "", campaign: str = "", per
                 "positive_rate": round(100.0 * (positive_all or 0) / sent_all, 2) if sent_all else 0,
             },
             "top_links": top_links,
+            "senders": sender_rows,
         }
     finally:
         conn.close()
