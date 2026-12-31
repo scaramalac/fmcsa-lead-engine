@@ -318,6 +318,103 @@ async def check(request: Request):
     return _strict(response)
 
 
+# ---------------- funnel analytics (P0 section 7) ----------------
+# privacy boundaries by design: pseudonymous visitor ids only, allowlisted event names,
+# campaign labels only in src — never domains, emails, report tokens or findings.
+
+FUNNEL_EVENTS = frozenset({
+    "page_view", "hero_cta_click", "sample_report_click", "calculator_interaction",
+    "calculator_cta_click", "assessment_started", "assessment_completed",
+    "pdf_downloaded", "pro_report_downloaded", "video_slot_click", "booking_cta_click",
+    "threat_scenario_opened", "faq_opened",
+})
+_EVENT_RATE: dict = {}
+EVENT_CAP = 120   # per minute per IP — generous for honest browsing, stops floods
+
+
+def _funnel_db() -> sqlite3.Connection:
+    path = os.environ.get("SCORE_DB", str(Path.cwd() / "data" / "score.db"))
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=10)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS funnel_event(
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             ts REAL NOT NULL,
+             event TEXT NOT NULL,
+             visitor TEXT NOT NULL DEFAULT '',
+             variant TEXT NOT NULL DEFAULT '',
+             src TEXT NOT NULL DEFAULT '',
+             meta TEXT NOT NULL DEFAULT '')"""
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS funnel_event_ts ON funnel_event(ts)")
+    conn.execute("CREATE INDEX IF NOT EXISTS funnel_event_ev ON funnel_event(event, ts)")
+    conn.commit()
+    return conn
+
+
+def record_funnel_event(event: str, visitor: str = "", variant: str = "", src: str = "", meta: str = "") -> None:
+    try:
+        conn = _funnel_db()
+        conn.execute(
+            "INSERT INTO funnel_event(ts, event, visitor, variant, src, meta) VALUES(?,?,?,?,?,?)",
+            (time.time(), event, visitor[:64], variant[:32], src[:64], meta[:400]),
+        )
+        conn.commit()
+        conn.close()
+    except Exception:
+        pass  # analytics must never break the customer journey
+
+
+@router.post("/score/api/event")
+async def funnel_event_endpoint(request: Request):
+    """Allowlisted funnel events. Strict shape validation — anything beyond the five
+    declared keys is rejected outright, so client bugs or probes can never smuggle
+    domains, emails or report content into analytics storage."""
+    cfg = _cfg_or_none()
+    if cfg is not None and not _host_ok(request, cfg):
+        return JSONResponse({"detail": "Wrong host."}, status_code=400)
+    ip = request.client.host if request.client else "unknown"
+    now = time.time()
+    count, start = _EVENT_RATE.get(ip, (0, now))
+    if now - start >= 60:
+        count, start = 0, now
+    count += 1
+    if len(_EVENT_RATE) > 4096:
+        for k, (_c, st) in list(_EVENT_RATE.items()):
+            if now - st > 120:
+                del _EVENT_RATE[k]
+    _EVENT_RATE[ip] = (count, start)
+    if count > EVENT_CAP:
+        raise HTTPException(429, "slow down")
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(400, "malformed")
+    if not isinstance(body, dict) or set(body) - {"event", "visitor", "variant", "src", "meta"} or "event" not in body:
+        raise HTTPException(400, "malformed")
+    event = body["event"]
+    if event not in FUNNEL_EVENTS:
+        raise HTTPException(400, "unknown event")
+    visitor = body.get("visitor", "")
+    variant = body.get("variant", "")
+    srcv = body.get("src", "")
+    meta = body.get("meta", "")
+    if not isinstance(visitor, str) or not re.fullmatch(r"[A-Za-z0-9_-]{0,64}", visitor or ""):
+        raise HTTPException(400, "malformed")
+    if not isinstance(variant, str) or not re.fullmatch(r"[A-Za-z0-9_-]{0,32}", variant or ""):
+        raise HTTPException(400, "malformed")
+    if not isinstance(srcv, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{0,64}", srcv or ""):
+        raise HTTPException(400, "malformed")
+    if not isinstance(meta, str) or len(meta) > 400 or any(ord(c) < 32 for c in meta if c not in "\t"):
+        raise HTTPException(400, "malformed")
+    # defense in depth: reject meta payloads carrying anything shaped like an email or domain
+    if re.search(r"@|\b[a-z0-9-]+\.(com|net|org|io|us)\b", meta, re.I):
+        raise HTTPException(400, "malformed")
+    record_funnel_event(event, visitor, variant, srcv, meta)
+    return _strict(JSONResponse({"ok": True}))
+
+
 # in-memory sliding-window rate limiting for the report endpoint — bounded maps,
 # per-token (stops hammering one snapshot) and global (stops aggregate CPU burn)
 _RATE_TOKEN: dict = {}

@@ -48,6 +48,61 @@ const obs=new MutationObserver(()=>{
 });
 if(by('result'))obs.observe(by('result'),{attributes:true,attributeFilter:['hidden']});
 
+/* ---- funnel analytics: pseudonymous, allowlisted, no PII ever ---- */
+var visitorId = "";
+try {
+  visitorId = localStorage.getItem("fs_vid") || "";
+  if (!visitorId) {
+    visitorId = (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now()).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 48);
+    localStorage.setItem("fs_vid", visitorId);
+  }
+} catch (e) { visitorId = ""; }
+var srcLabel = "";
+try {
+  var q = new URLSearchParams(location.search);
+  srcLabel = (q.get("src") || q.get("utm_source") || "").replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 64);
+} catch (e) {}
+function emit(event, meta) {
+  try {
+    fetch("/score/api/event", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ event: event, visitor: visitorId, variant: "A", src: srcLabel, meta: meta || "" }),
+      keepalive: true,
+      credentials: "same-origin"
+    }).catch(function () {});
+  } catch (e) {}
+}
+window.fsEmit = emit;  /* score.js hooks emit through the same channel */
+emit("page_view");
+
+/* interaction emitters — click-level, no content capture */
+document.querySelectorAll(".presets button").forEach(function (b) {
+  b.addEventListener("click", function () { emit("calculator_interaction", "preset"); });
+});
+["calcTrucks","calcRevenue","calcAffected","calcDays","calcMargin","calcPayment","calcRecovery"].forEach(function (id) {
+  var el = by(id);
+  if (el) el.addEventListener("change", function () { emit("calculator_interaction", "input"); });
+});
+var calcCta = by("calcCta");
+if (calcCta) calcCta.addEventListener("click", function () { emit("calculator_cta_click"); });
+document.querySelectorAll('a[href^="/book"]').forEach(function (a) {
+  a.addEventListener("click", function () { emit("booking_cta_click", (a.getAttribute("href").match(/src=([a-z]+)/) || [])[1] || ""); });
+});
+document.querySelectorAll('a[href="/score/api/sample-report"]').forEach(function (a) {
+  a.addEventListener("click", function () { emit("sample_report_click"); });
+});
+document.querySelectorAll(".threat").forEach(function (d) {
+  d.addEventListener("toggle", function () { if (d.open) emit("threat_scenario_opened"); });
+});
+document.querySelectorAll(".faqlist details").forEach(function (d) {
+  d.addEventListener("toggle", function () { if (d.open) emit("faq_opened"); });
+});
+var submitBtn = by("submit");
+if (submitBtn) submitBtn.addEventListener("click", function () { emit("assessment_started"); });
+var heroVideo = by("heroVideoSlot");
+if (heroVideo) heroVideo.addEventListener("click", function () { emit("video_slot_click", "hero"); });
+
 /* ---- smooth anchor scrolling (respects reduced motion) ---- */
 const reduced=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 document.querySelectorAll('a[href^="#"]').forEach(a=>{
