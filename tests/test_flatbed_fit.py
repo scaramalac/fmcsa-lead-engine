@@ -73,3 +73,20 @@ def test_excluded_still_wins():
 def test_no_signals_unclassified():
     tags, exc, fit = ingest.classify(_row("PLAIN TRUCKING LLC", ""))
     assert fit == "unclassified"
+
+
+def test_reclassify_script_derivation_matches_classify():
+    import sys
+    sys.path.insert(0, "scripts")
+    from reclassify_flatbed_fit import derive_fit
+    # same truth table as ingest.classify fit derivation
+    assert derive_fit([], ["x"]) == "excluded"
+    assert derive_fit(["name_flatbed"], []) == "high_confidence"
+    assert derive_fit(["cargo_flatbed_strong"], []) == "qualified"
+    assert derive_fit(["cargo_flatbed_general"], []) == "qualified"
+    assert derive_fit(["cargo_flatbed_general", "cargo_power_only_or_dry_van"], []) == "qualified"
+    assert derive_fit(["cargo_power_only_or_dry_van"], []) == "unclassified"
+    assert derive_fit(["cargo_reefer"], []) == "unclassified"
+    assert derive_fit(["name_power_only"], []) == "unclassified"
+    assert derive_fit(["name_reefer"], []) == "unclassified"
+    assert derive_fit([], []) == "unclassified"
