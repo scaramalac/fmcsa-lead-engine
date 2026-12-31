@@ -3,7 +3,29 @@
 (function () {
   "use strict";
   var player = document.getElementById("player");
-  var session = null, duration = 0, authorization = null;
+  var session = null, duration = 0, authorization = null, selectedSlot = null, tz = "America/Chicago";
+  try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || tz; } catch (e) {}
+  function initTzSelect() {
+    var sel = document.getElementById("tzSelect");
+    if (!sel) return;
+    var found = false;
+    for (var i = 0; i < sel.options.length; i++) {
+      if (sel.options[i].value === tz) { found = true; break; }
+    }
+    if (!found && /^[A-Za-z_]+\/[A-Za-z_]+$/.test(tz)) {
+      var opt = document.createElement("option");
+      opt.value = tz; opt.textContent = tz.replace(/_/g, " ") + " (detected)";
+      sel.appendChild(opt);
+    }
+    sel.value = tz;
+    sel.addEventListener("change", function () {
+      tz = sel.value;
+      selectedSlot = null;
+      var cb = document.getElementById("confirmBtn");
+      if (cb) cb.disabled = true;
+      loadSlots();
+    });
+  }
   var ranges = [], pending = [], segStart = null, hidden = document.hidden;
   var coverageBar = document.getElementById("coverageBar");
   var coverageLabel = document.getElementById("coverageLabel");
@@ -84,13 +106,12 @@
     document.getElementById("bookingLocked").hidden = true;
     document.getElementById("bookingOpen").hidden = false;
     document.getElementById("bookingStatus").textContent = "Video complete — choose a time below.";
+    initTzSelect();
     loadSlots();
     loadPhone();
   }
 
   function loadSlots() {
-    var tz = "America/Chicago";
-    try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || tz; } catch (e) {}
     post("/book/api/slots", { authorization: authorization, timezone: tz }).then(function (res) {
       var list = document.getElementById("slotList");
       list.innerHTML = "";
@@ -103,6 +124,9 @@
           b.addEventListener("click", function () {
             list.querySelectorAll("button").forEach(function (x) { x.setAttribute("aria-selected", "false"); });
             b.setAttribute("aria-selected", "true");
+            selectedSlot = s.start;
+            document.getElementById("confirmBtn").disabled = false;
+            document.getElementById("bookingStatus").textContent = "";
           });
           list.appendChild(b);
         });
@@ -124,6 +148,55 @@
       }
     });
   }
+
+  /* ---- appointment submission: durable, duplicate-safe, never fake-confirmed ---- */
+  var submitting = false;
+  document.getElementById("bookForm").addEventListener("submit", function (e) {
+    e.preventDefault();
+    if (submitting || !selectedSlot || !authorization) return;
+    var status = document.getElementById("bookingStatus");
+    var btn = document.getElementById("confirmBtn");
+    var payload = {
+      authorization: authorization,
+      name: document.getElementById("guestName").value,
+      email: document.getElementById("guestEmail").value,
+      company: document.getElementById("guestCompany").value,
+      fleet_size: document.getElementById("guestFleet").value,
+      slot: selectedSlot,
+      timezone: tz
+    };
+    if (!payload.name.trim() || !payload.email.trim()) {
+      status.textContent = "Enter your name and work email.";
+      return;
+    }
+    submitting = true;
+    btn.disabled = true;
+    status.textContent = "Confirming your appointment…";
+    post("/book/api/book", payload).then(function (res) {
+      submitting = false;
+      if (res.status === 200 && res.body && res.body.booked) {
+        document.getElementById("confirmation").hidden = false;
+        var when = new Date(selectedSlot).toLocaleString(undefined, { weekday: "long", month: "long", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+        document.getElementById("confirmationDetail").textContent =
+          (res.body.duplicate ? "This time was already booked for you: " : "Your consultation is confirmed for ") + when + ".";
+        document.getElementById("bookForm").style.display = "none";
+        status.textContent = "";
+        return;
+      }
+      btn.disabled = false;
+      if (res.body && res.body.slots_stale) {
+        status.textContent = res.body.reason || "That time was just taken — pick another.";
+        selectedSlot = null;
+        loadSlots();  /* live availability refresh */
+      } else {
+        status.textContent = (res.body && res.body.reason) || "The booking system is unavailable right now — please try again.";
+      }
+    }).catch(function () {
+      submitting = false;
+      btn.disabled = false;
+      status.textContent = "Connection problem — your appointment was not confirmed. Please try again.";
+    });
+  });
 
   /* boot: create the watch session — honest unavailable state when no media */
   post("/book/api/session", {}).then(function (res) {

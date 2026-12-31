@@ -193,7 +193,10 @@ def test_booking_requires_authorization_and_validation(env):
     token = _complete(env, sid)
     assert env.post("/book/api/book", json={"authorization": token, "name": "x", "email": "t@w.example"}).status_code == 400
     assert env.post("/book/api/book", json={"authorization": token, "name": "Test Person", "email": "not-an-email"}).status_code == 400
-    r = env.post("/book/api/book", json={"authorization": token, "name": "Test Person", "email": "t@w.example"})
+    # valid complete payload, provider unconfigured → honest 503 (slot validation added in P0
+    # booking completion — the payload must now be fully valid to reach the provider check)
+    r = env.post("/book/api/book", json={"authorization": token, "name": "Test Person", "email": "t@w.example",
+                                          "slot": "2027-01-06T15:00:00Z", "timezone": "America/Chicago"})
     assert r.status_code == 503 and r.json()["booked"] is False  # honest: provider not configured
 
 

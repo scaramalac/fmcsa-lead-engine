@@ -106,6 +106,19 @@ def _conn() -> sqlite3.Connection:
              expires REAL NOT NULL,
              used_for_booking INTEGER NOT NULL DEFAULT 0)"""
     )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS booking_attempt(
+             id TEXT PRIMARY KEY,
+             email TEXT NOT NULL,
+             slot_start TEXT NOT NULL,
+             timezone TEXT NOT NULL,
+             status TEXT NOT NULL,
+             provider_event_uri TEXT NOT NULL DEFAULT '',
+             error TEXT NOT NULL DEFAULT '',
+             created REAL NOT NULL,
+             updated REAL NOT NULL,
+             UNIQUE(email, slot_start))"""
+    )
     conn.commit()
     return conn
 
@@ -390,10 +403,129 @@ async def book_book(request: Request):
         return JSONResponse({"error": "name required"}, status_code=400)
     if not isinstance(email, str) or not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email or "") or len(email) > 200:
         return JSONResponse({"error": "valid work email required"}, status_code=400)
+    slot = body.get("slot", "")
+    if not isinstance(slot, str) or not re.match(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}", slot or "") or len(slot) > 64:
+        return JSONResponse({"error": "choose an available time"}, status_code=400)
+    tz = body.get("timezone", "")
+    if not isinstance(tz, str) or not re.match(r"^[A-Za-z_]+/[A-Za-z_]+$", tz or ""):
+        return JSONResponse({"error": "valid IANA timezone required"}, status_code=400)
+    import zoneinfo
+    try:
+        zoneinfo.ZoneInfo(tz)
+    except Exception:
+        return JSONResponse({"error": "valid IANA timezone required"}, status_code=400)
     cfg = calendly_config()
     if cfg is None:
         return JSONResponse({"booked": False, "reason": "booking provider not configured"}, status_code=503)
-    return JSONResponse({"booked": False, "reason": "provider submission not yet enabled — operator review required"}, status_code=503)
+    name = name.strip()
+    email = email.strip().lower()
+
+    conn = _conn()
+    try:
+        # duplicate prevention: a confirmed or in-flight attempt for the same email+slot
+        # IS the booking — return it instead of double-submitting to the provider
+        prior = conn.execute(
+            "SELECT id, status, provider_event_uri FROM booking_attempt WHERE email=? AND slot_start=? AND status IN ('confirmed','pending','uncertain')",
+            (email, slot),
+        ).fetchone()
+        if prior:
+            if prior[1] == "confirmed":
+                return JSONResponse({"booked": True, "duplicate": True, "message": "This time is already booked for you — check your email for the calendar invitation."})
+            return JSONResponse({"booked": False, "reason": "a booking for this time is already being processed", "retryable": True}, status_code=409)
+
+        # revalidate the slot against fresh availability before submitting — a stale
+        # slot must fail honestly, never book into a taken or nonexistent time
+        fresh = await fetch_calendly_slots(cfg, tz)
+        if fresh is None:
+            return JSONResponse({"booked": False, "reason": "provider temporarily unavailable", "retryable": True}, status_code=503)
+        if not any(s.get("start") == slot for s in fresh):
+            return JSONResponse({"booked": False, "reason": "that time is no longer available — please choose another", "slots_stale": True}, status_code=409)
+
+        attempt_id = secrets.token_urlsafe(16)
+        now = _now()
+        try:
+            conn.execute(
+                "INSERT INTO booking_attempt(id, email, slot_start, timezone, status, created, updated) VALUES(?,?,?,?,?,?,?)",
+                (attempt_id, email, slot, tz, "pending", now, now),
+            )
+            conn.commit()
+        except sqlite3.IntegrityError:
+            # concurrent same email+slot submission won the race — the UNIQUE constraint
+            # is the authoritative duplicate guard; never double-submit to the provider
+            conn.rollback()
+            return JSONResponse({"booked": False, "reason": "a booking for this time is already being processed", "retryable": True}, status_code=409)
+
+        result = await submit_calendly_booking(cfg, name=name, email=email, slot=slot, tz=tz,
+                                               company=body.get("company", ""), fleet_size=body.get("fleet_size", ""))
+        if result.get("ok"):
+            conn.execute(
+                "UPDATE booking_attempt SET status='confirmed', provider_event_uri=?, updated=? WHERE id=?",
+                (result.get("event_uri", ""), _now(), attempt_id),
+            )
+            # one booking per video authorization — the token can't mint a second
+            thash = hashlib.sha256((body.get("authorization") or "").encode()).hexdigest()
+            conn.execute("UPDATE book_auth SET used_for_booking=1 WHERE token_hash=?", (thash,))
+            conn.commit()
+            return JSONResponse({"booked": True, "message": "Booked — a calendar invitation is on its way to your email.", "start": slot, "timezone": tz})
+        if result.get("uncertain"):
+            # the provider may or may not have accepted — NEVER silently retry (double-booking);
+            # reconcile against the provider before any further submission
+            conn.execute(
+                "UPDATE booking_attempt SET status='uncertain', error=?, updated=? WHERE id=?",
+                (result.get("error", "uncertain provider response")[:300], _now(), attempt_id),
+            )
+            conn.commit()
+            return JSONResponse({"booked": False, "reason": "the booking system did not confirm — if you do not receive an invitation within a few minutes, try again or use the contact option", "retryable": True}, status_code=502)
+        conn.execute(
+            "UPDATE booking_attempt SET status='failed', error=?, updated=? WHERE id=?",
+            (result.get("error", "provider rejected the booking")[:300], _now(), attempt_id),
+        )
+        conn.commit()
+        return JSONResponse({"booked": False, "reason": "the booking could not be completed — please pick another time or try again", "retryable": True}, status_code=502)
+    finally:
+        conn.close()
+
+
+async def submit_calendly_booking(cfg: dict, *, name: str, email: str, slot: str, tz: str,
+                                  company: str = "", fleet_size: str = "") -> dict:
+    """Create the invitee through the Calendly Scheduling API. Returns {ok, event_uri} on
+    provider acceptance, {uncertain: True} when the response is ambiguous (timeout, 5xx
+    after submission may have landed), {error} otherwise. Never raises provider secrets."""
+    import httpx
+    event_type = cfg["event_type"]
+    if not event_type.startswith("http"):
+        event_type = "https://api.calendly.com/event_types/" + event_type
+    uuid = event_type.rstrip("/").rsplit("/", 1)[-1]
+    payload: dict = {"email": email, "name": name, "start_time": slot, "timezone": tz}
+    questions = []
+    if isinstance(company, str) and company.strip()[:120]:
+        questions.append({"question": "Company", "answer": company.strip()[:120]})
+    if isinstance(fleet_size, str) and fleet_size.strip()[:40]:
+        questions.append({"question": "Fleet size", "answer": fleet_size.strip()[:40]})
+    if questions:
+        payload["questions_and_answers"] = questions
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            r = await client.post(
+                f"https://api.calendly.com/scheduled_events/{uuid}/invitees",
+                json=payload,
+                headers={"Authorization": "Bearer " + cfg["token"], "Content-Type": "application/json"},
+            )
+    except Exception:
+        # transport failure after the request may have landed — ambiguous by definition
+        return {"uncertain": True, "error": "provider connection interrupted"}
+    if r.status_code in (200, 201):
+        try:
+            data = r.json()
+            resource = data.get("resource") or {}
+            return {"ok": True, "event_uri": resource.get("uri", "") or resource.get("event", "")}
+        except Exception:
+            return {"uncertain": True, "error": "unparseable provider acceptance"}
+    if r.status_code in (400, 404, 409, 422):
+        # definitive rejection — safe to surface as failed, never retried blindly
+        return {"error": f"provider rejected ({r.status_code})"}
+    # 5xx or anything else: ambiguous — the provider may have accepted before failing
+    return {"uncertain": True, "error": f"provider status {r.status_code}"}
 
 
 @router.post("/book/api/phone")
