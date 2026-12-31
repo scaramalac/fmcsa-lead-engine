@@ -3,7 +3,9 @@ Wires the pure engine into the shared submission path with tenant enforcement.""
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
+import time
 from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -868,3 +870,305 @@ def pdf_report_metrics(request: Request):
         "cta_conversion": (round(totals.get("cta_clicks", 0) / totals["assessments_completed"], 3)
                            if totals.get("assessments_completed") else None),
     }
+
+
+# ---------------- P0 conversion funnel (spec sections 7/9) ----------------
+
+FUNNEL_ORDER = [
+    "page_view", "sample_report_click", "calculator_interaction", "assessment_started",
+    "assessment_completed", "pdf_downloaded", "pro_report_downloaded", "booking_cta_click",
+    "threat_scenario_opened", "faq_opened", "video_slot_click", "hero_cta_click", "calculator_cta_click",
+]
+
+
+def _funnel_conn():
+    """The funnel store lives in score.db — the public surface's database — deliberately
+    separate from outreach data. Read-only here."""
+    import os as _os
+    from pathlib import Path as _P
+    path = _os.environ.get("SCORE_DB", str(_P.cwd() / "data" / "score.db"))
+    if not _P(path).exists():
+        return None
+    conn = sqlite3.connect(path, timeout=10)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+@router.get("/api/cyber2027/funnel")
+def funnel_endpoint(request: Request, days: int = 7):
+    """Complete conversion funnel with drop-off at every measured step, segmented by
+    variant and campaign source. Anonymous pseudonymous events only — this endpoint
+    can never expose domains, emails or findings because the store cannot hold them."""
+    conn = _conn()
+    try:
+        _enforce(conn, request, "viewer")
+    finally:
+        conn.close()
+    days = max(1, min(int(days or 7), 90))
+    fc = _funnel_conn()
+    if fc is None:
+        return {"available": False, "reason": "no funnel data yet", "steps": [], "by_variant": {}, "by_src": {}}
+    try:
+        exists = fc.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='funnel_event'").fetchone()
+        if not exists:
+            return {"available": False, "reason": "no funnel data yet", "steps": [], "by_variant": {}, "by_src": {}}
+        since = time.time() - days * 86400
+        counts = {}
+        visitors_by_step = {}
+        for row in fc.execute("SELECT event, count(*) n, count(distinct visitor) v FROM funnel_event WHERE ts >= ? GROUP BY event", (since,)).fetchall():
+            counts[row["event"]] = {"events": int(row["n"]), "unique_visitors": int(row["v"])}
+        steps = []
+        for ev in FUNNEL_ORDER:
+            if ev in counts:
+                steps.append({"event": ev, **counts[ev]})
+        for ev in sorted(set(counts) - set(FUNNEL_ORDER)):
+            steps.append({"event": ev, **counts[ev]})
+        by_variant = {}
+        for row in fc.execute(
+            "SELECT variant, event, count(distinct visitor) v FROM funnel_event WHERE ts >= ? AND event IN ('page_view','assessment_completed','booking_cta_click') GROUP BY variant, event",
+            (since,),
+        ).fetchall():
+            by_variant.setdefault(row["variant"] or "(none)", {})[row["event"]] = int(row["v"])
+        by_src = {}
+        for row in fc.execute(
+            "SELECT src, count(distinct visitor) v, count(*) n FROM funnel_event WHERE ts >= ? AND src != '' GROUP BY src ORDER BY v DESC LIMIT 20",
+            (since,),
+        ).fetchall():
+            by_src[row["src"]] = {"unique_visitors": int(row["v"]), "events": int(row["n"])}
+        total_visitors = fc.execute("SELECT count(distinct visitor) v FROM funnel_event WHERE ts >= ?", (since,)).fetchone()["v"]
+        return {
+            "available": True, "days": days, "unique_visitors": int(total_visitors or 0),
+            "steps": steps, "by_variant": by_variant, "by_src": by_src,
+        }
+    finally:
+        fc.close()
+
+
+# ---------------- testimonial management (P0 5H) — approval-gated, never manufactured ----------------
+def _testimonial_conn():
+    import os as _os
+    from pathlib import Path as _P
+    path = _os.environ.get("SCORE_DB", str(_P.cwd() / "data" / "score.db"))
+    conn = sqlite3.connect(path, timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS testimonial(
+             id TEXT PRIMARY KEY, quote TEXT NOT NULL, author TEXT NOT NULL,
+             role TEXT NOT NULL DEFAULT '', company TEXT NOT NULL,
+             status TEXT NOT NULL DEFAULT 'draft',
+             created REAL NOT NULL, reviewed REAL, reviewed_by TEXT NOT NULL DEFAULT '')""")
+    conn.commit()
+    return conn
+
+
+def _valid_testimonial_fields(body: dict) -> tuple[str, str, str, str]:
+    quote = (body.get("quote") or "").strip()
+    author = (body.get("author") or "").strip()
+    role = (body.get("role") or "").strip()
+    company = (body.get("company") or "").strip()
+    if not (10 <= len(quote) <= 500):
+        raise HTTPException(400, "quote must be 10-500 characters")
+    if not (2 <= len(author) <= 100):
+        raise HTTPException(400, "author name required (2-100 chars)")
+    if not (2 <= len(company) <= 100):
+        raise HTTPException(400, "company required (2-100 chars)")
+    if len(role) > 100:
+        raise HTTPException(400, "role too long")
+    for field, val in (("quote", quote), ("author", author), ("company", company), ("role", role)):
+        if "<" in val or ">" in val:
+            raise HTTPException(400, f"{field}: angle brackets not allowed")
+    return quote, author, role, company
+
+
+@router.get("/api/cyber2027/testimonials")
+async def list_testimonials(request: Request):
+    conn = _conn()
+    _enforce(conn, request, "viewer")
+    tc = _testimonial_conn()
+    try:
+        rows = tc.execute("SELECT * FROM testimonial ORDER BY created DESC LIMIT 200").fetchall()
+        return {"testimonials": [dict(r) for r in rows]}
+    finally:
+        tc.close()
+
+
+@router.post("/api/cyber2027/testimonials")
+async def create_testimonial(request: Request, body: dict = Body(...)):
+    """Creates a DRAFT only — public visibility requires the separate approve action,
+    so no single mistake or injection can publish anything."""
+    conn = _conn()
+    email, _ = _enforce(conn, request, "recruiter")
+    quote, author, role, company = _valid_testimonial_fields(body)
+    import time as _t
+    import uuid as _u
+    tid = _u.uuid4().hex[:16]
+    tc = _testimonial_conn()
+    try:
+        tc.execute("INSERT INTO testimonial VALUES(?,?,?,?,?,'draft',?,?, '')",
+                   (tid, quote, author, role, company, _t.time(), None))
+        tc.commit()
+        return {"id": tid, "status": "draft"}
+    finally:
+        tc.close()
+
+
+@router.post("/api/cyber2027/testimonials/{tid}/review")
+async def review_testimonial(request: Request, tid: str, body: dict = Body(...)):
+    """Approve or reject. The operator attests implicitly by approving: this is a real
+    quote from a real customer who gave permission. Rejected/approved are both review
+    outcomes; re-review is allowed so mistakes are correctable."""
+    conn = _conn()
+    email, _ = _enforce(conn, request, "recruiter")
+    action = (body.get("action") or "").strip()
+    if action not in ("approve", "reject", "unpublish"):
+        raise HTTPException(400, "action must be approve, reject or unpublish")
+    if not isinstance(tid, str) or len(tid) > 32:
+        raise HTTPException(400, "invalid id")
+    tc = _testimonial_conn()
+    try:
+        row = tc.execute("SELECT id, status FROM testimonial WHERE id=?", (tid,)).fetchone()
+        if not row:
+            raise HTTPException(404, "not found")
+        newstatus = {"approve": "approved", "reject": "rejected", "unpublish": "draft"}[action]
+        import time as _t
+        tc.execute("UPDATE testimonial SET status=?, reviewed=?, reviewed_by=? WHERE id=?",
+                   (newstatus, _t.time(), email or "", tid))
+        tc.commit()
+        return {"id": tid, "status": newstatus}
+    finally:
+        tc.close()
+
+
+# ---------------- content management (P0 section 12): draft/publish/version/rollback ----------------
+CMS_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{1,60}$")
+
+
+def _cms_conn():
+    import os as _os
+    from pathlib import Path as _P
+    conn = sqlite3.connect(_os.environ.get("SCORE_DB", str(_P.cwd() / "data" / "score.db")), timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS content_record(
+             key TEXT PRIMARY KEY, draft TEXT NOT NULL DEFAULT '', published TEXT NOT NULL DEFAULT '',
+             version INTEGER NOT NULL DEFAULT 0, updated_by TEXT NOT NULL DEFAULT '',
+             updated REAL NOT NULL DEFAULT 0, published_at REAL NOT NULL DEFAULT 0)""")
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS content_version(
+             key TEXT NOT NULL, version INTEGER NOT NULL, text TEXT NOT NULL,
+             published_by TEXT NOT NULL DEFAULT '', published_at REAL NOT NULL,
+             PRIMARY KEY(key, version))""")
+    conn.commit()
+    return conn
+
+
+@router.get("/api/cyber2027/content")
+async def cms_list(request: Request):
+    conn = _conn()
+    _enforce(conn, request, "viewer")
+    cc = _cms_conn()
+    try:
+        rows = cc.execute("SELECT * FROM content_record ORDER BY key").fetchall()
+        return {"records": [dict(r) for r in rows]}
+    finally:
+        cc.close()
+
+
+@router.put("/api/cyber2027/content/{key}")
+async def cms_save_draft(request: Request, key: str, body: dict = Body(...)):
+    """Save draft text. Drafts never affect the public page — only publish does.
+    Angle brackets rejected: content renders via textContent everywhere, so markup
+    in copy is always a mistake, never a feature."""
+    conn = _conn()
+    email, _ = _enforce(conn, request, "recruiter")
+    if not CMS_KEY_RE.fullmatch(key or ""):
+        raise HTTPException(400, "invalid key shape")
+    text = body.get("text")
+    if not isinstance(text, str) or not (1 <= len(text.strip()) <= 2000):
+        raise HTTPException(400, "text must be 1-2000 characters")
+    if "<" in text or ">" in text:
+        raise HTTPException(400, "angle brackets not allowed in copy")
+    import time as _t
+    cc = _cms_conn()
+    try:
+        cc.execute(
+            "INSERT INTO content_record(key, draft, updated_by, updated) VALUES(?,?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET draft=excluded.draft, updated_by=excluded.updated_by, updated=excluded.updated",
+            (key, text.strip(), email or "", _t.time()))
+        cc.commit()
+        return {"key": key, "draft_saved": True}
+    finally:
+        cc.close()
+
+
+@router.post("/api/cyber2027/content/{key}/publish")
+async def cms_publish(request: Request, key: str):
+    """Publish the current draft: archives the prior published text as a version,
+    increments version, copies draft→published. Atomic per key."""
+    conn = _conn()
+    email, _ = _enforce(conn, request, "recruiter")
+    if not CMS_KEY_RE.fullmatch(key or ""):
+        raise HTTPException(400, "invalid key shape")
+    import time as _t
+    cc = _cms_conn()
+    try:
+        row = cc.execute("SELECT * FROM content_record WHERE key=?", (key,)).fetchone()
+        if not row or not row["draft"].strip():
+            raise HTTPException(409, "no draft to publish")
+        now = _t.time()
+        if row["published"]:
+            cc.execute(
+                "INSERT OR REPLACE INTO content_version(key, version, text, published_by, published_at) VALUES(?,?,?,?,?)",
+                (key, row["version"], row["published"], row["updated_by"], row["published_at"]))
+        newversion = row["version"] + 1
+        cc.execute(
+            "UPDATE content_record SET published=draft, version=?, published_at=? WHERE key=?",
+            (newversion, now, key))
+        cc.commit()
+        return {"key": key, "version": newversion, "published": True}
+    finally:
+        cc.close()
+
+
+@router.get("/api/cyber2027/content/{key}/versions")
+async def cms_versions(request: Request, key: str):
+    conn = _conn()
+    _enforce(conn, request, "viewer")
+    cc = _cms_conn()
+    try:
+        rows = cc.execute(
+            "SELECT version, text, published_by, published_at FROM content_version WHERE key=? ORDER BY version DESC LIMIT 50",
+            (key,)).fetchall()
+        return {"key": key, "versions": [dict(r) for r in rows]}
+    finally:
+        cc.close()
+
+
+@router.post("/api/cyber2027/content/{key}/rollback/{version}")
+async def cms_rollback(request: Request, key: str, version: int):
+    """Rollback = publish an archived version as the new current version. Never rewrites
+    history — rollback itself is a new version, so the audit trail stays complete."""
+    conn = _conn()
+    email, _ = _enforce(conn, request, "recruiter")
+    import time as _t
+    cc = _cms_conn()
+    try:
+        archived = cc.execute(
+            "SELECT text FROM content_version WHERE key=? AND version=?", (key, version)).fetchone()
+        if not archived:
+            raise HTTPException(404, "version not found")
+        row = cc.execute("SELECT * FROM content_record WHERE key=?", (key,)).fetchone()
+        if not row:
+            raise HTTPException(404, "key not found")
+        now = _t.time()
+        cc.execute(
+            "INSERT OR REPLACE INTO content_version(key, version, text, published_by, published_at) VALUES(?,?,?,?,?)",
+            (key, row["version"], row["published"], row["updated_by"], row["published_at"]))
+        newversion = row["version"] + 1
+        cc.execute(
+            "UPDATE content_record SET published=?, draft=?, version=?, published_at=?, updated_by=? WHERE key=?",
+            (archived["text"], archived["text"], newversion, now, email or "", key))
+        cc.commit()
+        return {"key": key, "version": newversion, "rolled_back_to": version}
+    finally:
+        cc.close()

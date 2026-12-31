@@ -621,6 +621,31 @@
       </div>
       <div class="card"><h3>Next sends</h3><div id="cyberUpcoming" class="cyber-upcoming"></div></div>
       <div class="card"><h3>Results by arm</h3><div id="cyberKpis" class="cyber-kpis"></div></div>
+      <div class="card"><h3>Landing content <span class="muted" style="font-size:11px;font-weight:normal">draft → publish → versioned · public page only shows published</span></h3>
+<p class="muted" style="font-size:12px">Edit copy for the customer-facing landing page. Saving creates a draft — nothing goes live until you publish. Every publish archives the prior version; rollback never rewrites history.</p>
+<div id="cmsList" style="font-size:13px"></div>
+<div id="cmsEditor" style="display:none;margin-top:10px">
+  <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><strong id="cmsEditKey"></strong><span id="cmsEditState" class="muted" style="font-size:11px"></span></div>
+  <textarea id="cmsEditText" class="input" rows="3" style="width:100%;font-size:13px" maxlength="2000"></textarea>
+  <div style="display:flex;gap:8px;margin-top:8px;align-items:center">
+    <button class="button secondary" id="cmsSaveDraft">Save draft</button>
+    <button class="button primary" id="cmsPublish">Publish</button>
+    <button class="button secondary" id="cmsVersions">Versions</button>
+    <button class="button secondary" id="cmsCancel">Close</button>
+    <span id="cmsStatus" class="muted" style="font-size:12px"></span>
+  </div>
+  <div id="cmsVersionList" style="margin-top:8px;font-size:12px"></div>
+</div>
+</div>
+      <div class="card"><h3>Conversion funnel <span class="muted" style="font-size:11px;font-weight:normal">landing → assessment → booking · privacy-conscious, pseudonymous</span></h3>
+<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
+<label class="muted" style="font-size:12px">Range <select id="funnelDays" class="input" style="width:auto;padding:4px 8px"><option value="7">7 days</option><option value="30">30 days</option><option value="1">today</option></select></label>
+<span id="funnelVisitors" class="muted" style="font-size:12px"></span>
+</div>
+<div id="cyberFunnel"></div>
+<div id="cyberFunnelVariants" style="margin-top:10px"></div>
+<div id="cyberFunnelSources" style="margin-top:10px"></div>
+</div>
       <div class="card" id="cyberHeaderPreviewCard" style="display:none"><h3>Web security · HTTP headers <span class="muted" style="font-size:11px;font-weight:normal">private preview — synthetic evidence</span></h3><div id="cyberHeaderPreview"></div></div>
       <div class="card" id="cyberPdfSettingsCard" style="display:none"><h3>PDF report settings <span class="muted" style="font-size:11px;font-weight:normal">professional reporting engine</span></h3>
 <p class="muted" style="font-size:12px">Branding and contact details rendered into generated assessment reports. Anything left empty is simply omitted — no placeholders are ever printed. Workspace-isolated; changes are versioned.</p>

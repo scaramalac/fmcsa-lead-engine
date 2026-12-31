@@ -5985,10 +5985,136 @@ async function loadCyberHeaderPreview() {
     </div>`;
 }
 
+var cmsState = { editing: null };
+async function loadCmsContent() {
+  const el = $('cmsList');
+  if (!el) return;
+  const r = await fetch('/api/cyber2027/content');
+  if (!r.ok) { el.innerHTML = `<div class="muted">content management unavailable (${r.status})</div>`; return; }
+  const data = await r.json();
+  const recs = data.records || [];
+  if (!recs.length) {
+    el.innerHTML = '<div class="muted">no content overrides yet — the page renders its embedded defaults. Edit a key below to override.</div>' + cmsKeyButtons(recs);
+  } else {
+    el.innerHTML = recs.map(rec => {
+      const state = rec.published ? (rec.draft && rec.draft !== rec.published ? 'published + draft changes' : 'published v' + rec.version) : 'draft only';
+      return `<div style="display:flex;gap:8px;align-items:center;padding:4px 0;border-bottom:1px solid rgba(0,0,0,.06)">
+        <code style="font-size:12px;width:170px">${esc(rec.key)}</code>
+        <span class="muted" style="font-size:11px;width:150px">${state}</span>
+        <span style="flex:1;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc((rec.draft || rec.published || '').slice(0, 80))}</span>
+        <button class="button secondary" style="padding:2px 10px;font-size:12px" onclick="cmsEdit('${esc(rec.key)}')">Edit</button>
+      </div>`;
+    }).join('') + cmsKeyButtons(recs);
+  }
+}
+function cmsKeyButtons(recs) {
+  const existing = new Set((recs || []).map(r => r.key));
+  const known = ['hero.A.headline','hero.A.sub','hero.B.headline','hero.B.sub','hero.C.headline','hero.C.sub','calc.headline','threats.headline','score.headline','proof.headline','services.headline','faq.headline'];
+  const missing = known.filter(k => !existing.has(k));
+  if (!missing.length) return '';
+  return '<div style="margin-top:8px"><span class="muted" style="font-size:11px">start editing: </span>' +
+    missing.map(k => `<button class="button secondary" style="padding:1px 8px;font-size:11px;margin:2px" onclick="cmsEdit('${k}')">${k}</button>`).join('') + '</div>';
+}
+window.cmsEdit = async function(key) {
+  cmsState.editing = key;
+  const r = await fetch('/api/cyber2027/content');
+  const data = r.ok ? await r.json() : { records: [] };
+  const rec = (data.records || []).find(x => x.key === key) || {};
+  $('cmsEditor').style.display = 'block';
+  $('cmsEditKey').textContent = key;
+  $('cmsEditState').textContent = rec.published ? 'published v' + rec.version + (rec.draft !== rec.published ? ' — editing draft' : '') : 'never published';
+  $('cmsEditText').value = rec.draft || '';
+  $('cmsVersionList').innerHTML = '';
+  $('cmsStatus').textContent = '';
+  if (!$('cmsSaveDraft').dataset.wired) {
+    $('cmsSaveDraft').dataset.wired = '1';
+    $('cmsSaveDraft').addEventListener('click', async () => {
+      const rr = await fetch('/api/cyber2027/content/' + encodeURIComponent(cmsState.editing), {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: $('cmsEditText').value })});
+      $('cmsStatus').textContent = rr.ok ? 'draft saved — not public yet' : 'save failed (' + rr.status + ')';
+      loadCmsContent().catch(() => {});
+    });
+    $('cmsPublish').addEventListener('click', async () => {
+      await fetch('/api/cyber2027/content/' + encodeURIComponent(cmsState.editing), {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: $('cmsEditText').value })});
+      const rr = await fetch('/api/cyber2027/content/' + encodeURIComponent(cmsState.editing) + '/publish', { method: 'POST' });
+      $('cmsStatus').textContent = rr.ok ? 'PUBLISHED — live on the page now' : 'publish failed (' + rr.status + ')';
+      loadCmsContent().catch(() => {});
+    });
+    $('cmsVersions').addEventListener('click', async () => {
+      const rr = await fetch('/api/cyber2027/content/' + encodeURIComponent(cmsState.editing) + '/versions');
+      const vd = rr.ok ? await rr.json() : { versions: [] };
+      $('cmsVersionList').innerHTML = (vd.versions || []).map(v =>
+        `<div style="padding:3px 0;border-top:1px solid rgba(0,0,0,.06)">v${v.version}: ${esc((v.text||'').slice(0,90))}
+         <button class="button secondary" style="padding:1px 8px;font-size:11px" onclick="cmsRollback('${esc(cmsState.editing)}',${v.version})">rollback to this</button></div>`).join('') || '<span class="muted">no prior versions</span>';
+    });
+    $('cmsCancel').addEventListener('click', () => { $('cmsEditor').style.display = 'none'; });
+  }
+};
+window.cmsRollback = async function(key, version) {
+  const rr = await fetch('/api/cyber2027/content/' + encodeURIComponent(key) + '/rollback/' + version, { method: 'POST' });
+  $('cmsStatus').textContent = rr.ok ? 'rolled back — live version updated' : 'rollback failed (' + rr.status + ')';
+  loadCmsContent().catch(() => {});
+};
+
+async function loadCyberFunnel() {
+  const el = $('cyberFunnel');
+  if (!el) return;
+  const daysSel = $('funnelDays');
+  const days = daysSel ? daysSel.value : 7;
+  if (daysSel && !daysSel.dataset.wired) {
+    daysSel.dataset.wired = '1';
+    daysSel.addEventListener('change', () => loadCyberFunnel().catch(() => {}));
+  }
+  const r = await fetch('/api/cyber2027/funnel?days=' + encodeURIComponent(days));
+  if (!r.ok) { el.innerHTML = `<div class="muted">funnel unavailable (${r.status})</div>`; return; }
+  const f = await r.json();
+  if ($('funnelVisitors')) $('funnelVisitors').textContent = f.unique_visitors + ' unique visitors';
+  if (!f.available || !f.steps || !f.steps.length) {
+    el.innerHTML = '<div class="muted">no funnel events yet — events appear as visitors use the landing page</div>';
+    $('cyberFunnelVariants').innerHTML = '';
+    $('cyberFunnelSources').innerHTML = '';
+    return;
+  }
+  const max = Math.max(...f.steps.map(s => s.unique_visitors), 1);
+  let html = '';
+  let prev = null;
+  f.steps.forEach(s => {
+    const pct = Math.round(100 * s.unique_visitors / max);
+    const conv = prev ? Math.round(100 * s.unique_visitors / prev) : null;
+    html += `<div style="display:flex;align-items:center;gap:10px;margin:3px 0">
+      <span style="width:170px;font-size:12px">${esc(s.event)}</span>
+      <span style="flex:1;background:var(--line,#22395c);height:14px;border-radius:4px;overflow:hidden"><span style="display:block;height:100%;width:${pct}%;background:#2ee6c8"></span></span>
+      <span style="width:110px;text-align:right;font-size:12px">${s.unique_visitors}${conv !== null ? ` <span class="muted">(${conv}%)</span>` : ''}</span>
+    </div>`;
+    prev = s.unique_visitors || prev;
+  });
+  el.innerHTML = html;
+  const bv = f.by_variant || {};
+  const variants = Object.keys(bv);
+  $('cyberFunnelVariants').innerHTML = variants.length
+    ? '<div class="muted" style="font-size:12px;margin-bottom:4px"><strong>By hero variant</strong> — view / assessed / booking-click</div>' +
+      variants.map(v => {
+        const d = bv[v];
+        return `<div style="font-size:12px;margin:2px 0"><strong>${esc(v)}</strong>: ${d.page_view||0} / ${d.assessment_completed||0} / ${d.booking_cta_click||0}</div>`;
+      }).join('')
+    : '';
+  const bs = f.by_src || {};
+  const srcs = Object.entries(bs).slice(0, 8);
+  $('cyberFunnelSources').innerHTML = srcs.length
+    ? '<div class="muted" style="font-size:12px;margin-bottom:4px"><strong>Top sources</strong></div>' +
+      srcs.map(([s, n]) => `<div style="font-size:12px;margin:2px 0">${esc(s)}: ${n.unique_visitors||0}</div>`).join('')
+    : '';
+}
+
 async function loadCyberPanel() {
   wireCyberAutofill();
   loadCyberHeaderPreview().catch(() => {});
   loadCyberPdfSettings().catch(() => {});
+  loadCyberFunnel().catch(() => {});
+  loadCmsContent().catch(() => {});
   const r = await fetch('/api/cyber2027/panel');
   if (!r.ok) {
     const errEl = $('cyberBreakdown');
@@ -6181,6 +6307,7 @@ async function loadCyberPdfSettings() {
         }
         if (st) st.textContent = 'saved — new reports will use these settings';
         loadCyberPdfSettings().catch(() => {});
+  loadCyberFunnel().catch(() => {});
       } catch (e) {
         if (st) st.textContent = String(e.message || e);
       }
