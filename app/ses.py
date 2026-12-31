@@ -6499,7 +6499,12 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
         target = max(1, _fill["target"])
         today = date.today().isoformat()
         already = int(conn.execute("SELECT count(*) FROM outreach_events WHERE event_type='auto_queued' AND substr(created_at,1,10)=?", (today,)).fetchone()[0] or 0)
-        remaining = target - already
+        # dec31 production defect: never subtract `already` from the dynamic target.
+        # the controller is closed-loop — spare already nets out everything sent or staged
+        # today, so subtracting the morning's intake count double-deducts it and every
+        # intraday refill mathematically zeroed out the moment morning intake exceeded
+        # afternoon spare (measured in production: zero refills ever, queue drained by 1pm).
+        remaining = target
         if remaining <= 0:
             return 0
         default_seq = conn.execute("SELECT id FROM sequences WHERE active=1 ORDER BY id LIMIT 1").fetchone()
@@ -11489,7 +11494,9 @@ def compute_allocation_plan(conn, settings, overrides: dict | None = None) -> di
         already = int(conn.execute("SELECT count(*) FROM outreach_events WHERE event_type='auto_queued' AND substr(created_at,1,10)=?", (today,)).fetchone()[0] or 0)
     except Exception:
         already = 0
-    remaining = max(0, target - already)
+    # mirrors enrollment exactly: the dynamic target is already closed-loop over
+    # sent/staged work — `already` must never be subtracted (dec31 production defect).
+    remaining = max(0, target)
 
     # --- shares / fine mode / enablement (mirrors enrollment exactly) ---
     share_keys = ["active", "pending", "inactive", "other"]
