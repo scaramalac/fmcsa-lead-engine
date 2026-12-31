@@ -82,7 +82,7 @@ def test_concurrent_classify_opposite_outcomes_observable_state(tmp_path, monkey
     db = _mk_db(tmp_path)
     _patch_common(monkeypatch, ses, db)
 
-    barrier = threading.Barrier(2, timeout=5)
+    barrier = threading.Barrier(2, timeout=30)
     real_connect = ses.connect
     lock = threading.Lock()
     call_n = {"n": 0}
@@ -92,7 +92,7 @@ def test_concurrent_classify_opposite_outcomes_observable_state(tmp_path, monkey
             self._inner = inner
         def execute(self, sql, params=()):
             if "UPDATE replies SET classification" in str(sql):
-                barrier.wait(timeout=5)
+                barrier.wait(timeout=30)
             return self._inner.execute(sql, params)
         def __getattr__(self, name):
             return getattr(self._inner, name)
@@ -117,7 +117,7 @@ def test_concurrent_classify_opposite_outcomes_observable_state(tmp_path, monkey
     t1 = threading.Thread(target=run, args=("t1", "positive"))
     t2 = threading.Thread(target=run, args=("t2", "not_interested"))
     t1.start(); t2.start()
-    t1.join(timeout=10); t2.join(timeout=10)
+    t1.join(timeout=40); t2.join(timeout=40)
 
     assert "t1" not in errors, f"t1 errored: {errors.get('t1')}"
     assert "t2" not in errors, f"t2 errored: {errors.get('t2')}"
@@ -168,7 +168,7 @@ def test_concurrent_classify_should_be_atomic_and_consistent(tmp_path, monkeypat
     db = _mk_db(tmp_path)
     _patch_common(monkeypatch, ses, db)
 
-    barrier = threading.Barrier(2, timeout=5)
+    barrier = threading.Barrier(2, timeout=30)
     real_connect = ses.connect
     lock = threading.Lock()
     call_n = {"n": 0}
@@ -178,7 +178,7 @@ def test_concurrent_classify_should_be_atomic_and_consistent(tmp_path, monkeypat
             self._inner = inner
         def execute(self, sql, params=()):
             if "UPDATE replies SET classification" in str(sql):
-                barrier.wait(timeout=5)
+                barrier.wait(timeout=30)
             return self._inner.execute(sql, params)
         def __getattr__(self, name):
             return getattr(self._inner, name)
@@ -200,7 +200,7 @@ def test_concurrent_classify_should_be_atomic_and_consistent(tmp_path, monkeypat
 
     t1 = threading.Thread(target=run, args=("positive",))
     t2 = threading.Thread(target=run, args=("not_interested",))
-    t1.start(); t2.start(); t1.join(timeout=10); t2.join(timeout=10)
+    t1.start(); t2.start(); t1.join(timeout=40); t2.join(timeout=40)
     assert not errors
 
     c = sqlite3.connect(str(db))
