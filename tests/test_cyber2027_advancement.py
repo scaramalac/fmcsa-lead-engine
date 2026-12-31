@@ -232,7 +232,10 @@ def test_accelerated_full_timeline_16_messages_no_13th_issue(conn):
         i4 = next(a for a in acc if a["kind"] == "intro" and a["n"] == 4)
         n1 = next(a for a in acc if a["kind"] == "newsletter" and a["n"] == 1)
         gap = (date.fromisoformat(str(n1["accepted_at"])[:10]) - date.fromisoformat(str(i4["accepted_at"])[:10])).days
-        assert gap == 14, f"transition gap {gap} != 14"
+        # 14-day base transition + deterministic per-series stagger (operator directive
+        # Dec 31: cohorts spread across ~a week, spacing preserved per series)
+        expected = 14 + c27.newsletter_stagger_offset(_series(conn, bid)["id"])
+        assert gap == expected, f"transition gap {gap} != {expected} (14 + stagger)"
         # nothing pending after completion — no issue 13 anywhere
         pend = conn.execute("SELECT count(*) c FROM send_queue WHERE status='pending' AND logical_id LIKE ?",
                             (f"cyber2027:b{bid}:%",)).fetchone()["c"]
@@ -343,3 +346,32 @@ def test_out_of_order_acceptance_evidence_halts_series(conn):
     _run(conn, bid, datetime(2027, 3, 1, 15, tzinfo=UTC))
     after = conn.execute("SELECT count(*) c FROM send_queue").fetchone()["c"]
     assert after == before, "corrupted series kept enqueuing"
+
+
+def test_newsletter_stagger_deterministic_bounded_and_spacing_preserved(conn):
+    """Operator directive Dec 31: newsletters stagger dynamically across ~a week.
+    Pins: (a) same series → same offset always (hash parity, no randomness);
+    (b) offsets bounded inside the window; (c) a cohort of series spreads across
+    multiple distinct offsets; (d) jitter shifts but never reorders monthly spacing —
+    consecutive issues for one series remain exactly one month apart."""
+    # (a)+(b) determinism and bounds
+    for sid in range(1, 40):
+        o1 = c27.newsletter_stagger_offset(sid)
+        o2 = c27.newsletter_stagger_offset(sid)
+        assert o1 == o2
+        assert 0 <= o1 < c27.NEWSLETTER_STAGGER_DAYS
+    # (c) cohort spread: 40 series must not all land on the same day
+    offsets = {c27.newsletter_stagger_offset(sid) for sid in range(1, 41)}
+    assert len(offsets) >= 3, f"cohort insufficiently spread: {sorted(offsets)}"
+    # (d) spacing preserved: jitter is constant per series, so issue N and N+1 dues
+    # remain exactly one month apart for the same series state
+    from datetime import date as _date
+    base = {"id": 7, "phase": "newsletter", "newsletter_issue": 2,
+            "nl1_anchor": "2027-03-01", "acceptances": [
+                {"kind": "newsletter", "n": 1, "accepted_at": "2027-03-01T15:00:00+00:00"},
+            ]}
+    a2 = c27.next_action(dict(base, newsletter_issue=2), _date(2027, 3, 1))
+    a3 = c27.next_action(dict(base, newsletter_issue=3), _date(2027, 4, 1))
+    assert a2 and a3 and a2["n"] == 2 and a3["n"] == 3
+    gap_months = (a3["due"].year - a2["due"].year) * 12 + (a3["due"].month - a2["due"].month)
+    assert gap_months == 1 and a3["due"].day == a2["due"].day
