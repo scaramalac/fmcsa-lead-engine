@@ -450,6 +450,18 @@ def newsletter_due_date(nl1_actual_send: date, issue: int) -> date:
     return _add_months_clamped(nl1_actual_send, issue - 1)
 
 
+NEWSLETTER_STAGGER_DAYS = 7  # cohort spread window — operator directive Dec 31:
+# newsletters go out staggered across ~a week, never as a same-day herd.
+
+
+def newsletter_stagger_offset(series_id: int) -> int:
+    """Deterministic per-series jitter in [0, NEWSLETTER_STAGGER_DAYS). Hash parity —
+    no randomness: the same series always gets the same offset, so monthly spacing
+    is preserved while a same-day cohort spreads across the window dynamically."""
+    digest = hashlib.sha256(("nl-stagger|%d" % int(series_id)).encode()).hexdigest()
+    return int(digest[:8], 16) % NEWSLETTER_STAGGER_DAYS
+
+
 def c1a_variant_for(send_date: date) -> str:
     """C1A usable through 2027-01-12 inclusive in program business time; after that
     the entire undated alternate replaces subject AND body together. Never a partial mix."""
@@ -565,16 +577,17 @@ def next_action(state: dict[str, Any], today: date) -> dict[str, Any] | None:
                     break
             else:
                 return None
+        jitter = timedelta(days=newsletter_stagger_offset(state.get("id") or 0))
         if issue == 1:
             fourth = next((a for a in acc if a.get("kind") == "intro" and int(a.get("n") or 0) == 4), None)
             if fourth is None:
                 return None
-            due = business_date_of(fourth["accepted_at"]) + timedelta(days=NL1_DELAY_DAYS)
+            due = business_date_of(fourth["accepted_at"]) + timedelta(days=NL1_DELAY_DAYS) + jitter
         else:
             anchor = state.get("nl1_anchor")
             if not anchor:
                 return None  # continuation anchor not yet established by acceptance of nl1
-            due = newsletter_due_date(date.fromisoformat(str(anchor)[:10]), issue)
+            due = newsletter_due_date(date.fromisoformat(str(anchor)[:10]), issue) + jitter
         return {"kind": "newsletter", "n": issue, "due": due}
     return None
 
