@@ -124,3 +124,20 @@ Evidence-backed % per phase (integrator-assessed):
 - PR #64 outbox visibility — the queue made visible, workspace-scoped, browser-verified
 - weekend timebomb fixed: observability fixture pinned send_weekdays_only=0 (pre-existing master defect)
 
+
+## n7-01 — leads-list visibility seam: enrollment pipeline vs legacy outreach_leads (verified production defect, Dec 31)
+
+**Evidence (production, independent UI verification):** DOT 9471597 (TRUEXP LLC) exists in census AND in
+outreach_leads with tags='clicked' — but is unreachable in the leads UI: searching by DOT or name returns
+no rows, and the sidebar 'clicked (1)' tag counts 1 yet filtering by it returns zero rows.
+Timeline API for the same dot works fine (/api/outreach/timeline/9471597 returns clicked 4x).
+
+**Analysis:** `/api/outreach/leads` branches on workspace: non-legacy workspaces query the `enrollments`
+table (workspace pipeline); legacy ws1/all queries `outreach_leads`. The sidebar tag counts derive from
+`outreach_leads` unscoped, while the workspace enrollment view never sees legacy leads — count and list
+disagree, and leads can vanish entirely depending on which workspace the UI passes. Tag/status/campaign
+filters are also silently ignored in the enrollment branch (only `q` is applied).
+
+**Status:** OPEN — needs the workspace-visibility decision: should legacy outreach_leads leads surface in
+workspace pipelines (they predate enrollment architecture), and should sidebar counts scope identically
+to the list. Operator complaint class: 'dashboard info incorrect/not true' — same family as #347.
