@@ -102,8 +102,8 @@ section h2{font-size:clamp(24px,3vw,34px);letter-spacing:-.025em;line-height:1.1
 .hero{border-top:none}
 
 /* SECTION C/I — video slots */
-.videoslot .videoframe{margin-top:22px;border-radius:14px;border:1px solid var(--line);background:linear-gradient(135deg,#0e1f35,#142c47);aspect-ratio:16/7;min-height:280px;display:grid;place-items:center;padding:30px}
-.videoempty{text-align:center;max-width:560px;color:var(--inkdim);font-size:15px;line-height:1.6}
+.videoslot .videoframe{margin-top:22px;border-radius:14px;border:1px solid var(--line);background:linear-gradient(135deg,#0e1f35,#142c47);aspect-ratio:16/7;min-height:280px;display:grid;place-items:center;padding:30px;max-width:100%;box-sizing:border-box;overflow:hidden}
+.videoempty{text-align:center;max-width:560px;width:100%;min-width:0;color:var(--inkdim);font-size:15px;line-height:1.6;overflow-wrap:break-word}
 .videoempty strong{color:var(--ink)}
 .transcript{margin-top:16px;max-width:760px}
 
@@ -267,7 +267,7 @@ footer .footrow{display:flex;justify-content:space-between;font-size:14px;color:
   .calcinputs label{grid-template-columns:1fr 110px;font-size:13.5px}
   .calcinputs input{width:110px}
   /* persistent bottom action bar — does not cover content (padding added to body) */
-  body{padding-bottom:64px}
+  body{padding-bottom:76px}
   .mobilebar{display:flex;position:fixed;bottom:0;left:0;right:0;z-index:60;background:rgba(10,22,40,.96);backdrop-filter:blur(10px);border-top:1px solid var(--line);padding:10px 14px;gap:10px}
   .mobilebar a{flex:1;text-align:center;padding:12px;border-radius:9px;font-weight:650;font-size:15px;text-decoration:none}
   .mb-score{color:var(--teal);border:1px solid #2a4a5e}
