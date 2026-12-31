@@ -57,7 +57,7 @@
 
     <section class="view-section" id="dashboardView">
       <div class="perf-panel crm-panel" id="perfPanel">
-        <div class="section-header"><div><h2>Sending performance</h2><p>Volume, engagement and conversion — updated live.</p></div></div>
+        <div class="section-header"><div><h2>Sending performance</h2><p>Volume, engagement and conversion — updated live.</p></div><div class="section-actions"><select id="perfPeriod" aria-label="Performance period"><option value="all" selected>All time</option><option value="today">Today</option><option value="yesterday">Yesterday</option><option value="last7">Last 7 days</option><option value="last30">Last 30 days</option><option value="custom">Custom range</option></select><span id="perfCustomRange" style="display:none;align-items:center;gap:4px"><input type="date" id="perfCustomStart" aria-label="Start date"><span>–</span><input type="date" id="perfCustomEnd" aria-label="End date"></span></div></div>
         <div class="perf-kpis" id="perfKpis"></div>
         <div class="perf-chart-wrap"><div class="perf-chart" id="perfChart"></div><div class="perf-legend"><span><i class="lg-bar"></i>Sent</span><span><i class="lg-line"></i>Replies</span><span><i class="lg-dot"></i>Opens (human)</span></div></div>
         <div class="perf-funnel" id="perfFunnel"></div>

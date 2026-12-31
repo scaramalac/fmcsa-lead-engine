@@ -85,3 +85,21 @@ def test_campaign_filter_selects_only_own_rows():
         "SELECT count(*) c FROM sent_messages WHERE status='sent'" + sql6, params6
     ).fetchone()["c"]
     assert n6 == 1
+
+
+def test_campaign1_includes_legacy_null_rows():
+    """Campaign 1 IS the legacy operation: NULL-campaign rows predate attribution and
+    belong to it — the dashboard truth fix (Dec 31). Other campaigns still exclude NULLs."""
+    sql, params = _campaign_scope("1")
+    assert "IS NULL" in sql
+    conn = _conn()
+    for cid, pm in ((1, "a"), (None, "legacy1"), (None, "legacy2"), (5, "other")):
+        record_accepted_send(
+            conn, dot_number="111", template_id=1, sequence_id=2, step_order=1,
+            recipient="x@example.invalid", subject="s", body="b", provider_message_id=pm,
+            campaign_id=cid, created_at="2026-12-29T10:00:00",
+        )
+    n = conn.execute(
+        "SELECT count(*) c FROM sent_messages WHERE status='sent'" + sql, params
+    ).fetchone()["c"]
+    assert n == 3  # campaign-1 row + both legacy nulls, never campaign 5
