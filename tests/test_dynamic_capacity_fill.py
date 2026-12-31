@@ -47,17 +47,42 @@ def test_followup_wave_reserves_capacity(env):
     conn.close()
 
 
-def test_rolling_weekly_budget_is_hard_cap(env):
+def test_rolling_weekly_budget_hard_cap_when_work_staged(env):
+    """Dec-31 operator directive changed the spec: the weekly budget is a hard cap
+    ONLY while any work is staged. A fully drained queue lifts it — capacity idling
+    now is a certain loss vs the theoretical future squeeze the budget protects against."""
     conn = get_conn(env)
-    # trailing-7d intake at the weekly budget → zero new intake no matter how much spare
     ts = __import__("datetime").datetime.utcnow().isoformat(timespec="seconds") + "Z"
     for i in range(3750):  # weekly budget at cap 3000/depth 5 = 3750
         conn.execute("INSERT INTO outreach_events(dot_number,event_type,created_at) VALUES(?,?,?)", (f"E{i}", "auto_queued", ts))
     assert conn.execute("SELECT count(*) FROM outreach_events").fetchone()[0] == 3750
+    # stage one row — the budget must bind hard whenever anything is staged
+    try:
+        conn.execute("INSERT INTO send_queue(dot_number,recipient,subject,body,status,created_at,scheduled_at,updated_at) VALUES('SQ1','sq@x.com','s','b','pending',datetime('now'),datetime('now'),datetime('now'))")
+    except Exception:
+        conn.execute("INSERT INTO send_queue(dot_number,recipient,subject,body,status,created_at) VALUES('SQ1','sq@x.com','s','b','pending',datetime('now'))")
     conn.commit()
     r = _ctrl(env, conn, total_cap=3000)
     assert r["weekly_remaining"] == 0
-    assert r["target"] == 0, f"sustainability budget must be a hard cap even with spare capacity: {r}"
+    assert r["target"] == 0, f"weekly budget must hard-cap while work is staged: {r}"
+    assert r["empty_queue_override"] is False
+    conn.close()
+
+
+def test_empty_queue_lifts_weekly_cap_spec_transition(env):
+    """Same exhausted budget, empty queue: override lifts the ceiling to spare."""
+    conn = get_conn(env)
+    ts = __import__("datetime").datetime.utcnow().isoformat(timespec="seconds") + "Z"
+    for i in range(3750):
+        conn.execute("INSERT INTO outreach_events(dot_number,event_type,created_at) VALUES(?,?,?)", (f"E{i}", "auto_queued", ts))
+    conn.commit()
+    r = _ctrl(env, conn, total_cap=3000)
+    assert r["weekly_remaining"] == 0
+    assert r["empty_queue_override"] is True
+    # fixture operator cap is 100 — target binds at min(spare, operator_cap), proving the
+    # weekly ceiling no longer constrains (it would have forced 0)
+    assert r["target"] == min(r["spare"], 100), f"empty queue must lift ceiling to spare: {r}"
+    assert r["target"] > 0
     conn.close()
 
 
