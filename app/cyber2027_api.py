@@ -868,3 +868,92 @@ def pdf_report_metrics(request: Request):
         "cta_conversion": (round(totals.get("cta_clicks", 0) / totals["assessments_completed"], 3)
                            if totals.get("assessments_completed") else None),
     }
+
+
+# ---------------- booking reconciliation (P0: uncertain bookings need operator resolution) ----------------
+def _score_conn():
+    import os
+    from pathlib import Path
+    path = os.environ.get("SCORE_DB", str(Path.cwd() / "data" / "score.db"))
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _ensure_resolution_cols(conn):
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(booking_attempt)").fetchall()}
+    if not cols:
+        return False
+    for col, ddl in (("resolved_at", "ALTER TABLE booking_attempt ADD COLUMN resolved_at REAL"),
+                     ("resolved_by", "ALTER TABLE booking_attempt ADD COLUMN resolved_by TEXT NOT NULL DEFAULT ''"),
+                     ("resolution_note", "ALTER TABLE booking_attempt ADD COLUMN resolution_note TEXT NOT NULL DEFAULT ''")):
+        if col not in cols:
+            conn.execute(ddl)
+    conn.commit()
+    return True
+
+
+@router.get("/api/cyber2027/bookings")
+async def list_bookings(request: Request, status: str = "", limit: int = 100):
+    """Operator booking reconciliation list — default view surfaces the uncertain
+    queue first since those are the ones needing human resolution."""
+    conn = _conn()
+    _enforce(conn, request, "viewer")
+    limit = max(1, min(500, limit))
+    sc = _score_conn()
+    try:
+        if not _ensure_resolution_cols(sc):
+            return {"attempts": [], "note": "no booking attempts recorded yet"}
+        base = "SELECT id, email, slot_start, timezone, status, provider_event_uri, error, created, updated, resolved_at, resolved_by, resolution_note FROM booking_attempt"
+        params: tuple = ()
+        if status:
+            if status not in ("pending", "confirmed", "uncertain", "failed"):
+                raise HTTPException(400, "unknown status")
+            rows = sc.execute(base + " WHERE status=? ORDER BY updated DESC LIMIT ?", (status, limit)).fetchall()
+        else:
+            rows = sc.execute(base + " ORDER BY CASE status WHEN 'uncertain' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END, updated DESC LIMIT ?", (limit,)).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["created_iso"] = datetime.fromtimestamp(d["created"], tz=UTC).isoformat()
+            d["updated_iso"] = datetime.fromtimestamp(d["updated"], tz=UTC).isoformat()
+            out.append(d)
+        counts = {row[0]: row[1] for row in sc.execute("SELECT status, COUNT(*) FROM booking_attempt GROUP BY status").fetchall()}
+        return {"attempts": out, "counts": counts}
+    finally:
+        sc.close()
+
+
+@router.post("/api/cyber2027/bookings/{attempt_id}/resolve")
+async def resolve_booking(request: Request, attempt_id: str, body: dict = Body(...)):
+    """Operator resolves an uncertain booking after manually verifying with the provider.
+    Resolution is only possible FROM uncertain — confirmed/failed are terminal, and a
+    resolved attempt records who resolved it for audit. Never auto-resolve: the whole
+    point of uncertain is that a human checks the provider side."""
+    conn = _conn()
+    email, _wsid = _enforce(conn, request, "recruiter")
+    resolution = (body.get("resolution") or "").strip()
+    if resolution not in ("confirmed", "failed"):
+        raise HTTPException(400, "resolution must be 'confirmed' or 'failed'")
+    note = (body.get("note") or "")[:400]
+    if not isinstance(attempt_id, str) or len(attempt_id) > 64:
+        raise HTTPException(400, "invalid id")
+    sc = _score_conn()
+    try:
+        if not _ensure_resolution_cols(sc):
+            raise HTTPException(404, "no booking attempts")
+        row = sc.execute("SELECT id, status FROM booking_attempt WHERE id=?", (attempt_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "attempt not found")
+        if row["status"] != "uncertain":
+            raise HTTPException(409, f"only uncertain attempts can be resolved (current: {row['status']})")
+        import time as _t
+        sc.execute(
+            "UPDATE booking_attempt SET status=?, resolved_at=?, resolved_by=?, resolution_note=?, updated=? WHERE id=? AND status='uncertain'",
+            (resolution, _t.time(), email or "", note, _t.time(), attempt_id))
+        if sc.total_changes == 0:
+            raise HTTPException(409, "attempt was resolved concurrently")
+        sc.commit()
+        return {"resolved": True, "id": attempt_id, "status": resolution}
+    finally:
+        sc.close()
