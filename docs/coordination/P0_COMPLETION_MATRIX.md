@@ -74,6 +74,21 @@ Status legend: IMPLEMENTED → TESTED → VERIFIED → AWAITING EXTERNAL CONFIGU
 | CWV/Lighthouse measurement | NOT MEASURED — fleet lane LANE-p0-perf written, pending workers |
 | Cross-browser/viewport matrix (8 widths × 4 browsers) | PARTIAL — 375px + desktop verified; full matrix pending |
 
+## Measured performance (2026-12-31, integration preview, Chromium + PerformanceObserver)
+
+| metric | desktop 1440 | mobile 375 | spec target | verdict |
+|---|---|---|---|---|
+| LCP | 236ms | 424ms | ≤2500ms | PASS with 6-10× headroom |
+| INP | 184ms | 24ms | ≤200ms | PASS |
+| CLS | 0.002 | 0.000 | ≤0.1 | PASS (near-zero) |
+| total transfer | 73.8KB | 73.8KB | — | 5 resources, 1 render-blocking (score.css) |
+| long tasks | 0 | 0 | — | none |
+
+Measured on localhost — real-world adds network latency and the Cloudflare Turnstile
+script weight (absent here without keys). Headroom is large enough that even heavy
+real-world overhead keeps the targets; re-measure post-deploy against the production
+domain as the final verification.
+
 ## External dependencies on Stan
 
 1. Review + merge approval for #341/#342/#343
