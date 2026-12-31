@@ -1540,14 +1540,22 @@ def lead_timeline(dot_number: str):
     conn = connect()
     try:
         items: list[dict[str, Any]] = []
-        for r in conn.execute("SELECT id, subject, opened_at, open_count, replied_at, bounced_at, created_at, status FROM sent_messages WHERE dot_number=? ORDER BY created_at DESC LIMIT 100", (dot_number,)):
+        for r in conn.execute("SELECT id, subject, opened_at, open_count, clicked_at, click_count, replied_at, bounced_at, created_at, status FROM sent_messages WHERE dot_number=? ORDER BY created_at DESC LIMIT 100", (dot_number,)):
+            _bits = []
+            if r["opened_at"]:
+                _bits.append(f"opened {int(r['open_count'] or 0)}x")
+            if r["clicked_at"]:
+                _bits.append(f"clicked {int(r['click_count'] or 1)}x")
+            if r["bounced_at"]:
+                _bits.append("bounced")
             items.append({
                 "kind": "email_sent",
                 "message_id": r["id"],
                 "ts": r["created_at"],
                 "title": r["subject"] or "Email sent",
-                "detail": f"opened {int(r['open_count'] or 0)}x" if r["opened_at"] else ("bounced" if r["bounced_at"] else "sent"),
+                "detail": " · ".join(_bits) if _bits else "sent",
                 "opened": bool(r["opened_at"]),
+                "clicked": bool(r["clicked_at"]),
                 "replied": bool(r["replied_at"]),
                 "bounced": bool(r["bounced_at"]),
             })
