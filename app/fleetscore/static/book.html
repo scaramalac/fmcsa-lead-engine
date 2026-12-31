@@ -48,6 +48,16 @@
     </select>
     <label for="guestConcern">Primary concern (optional)</label>
     <input id="guestConcern" name="concern" type="text" maxlength="300">
+    <label for="tzSelect">Your time zone</label>
+    <select id="tzSelect" name="timezone">
+      <option value="America/New_York">Eastern (ET)</option>
+      <option value="America/Chicago">Central (CT)</option>
+      <option value="America/Denver">Mountain (MT)</option>
+      <option value="America/Phoenix">Arizona (no DST)</option>
+      <option value="America/Los_Angeles">Pacific (PT)</option>
+      <option value="America/Anchorage">Alaska (AKT)</option>
+      <option value="Pacific/Honolulu">Hawaii (HT)</option>
+    </select>
     <div id="slotList" role="listbox" aria-label="Available times"></div>
     <button type="submit" id="confirmBtn" class="cta" disabled>Confirm appointment</button>
     <p id="bookingStatus" class="small" role="status"></p>

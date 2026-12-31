@@ -5,6 +5,27 @@
   var player = document.getElementById("player");
   var session = null, duration = 0, authorization = null, selectedSlot = null, tz = "America/Chicago";
   try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || tz; } catch (e) {}
+  function initTzSelect() {
+    var sel = document.getElementById("tzSelect");
+    if (!sel) return;
+    var found = false;
+    for (var i = 0; i < sel.options.length; i++) {
+      if (sel.options[i].value === tz) { found = true; break; }
+    }
+    if (!found && /^[A-Za-z_]+\/[A-Za-z_]+$/.test(tz)) {
+      var opt = document.createElement("option");
+      opt.value = tz; opt.textContent = tz.replace(/_/g, " ") + " (detected)";
+      sel.appendChild(opt);
+    }
+    sel.value = tz;
+    sel.addEventListener("change", function () {
+      tz = sel.value;
+      selectedSlot = null;
+      var cb = document.getElementById("confirmBtn");
+      if (cb) cb.disabled = true;
+      loadSlots();
+    });
+  }
   var ranges = [], pending = [], segStart = null, hidden = document.hidden;
   var coverageBar = document.getElementById("coverageBar");
   var coverageLabel = document.getElementById("coverageLabel");
@@ -85,6 +106,7 @@
     document.getElementById("bookingLocked").hidden = true;
     document.getElementById("bookingOpen").hidden = false;
     document.getElementById("bookingStatus").textContent = "Video complete — choose a time below.";
+    initTzSelect();
     loadSlots();
     loadPhone();
   }
