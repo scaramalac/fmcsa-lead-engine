@@ -2764,6 +2764,7 @@ async function loadDashboard() {
     }
     const ps = await fetchJson(psUrl).catch(() => null);
     loadSendHealth().catch(() => {});
+    wirePerfRange();
     loadPerfPanel(); loadTimingPanel().catch(() => {});
     const dv = $('dashboardView');
     if (dv) {
@@ -4949,10 +4950,36 @@ async function loadOnboarding(dot) {
   } catch (e) { console.warn('onboarding load', e); }
 }
 
+let _perfRangeWired = false;
+function wirePerfRange() {
+  if (_perfRangeWired) return;
+  _perfRangeWired = true;
+  const sel = $('perfPeriod');
+  if (!sel) return;
+  const sync = () => {
+    const cr = $('perfCustomRange');
+    if (cr) cr.style.display = sel.value === 'custom' ? 'inline-flex' : 'none';
+  };
+  sel.addEventListener('change', () => { sync(); loadPerfPanel(); });
+  sync();
+  for (const id of ['perfCustomStart', 'perfCustomEnd']) {
+    const el = $(id);
+    if (el) el.addEventListener('change', () => loadPerfPanel());
+  }
+}
+
 async function loadPerfPanel() {
   const kpis = $('perfKpis');
   if (!kpis) return;
-  const data = await fetchJson('/api/ses/analytics-trend?days=14').catch(() => null);
+  const sel = $('perfPeriod');
+  const period = sel ? sel.value : 'all';
+  let url = '/api/ses/analytics-trend?days=14&period=' + encodeURIComponent(period);
+  if (period === 'custom') {
+    const cs = $('perfCustomStart'), ce = $('perfCustomEnd');
+    if (cs && cs.value) url += '&start=' + cs.value;
+    if (ce && ce.value) url += '&end=' + ce.value;
+  }
+  const data = await fetchJson(url).catch(() => null);
   if (!data || !data.days) return;
   const t = data.totals || {};
   const todayRow = data.days[data.days.length - 1] || {};
@@ -4963,13 +4990,17 @@ async function loadPerfPanel() {
     const pct = Math.round(((todayRow.sent || 0) - yestRow.sent) / yestRow.sent * 100);
     delta = ` <span class="pk-delta ${pct >= 0 ? 'up' : 'down'}">${pct >= 0 ? '▲' : '▼'} ${Math.abs(pct)}%</span>`;
   }
+  // labels are honest about the window: never say "all time" unless the unbounded
+  // all-time view is actually selected (the totals are range-scoped otherwise)
+  const win = {all: 'all time', today: 'today', yesterday: 'yesterday', last7: 'last 7 days', last30: 'last 30 days', custom: 'in range'}[period] || 'all time';
   const k = [
     [(todayRow.sent || 0).toLocaleString() + delta, 'sent today', week.toLocaleString() + ' last 7 days', ''],
-    [(t.sent || 0).toLocaleString(), 'sent all time', (t.replies_inbox || 0) + ' total replies in inbox', ''],
-    [(t.open_rate || 0) + '%', 'open rate', (t.opened || 0).toLocaleString() + ' human opens all time', t.open_rate >= 15 ? 'good' : ''],
+    [(t.sent || 0).toLocaleString(), 'sent ' + win, (t.replies_inbox || 0) + ' replies ' + win, ''],
+    [(t.open_rate || 0) + '%', 'open rate', (t.opened || 0).toLocaleString() + ' human opens ' + win, t.open_rate >= 15 ? 'good' : ''],
+    [(t.click_rate || 0) + '%', 'click rate', (t.clicked || 0).toLocaleString() + ' human clicks ' + win, (t.clicked || 0) > 0 ? 'good' : ''],
     [(t.reply_rate || 0) + '%', 'reply rate', (t.replied || 0).toLocaleString() + ' replied of ' + (t.sent || 0).toLocaleString(), t.reply_rate >= 1 ? 'good' : ''],
     [(t.bounce_rate || 0) + '%', 'bounce rate', (t.bounced || 0).toLocaleString() + ' bounces · keep under 2%', t.bounce_rate > 2 ? 'warn' : 'good'],
-    [(t.positive || 0).toLocaleString(), 'positive replies', (t.positive_rate || 0) + '% of all sends', 'good'],
+    [(t.positive || 0).toLocaleString(), 'positive replies', (t.positive_rate || 0) + '% of sends ' + win, 'good'],
   ];
   kpis.innerHTML = k.map(([n, l, s, cls]) =>
     `<div class="perf-kpi${cls ? ' pk-' + cls : ''}"><div class="pk-num">${n}</div><div class="pk-lbl">${l}</div><div class="pk-sub">${s}</div></div>`

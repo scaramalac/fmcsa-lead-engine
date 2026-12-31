@@ -12374,8 +12374,8 @@ def _campaign_scope(campaign_param: str) -> tuple[str, list]:
     matching sent_messages rows attributed to one campaign. '' or 'all' -> no filtering.
     The fragment uses the unqualified column deliberately — it composes only into queries
     where sent_messages is the sole campaign_id-bearing table (same contract as
-    workspace_scope's sender_account_id). rows with NULL campaign_id predate attribution
-    and are excluded when filtering — an explicit campaign view shows only its own mail."""
+    workspace_scope's sender_account_id). rows with NULL campaign_id predate attribution;
+    they belong to the legacy campaign-1 operation and are included for campaign 1 only."""
     cp = (campaign_param or "").strip()
     if not cp or cp == "all":
         return "", []
@@ -12385,6 +12385,12 @@ def _campaign_scope(campaign_param: str) -> tuple[str, list]:
         return "", []
     if cid <= 0:
         return "", []
+    if cid == 1:
+        # campaign 1 is the legacy truck-provider operation: rows with NULL campaign_id
+        # predate attribution and ARE that operation's mail — same contract as
+        # workspace_scope's NULL handling. Verified in production Dec 31: zero
+        # NULL-campaign sends belong to non-ws1 senders (cyber campaign pre-launch).
+        return " AND (campaign_id=? OR campaign_id IS NULL)", [cid]
     return " AND campaign_id=?", [cid]
 
 
@@ -12589,9 +12595,11 @@ def ab_test_endpoint(a: int, b: int, workspace: str = ""):
 
 
 @router.get("/api/ses/analytics-trend")
-def analytics_trend(days: int = 14, workspace: str = "", campaign: str = ""):
-    """Per-day sending activity for dashboard charting plus all-time funnel totals.
-    Opens/replies counted when they happened; human-only engagement."""
+def analytics_trend(days: int = 14, workspace: str = "", campaign: str = "", period: str = "", start: str = "", end: str = ""):
+    """Per-day sending activity for dashboard charting plus funnel totals.
+    Opens/replies counted when they happened; human-only engagement.
+    period (today/yesterday/last7/last30/custom with start+end) bounds the totals
+    window — absent means all-time. Chart window stays days-driven either way."""
     conn = connect()
     try:
         ws_sql, ws_params = workspace_scope(conn, workspace)
@@ -12600,6 +12608,43 @@ def analytics_trend(days: int = 14, workspace: str = "", campaign: str = ""):
         rws, rwsp = workspace_replies_scope(conn, workspace)
         days = max(7, min(int(days or 14), 90))
         offset_hours = round((datetime.now() - datetime.utcnow()).total_seconds() / 3600)
+        # totals window bounds (UTC-shifted iso, same clock math as the per-day loop)
+        def _ct(d: date) -> str:
+            return (datetime(d.year, d.month, d.day) - timedelta(hours=offset_hours)).isoformat(timespec="seconds") + "Z"
+        range_since = range_until = None
+        if period == "today":
+            range_since = _ct(date.today())
+        elif period == "yesterday":
+            range_since = _ct(date.today() - timedelta(days=1))
+            range_until = _ct(date.today())
+        elif period == "last7":
+            range_since = _ct(date.today() - timedelta(days=7))
+        elif period == "last30":
+            range_since = _ct(date.today() - timedelta(days=30))
+        elif period == "custom" and start:
+            try:
+                sd = date.fromisoformat(start[:10])
+                range_since = _ct(sd)
+                if end:
+                    range_until = _ct(date.fromisoformat(end[:10]) + timedelta(days=1))
+            except Exception:
+                range_since = range_until = None
+        bound = ""
+        bound_params: list = []
+        if range_since:
+            bound += " AND created_at>=?"
+            bound_params.append(range_since)
+        if range_until:
+            bound += " AND created_at<?"
+            bound_params.append(range_until)
+        rbound = ""
+        rbound_params: list = []
+        if range_since:
+            rbound += " AND created_at>=?"
+            rbound_params.append(range_since)
+        if range_until:
+            rbound += " AND created_at<?"
+            rbound_params.append(range_until)
         out_days = []
         today = date.today()
         for i in range(days - 1, -1, -1):
@@ -12628,35 +12673,39 @@ def analytics_trend(days: int = 14, workspace: str = "", campaign: str = ""):
                 "sent": int(sent or 0), "opened": int(opened or 0),
                 "replies": int(replies_n or 0), "bounced": int(bounced or 0),
             })
-        # all-time funnel totals
+        # funnel totals — all-time by default, bounded when a period is selected
         tot = conn.execute(
             """
             SELECT count(*) sent,
                    sum(case when replied_at is not null then 1 else 0 end) replied,
                    sum(case when bounced_at is not null then 1 else 0 end) bounced,
-                   sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened
+                   sum(case when opened_at is not null and coalesce(bot_open,0)=0 then 1 else 0 end) opened,
+                   sum(case when clicked_at is not null and coalesce(bot_click,0)=0 then 1 else 0 end) clicked
             FROM sent_messages WHERE status='sent'
-            """ + ws_sql,
-            ws_params,
+            """ + ws_sql + bound,
+            (*ws_params, *bound_params),
         ).fetchone()
         sent_all = int(tot["sent"] or 0)
         opened_all = int(tot["opened"] or 0)
         replied_all = int(tot["replied"] or 0)
         bounced_all = int(tot["bounced"] or 0)
+        clicked_all = int(tot["clicked"] or 0)
         positive_all = conn.execute(
-            "SELECT count(*) c FROM replies WHERE classification IN ('positive','positive-auto','positive-llm')" + rws,
-            rwsp,
+            "SELECT count(*) c FROM replies WHERE classification IN ('positive','positive-auto','positive-llm')" + rbound + rws,
+            (*rbound_params, *rwsp),
         ).fetchone()["c"]
-        replies_all = conn.execute("SELECT count(*) c FROM replies WHERE 1=1" + rws, rwsp).fetchone()["c"]
+        replies_all = conn.execute("SELECT count(*) c FROM replies WHERE 1=1" + rbound + rws, (*rbound_params, *rwsp)).fetchone()["c"]
         return {
             "days": out_days,
+            "period": period or "all",
             "totals": {
                 "sent": sent_all, "opened": opened_all, "replied": replied_all,
-                "bounced": bounced_all, "replies_inbox": int(replies_all or 0),
+                "bounced": bounced_all, "clicked": clicked_all, "replies_inbox": int(replies_all or 0),
                 "positive": int(positive_all or 0),
                 "open_rate": round(100.0 * opened_all / sent_all, 1) if sent_all else 0,
                 "reply_rate": round(100.0 * replied_all / sent_all, 2) if sent_all else 0,
                 "bounce_rate": round(100.0 * bounced_all / sent_all, 2) if sent_all else 0,
+                "click_rate": round(100.0 * clicked_all / sent_all, 2) if sent_all else 0,
                 "positive_rate": round(100.0 * (positive_all or 0) / sent_all, 2) if sent_all else 0,
             },
         }
