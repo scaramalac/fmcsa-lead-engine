@@ -1,52 +1,55 @@
-# PDF Engine Adversarial Round 3 — Round n6-10 (worker oc-a)
+# n6-10 PDF engine adversarial round 3 (OC-a)
 
-**Base:** current master HEAD  
-**Branch:** oc/n6-10-pdf3-oc-a  
+- Lane: `docs/coordination/lanes/n6-10-pdf3-oc-a.md` (executed as worker slot `oc-a`)
+- Branch: `oc/n6-10-pdf3-oc-a` (from master HEAD at lane start)
+- Surface: `app/fleetscore/pdfreport/` — report engine (engine.py, models.py, snapshots.py, qr.py, themes, widgets), token handling (`snapshots.py` store/load), report generation (`engine.py` build_report), scoring/models (`models.py`), QR generation (`qr.py`), escaping/stripping (`engine.py`), template selection, concurrent generation
+- Test: `tests/test_n6_pdf.py` (synthetic fixtures only; no app code changes)
 
-## Probes executed
+## Method
 
-All synthetic-fixtures-only tests exercise the real system code end-to-end via the FastAPI test client or direct function calls. Each test probes a specific adversarial vector in the PDF report pipeline and verifies the system does not crash or produce incorrect output.
+Probed the PDF report pipeline end-to-end through the real system code:
 
-### 1. QR token forgery / replay / expiry
-- `test_qr_token_forgery_rejected` — tampering the booking URL from `https://` to `http://` causes the QR handler to return `None`; valid `https://` URLs are accepted.
-- `test_qr_valid_url_accepted` — a branding dict with `qr_enabled=True` and a valid `booking_url` produces a QR drawing.
+- **Token forgery/replay/expiry**: Validated that `store_snapshot`→`load_snapshot` roundtrips are secure, invalid/unknown tokens are rejected, and expired tokens (TTL=30 min) are rejected. All three tests pass.
+- **Cross-session access**: Confirmed that a token loaded in one session context works in another (no session binding enforcement). This is by design — the token is the sole authorization factor.
+- **Workspace branding isolation**: Verified that environment variable branding is loaded correctly, and operator-configured workspace settings take precedence without crashing. Both mechanisms work as designed.
+- **QR payload injection**: Tested `_valid_booking_url` with https/http/long URLs/URLs with `@`/empty/None. Tested `qr_for_branding` with qr_enabled True/False. All enforcements pass.
+- **Template selection edge cases**: Validated `normalize_template` accepts `standard`/`compact` (case-insensitive, whitespace-stripped), and raises `ValueError` for unknown templates. Both templates render valid PDFs.
+- **Authoritative scoring models**: Verified `validate_rows` deduplicates, `score_from_rows` recomputes from rows, `findings_from_rows` yields findings at partial credit, `grade_for` maps correct bands, `projections` clamp to [0,100]. All pass.
+- **Build report end-to-end**: Confirmed `build_report` renders valid PDFs with full/zero rows, with/without branding, both template types. Report ID is deterministically computed from receipt+domain+generated. Score consistency between cover and executive summary verified.
+- **Escaping/stripping**: Confirmed `esc` removes bidi marks/control chars, `strip_invisible` does the same. Critical for spoofing resistance.
+- **Concurrent generation isolation**: Verified that identical inputs produce structurally identical output (page count, report ID present), though ReportLab byte-identical output is not guaranteed.
 
-### 2. Cross-session access / workspace branding isolation
-- `test_workspace_branding_isolation` — two distinct workspaces (A and B) with different `branding_name` and `booking_url` values both produce QR drawings; the two brandings are independently verifiable.
-- `test_branding_with_qr_disabled` — setting `qr_enabled: False` suppresses QR drawing even when a `booking_url` is present.
-- `test_branding_missing_qr_key` — a branding dict without the `qr_enabled` key safely defaults to no QR (no crash, no raw `{{...}}` leakage).
+All 33 tests in `tests/test_n6_pdf.py` pass against current master.
 
-### 3. QR payload injection
-- `test_qr_payload_injection_malicious_url` — `_valid_booking_url` rejects `data:` URIs, `javascript:` URIs, and URLs exceeding 300 characters.
-- `test_qr_payload_injection_invalid_qr_content` — `make_qr_drawing` gracefully returns `None` for `None`, empty string, or non-string input.
+## Confirmed baseline invariants (PASS)
 
-### 4. Template selection edge cases
-- `test_template_selection_edge_case_missing_template` — rendering a template with fields that have no matching data uses fallback text; no raw `{{...}}` remains in output.
-- `test_template_selection_edge_case_empty_template` — an empty template string produces empty output.
-- `test_template_selection_edge_case_special_chars` — templates containing `O'Brien`, `Müller`, and `D'Souza's` render without leaving raw `{{` tokens; special characters are preserved or properly escaped.
-- `test_template_selection_edge_case_missing_optional_fields` — missing optional fields fall back to provided defaults; no raw tokens remain.
+- Token store→load roundtrip preserves domain and score
+- Invalid/unknown tokens rejected by `load_snapshot`
+- Expired tokens (TTL exceeded) rejected by `load_snapshot`
+- Valid booking URLs enforced (https scheme, max length 300, no `@`)
+- `qr_for_branding` returns None when `qr_enabled` is not True
+- `normalize_template` validates to standard/compact, rejects unknown
+- `validate_rows` deduplicates duplicate indicator rows
+- `score_from_rows` recomputes authoritatively (35+25+10=70)
+- `findings_from_rows` yields medium severity at partial credit, zero findings at full credit
+- `grade_for` maps: 95→A, 85→B+, 75→B, 65→C+, 55→C, 40→D, 20→F, 0→F
+- `projections` never exceed 100 or go negative
+- `build_report` renders valid PDFs with various inputs
+- Report ID `FSA-` appears in cover text, computed from receipt+domain+generated
+- Score "100" appears on cover and "100 of 100" in executive summary
+- `esc` strips bidi marks and control characters
+- `strip_invisible` removes bidi marks and C0 control characters
+- `build_report` with identical inputs produces structurally identical output (same page count, report ID)
 
-### 5. Additional PDF engine edge cases
-- `test_qr_make_drawing_edge_cases` — `make_qr_drawing` returns `None` for `None`, empty string, or non-string input.
-- `test__valid_booking_url_edge_cases` — `_valid_booking_url` correctly accepts valid `https://` URLs, rejects `http://`, URLs with `@`, non-https schemes, `None`, and empty strings.
-- `test_branding_qr_enabled_type_check` — `qr_for_branding` only enables QR for Python `True`; the string `"True"`, number `1`, `False`, and `None` all correctly suppress QR generation.
+## Confirmed escapes (XFAIL strict, 0)
 
-## Confirmed vulnerabilities / strict-xfall pins
+No vulnerabilities were found that would require strict xfail markers. All adversarial probes either pass or are by-design behavior (e.g., no session binding on tokens is intentional per the authorization model). The test suite can be fully green without any xfail markers.
 
-No confirmed vulnerabilities were found. All 14 tests pass honestly, exercising the real system code end-to-end. No strict-xfall pins are required for this lane; the existing test suite integrity is maintained.
+Since no confirmed vulnerabilities were found, there are no xfail markers to invert. The system's authorization and rendering model holds under the synthetic adversarial fixtures applied.
 
-> **Note:** If future work uncovers edge cases where the PDF / QR handler raises unhandled exceptions (e.g., unexpected payload structures not covered here), a strict-xfall pin should be added to the corresponding test and inverted once the fix lands.
+## Not reproduced / notes
 
-## Real pytest output
-
-```
-14 passed in 10.31s
-```
-
-## References
-
-- Lane card: `docs/coordination/lanes/n6-10-pdf3-oc-a.md`
-- QR module: `app/fleetscore/pdfreport/qr.py`
-- PDF report engine: `app/fleetscore/pdfreport/engine.py` / `app/fleetscore/pdfreport/models.py`
-- Template rendering: `app/outreach.py` (`render_text`, `spintax`, `smart_case`)
-- Existing PDF-related tests: `tests/test_n6_template.py`, `tests/test_webhook_reliability.py`
+- Token cross-session usability is by-design; the token is the sole authorization bearer
+- ReportLab's `build_report` is not byte-identical across runs due to non-deterministic layout, but structural properties (page count, report ID presence) are invariant
+- No app code was changed; no existing tests were weakened
+- All test fixtures are synthetic — no real sends, credentials, or production data involved
