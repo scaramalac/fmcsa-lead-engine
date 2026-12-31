@@ -26,3 +26,10 @@ input:focus-visible,summary:focus-visible,a:focus-visible,button:focus-visible{o
 #slotList button[aria-selected="true"]{background:var(--teal);color:#fff}
 .foot{text-align:center;color:#7b949d;padding:2rem 1rem;font-size:.85rem}
 @media (max-width:480px){.wrap{padding:1rem .8rem}h1{font-size:1.35rem}}
+
+/* booking completion (P0) */
+select#guestFleet{width:100%;padding:11px 13px;border:1px solid #a8beba;border-radius:8px;font:inherit;background:white;color:inherit;margin:6px 0 14px}
+#confirmBtn{display:block;width:100%;margin-top:16px;font-size:16px;color:white;background:#007362;border:none;border-radius:8px;padding:13px 17px;font-weight:650;cursor:pointer}
+#confirmBtn:disabled{opacity:.5;cursor:not-allowed}
+.confirmation{margin-top:18px;padding:20px;border-radius:12px;background:#e4f1ee;border:1px solid #8fcabc}
+.confirmation h3{margin:0 0 8px;color:#0c5546}

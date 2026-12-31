@@ -37,10 +37,25 @@
     <input id="guestEmail" name="email" type="email" autocomplete="email" required maxlength="200">
     <label for="guestCompany">Company (optional)</label>
     <input id="guestCompany" name="company" type="text" autocomplete="organization" maxlength="200">
+    <label for="guestFleet">Fleet size (optional)</label>
+    <select id="guestFleet" name="fleet_size">
+      <option value="">Choose…</option>
+      <option value="50-99">50–99 trucks</option>
+      <option value="100-249">100–249 trucks</option>
+      <option value="250-499">250–499 trucks</option>
+      <option value="500-999">500–999 trucks</option>
+      <option value="1000+">1,000+ trucks</option>
+    </select>
     <label for="guestConcern">Primary concern (optional)</label>
     <input id="guestConcern" name="concern" type="text" maxlength="300">
     <div id="slotList" role="listbox" aria-label="Available times"></div>
+    <button type="submit" id="confirmBtn" class="cta" disabled>Confirm appointment</button>
     <p id="bookingStatus" class="small" role="status"></p>
+    <div id="confirmation" class="confirmation" hidden>
+      <h3>You're booked.</h3>
+      <p id="confirmationDetail"></p>
+      <p class="small">A calendar invitation is on its way to your email. If it doesn't arrive within a few minutes, check spam — or use the phone option below.</p>
+    </div>
   </form>
 </div>
 <div id="phoneWrap" hidden>
