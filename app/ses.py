@@ -492,6 +492,9 @@ def mail_client(settings: dict[str, str]):
 
 
 def rewrite_links_for_click_tracking(html_body: str, click_base: str, skip_url: str = "", skip_prefixes: tuple[str, ...] = ()) -> str:
+    if not click_base:
+        return html_body  # no tracking endpoint — bare links must pass through untouched,
+        # never rewritten into dead '?u=' redirects (latent defect pinned by test)
     def rewrite(match: re.Match) -> str:
         url = match.group(2)
         if not url.startswith("http") or (skip_url and url.startswith(skip_url.rsplit("/api/", 1)[0]) and "/api/unsub/" in url):
@@ -4073,7 +4076,14 @@ def execute_authorized_submission(conn, settings, client, *, recipient: str, sub
     2. durable attempt + correlation id committed BEFORE the network call
     3. duplicate-evidence guard: prior accepted/unfinished attempt for this queue row forbids handoff
     4. acceptance evidence closed + committed independently of everything downstream
-    Raises DispatchRefused when the gate blocks; returns provider message id on acceptance."""
+    Raises DispatchRefused when the gate blocks; returns provider message id on acceptance.
+
+    Deliverability-first link policy (operator directive Dec 31 — applies to every campaign,
+    present and future): first-touch emails never carry tracked/redirected links. Link
+    redirects are a spam-filter negative signal exactly when placement is most fragile;
+    click analytics begin with follow-ups where engagement intent already exists."""
+    if is_first_touch:
+        click_base = ""
     # release audit 2: resolve the applicable campaign immediately before submission on EVERY
     # path — a campaign paused after enrollment must stop worker, manual-due and immediate
     # manual submissions identically. an unreadable campaign state denies rather than guesses.
