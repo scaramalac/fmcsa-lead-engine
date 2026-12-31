@@ -5006,6 +5006,15 @@ async function loadPerfPanel() {
     `<div class="perf-kpi${cls ? ' pk-' + cls : ''}"><div class="pk-num">${n}</div><div class="pk-lbl">${l}</div><div class="pk-sub">${s}</div></div>`
   ).join('');
 
+  const tl = $('perfTopLinks');
+  if (tl) {
+    const links = data.top_links || [];
+    tl.innerHTML = links.length
+      ? '<div class="perf-links-h">Top clicked links ' + win + ' (human only)</div>' +
+        links.map(l => `<div class="perf-link-row"><span class="perf-link-url">${esc(l.url)}</span><span class="perf-link-n">${l.clicks} clicks · ${l.leads} leads</span></div>`).join('')
+      : '';
+  }
+
   const ch = $('perfChart');
   const W = 720, H = 150, padL = 34, padB = 20, padT = 8, padR = 6;
   const n = data.days.length;
