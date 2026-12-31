@@ -941,3 +941,98 @@ def funnel_endpoint(request: Request, days: int = 7):
         }
     finally:
         fc.close()
+
+
+# ---------------- testimonial management (P0 5H) — approval-gated, never manufactured ----------------
+def _testimonial_conn():
+    import os as _os
+    from pathlib import Path as _P
+    path = _os.environ.get("SCORE_DB", str(_P.cwd() / "data" / "score.db"))
+    conn = sqlite3.connect(path, timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS testimonial(
+             id TEXT PRIMARY KEY, quote TEXT NOT NULL, author TEXT NOT NULL,
+             role TEXT NOT NULL DEFAULT '', company TEXT NOT NULL,
+             status TEXT NOT NULL DEFAULT 'draft',
+             created REAL NOT NULL, reviewed REAL, reviewed_by TEXT NOT NULL DEFAULT '')""")
+    conn.commit()
+    return conn
+
+
+def _valid_testimonial_fields(body: dict) -> tuple[str, str, str, str]:
+    quote = (body.get("quote") or "").strip()
+    author = (body.get("author") or "").strip()
+    role = (body.get("role") or "").strip()
+    company = (body.get("company") or "").strip()
+    if not (10 <= len(quote) <= 500):
+        raise HTTPException(400, "quote must be 10-500 characters")
+    if not (2 <= len(author) <= 100):
+        raise HTTPException(400, "author name required (2-100 chars)")
+    if not (2 <= len(company) <= 100):
+        raise HTTPException(400, "company required (2-100 chars)")
+    if len(role) > 100:
+        raise HTTPException(400, "role too long")
+    for field, val in (("quote", quote), ("author", author), ("company", company), ("role", role)):
+        if "<" in val or ">" in val:
+            raise HTTPException(400, f"{field}: angle brackets not allowed")
+    return quote, author, role, company
+
+
+@router.get("/api/cyber2027/testimonials")
+async def list_testimonials(request: Request):
+    conn = _conn()
+    _enforce(conn, request, "viewer")
+    tc = _testimonial_conn()
+    try:
+        rows = tc.execute("SELECT * FROM testimonial ORDER BY created DESC LIMIT 200").fetchall()
+        return {"testimonials": [dict(r) for r in rows]}
+    finally:
+        tc.close()
+
+
+@router.post("/api/cyber2027/testimonials")
+async def create_testimonial(request: Request, body: dict = Body(...)):
+    """Creates a DRAFT only — public visibility requires the separate approve action,
+    so no single mistake or injection can publish anything."""
+    conn = _conn()
+    email, _ = _enforce(conn, request, "recruiter")
+    quote, author, role, company = _valid_testimonial_fields(body)
+    import time as _t
+    import uuid as _u
+    tid = _u.uuid4().hex[:16]
+    tc = _testimonial_conn()
+    try:
+        tc.execute("INSERT INTO testimonial VALUES(?,?,?,?,?,'draft',?,?, '')",
+                   (tid, quote, author, role, company, _t.time(), None))
+        tc.commit()
+        return {"id": tid, "status": "draft"}
+    finally:
+        tc.close()
+
+
+@router.post("/api/cyber2027/testimonials/{tid}/review")
+async def review_testimonial(request: Request, tid: str, body: dict = Body(...)):
+    """Approve or reject. The operator attests implicitly by approving: this is a real
+    quote from a real customer who gave permission. Rejected/approved are both review
+    outcomes; re-review is allowed so mistakes are correctable."""
+    conn = _conn()
+    email, _ = _enforce(conn, request, "recruiter")
+    action = (body.get("action") or "").strip()
+    if action not in ("approve", "reject", "unpublish"):
+        raise HTTPException(400, "action must be approve, reject or unpublish")
+    if not isinstance(tid, str) or len(tid) > 32:
+        raise HTTPException(400, "invalid id")
+    tc = _testimonial_conn()
+    try:
+        row = tc.execute("SELECT id, status FROM testimonial WHERE id=?", (tid,)).fetchone()
+        if not row:
+            raise HTTPException(404, "not found")
+        newstatus = {"approve": "approved", "reject": "rejected", "unpublish": "draft"}[action]
+        import time as _t
+        tc.execute("UPDATE testimonial SET status=?, reviewed=?, reviewed_by=? WHERE id=?",
+                   (newstatus, _t.time(), email or "", tid))
+        tc.commit()
+        return {"id": tid, "status": newstatus}
+    finally:
+        tc.close()

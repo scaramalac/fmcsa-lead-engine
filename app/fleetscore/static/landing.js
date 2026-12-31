@@ -134,6 +134,31 @@ if (submitBtn) submitBtn.addEventListener("click", function () { emit("assessmen
 var heroVideo = by("heroVideoSlot");
 if (heroVideo) heroVideo.addEventListener("click", function () { emit("video_slot_click", "hero"); });
 
+/* ---- testimonials: render only operator-approved records; absent → fallback stays ---- */
+(function () {
+  fetch("/score/api/testimonials", { credentials: "same-origin" }).then(function (r) {
+    return r.ok ? r.json() : null;
+  }).then(function (data) {
+    if (!data || !data.testimonials || !data.testimonials.length) return;
+    var row = document.getElementById("testimonialRow");
+    if (!row) return;
+    data.testimonials.forEach(function (t) {
+      var card = document.createElement("div");
+      card.className = "tcard card";
+      var q = document.createElement("p");
+      q.className = "tquote";
+      q.textContent = "\u201C" + t.quote + "\u201D";  /* textContent — markup injection impossible */
+      var a = document.createElement("p");
+      a.className = "tattrib";
+      a.textContent = t.author + (t.role ? ", " + t.role : "") + " \u2014 " + t.company;
+      card.appendChild(q);
+      card.appendChild(a);
+      row.appendChild(card);
+    });
+    row.hidden = false;
+  }).catch(function () {});
+})();
+
 /* ---- video slots: upgrade to real players only when operator-configured media
    exists. No config → the honest empty-state stays. Never autoplay with sound. ---- */
 (function () {

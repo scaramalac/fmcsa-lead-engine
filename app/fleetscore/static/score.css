@@ -280,3 +280,9 @@ footer .footrow{display:flex;justify-content:space-between;font-size:14px;color:
 /* configured video slots */
 .videoframe.hasvideo{padding:0;aspect-ratio:16/9;min-height:0}
 .slotvideo{width:100%;height:100%;display:block;border-radius:13px;background:#000}
+
+/* approved testimonials (rendered only when operator-approved records exist) */
+.testimonialrow{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;margin:0 0 22px}
+.tcard{padding:20px 22px}
+.tquote{margin:0 0 12px;font-size:15.5px;line-height:1.55;color:var(--ink)}
+.tattrib{margin:0;font-size:13px;color:var(--muted)}

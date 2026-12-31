@@ -682,3 +682,40 @@ async def video_media(request: Request, name: str):
         "Content-Security-Policy": SCORE_CSP,
     })
     return resp
+
+
+# ---------------- testimonials (P0 5H) — approved-only public endpoint ----------------
+# Spec: testimonials are NEVER manufactured. Records are operator-created drafts that
+# only become publicly visible through an explicit approval action in the workspace.
+# The public endpoint returns approved records only — nothing else can leak.
+
+def _testimonial_table(conn):
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS testimonial(
+             id TEXT PRIMARY KEY,
+             quote TEXT NOT NULL,
+             author TEXT NOT NULL,
+             role TEXT NOT NULL DEFAULT '',
+             company TEXT NOT NULL,
+             status TEXT NOT NULL DEFAULT 'draft',   -- draft | approved | rejected
+             created REAL NOT NULL,
+             reviewed REAL,
+             reviewed_by TEXT NOT NULL DEFAULT '')""")
+    conn.commit()
+
+
+@router.get("/score/api/testimonials")
+async def public_testimonials(request: Request):
+    cfg = _cfg_or_none()
+    if cfg is not None and not _host_ok(request, cfg):
+        return JSONResponse({"detail": "Wrong host."}, status_code=400)
+    conn = sqlite3.connect(os.environ.get("SCORE_DB", str(Path.cwd() / "data" / "score.db")))
+    conn.row_factory = sqlite3.Row
+    try:
+        _testimonial_table(conn)
+        rows = conn.execute(
+            "SELECT quote, author, role, company FROM testimonial WHERE status='approved' ORDER BY reviewed DESC LIMIT 12"
+        ).fetchall()
+        return _strict(JSONResponse({"testimonials": [dict(r) for r in rows]}))
+    finally:
+        conn.close()
