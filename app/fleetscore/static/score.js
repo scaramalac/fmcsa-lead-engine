@@ -184,7 +184,7 @@ async function boot(){
   say('Complete Cloudflare verification to continue.');
   timeout=setTimeout(expired,275000);
   widgetId=window.turnstile.render(widget,{
-   sitekey:c.siteKey,action:c.action,cData:c.ref,theme:'light',size:widget.clientWidth<305?'compact':'normal',
+   sitekey:c.siteKey,action:c.action,cData:c.ref,theme:'auto',size:widget.clientWidth<305?'compact':'normal',
    'response-field':false,'refresh-expired':'manual',retry:'never',
    callback:t=>{if(current!==generation||!consent.checked||!t)return;token=t;submit.disabled=false;say('Verification received. Submit to validate it securely.')},
    'error-callback':()=>{queueMicrotask(expired);return true},'expired-callback':expired,'timeout-callback':expired
