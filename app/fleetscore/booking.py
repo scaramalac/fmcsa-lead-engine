@@ -443,11 +443,17 @@ async def book_book(request: Request):
 
         attempt_id = secrets.token_urlsafe(16)
         now = _now()
-        conn.execute(
-            "INSERT INTO booking_attempt(id, email, slot_start, timezone, status, created, updated) VALUES(?,?,?,?,?,?,?)",
-            (attempt_id, email, slot, tz, "pending", now, now),
-        )
-        conn.commit()
+        try:
+            conn.execute(
+                "INSERT INTO booking_attempt(id, email, slot_start, timezone, status, created, updated) VALUES(?,?,?,?,?,?,?)",
+                (attempt_id, email, slot, tz, "pending", now, now),
+            )
+            conn.commit()
+        except sqlite3.IntegrityError:
+            # concurrent same email+slot submission won the race — the UNIQUE constraint
+            # is the authoritative duplicate guard; never double-submit to the provider
+            conn.rollback()
+            return JSONResponse({"booked": False, "reason": "a booking for this time is already being processed", "retryable": True}, status_code=409)
 
         result = await submit_calendly_booking(cfg, name=name, email=email, slot=slot, tz=tz,
                                                company=body.get("company", ""), fleet_size=body.get("fleet_size", ""))
