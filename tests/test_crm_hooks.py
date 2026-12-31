@@ -14,7 +14,7 @@ def _crm_rows(db):
 
 
 def test_record_activity_assessment_kind(tmp_path, monkeypatch):
-    monkeypatch.setenv("SCORE_DB", str(tmp_path / "crm.db"))
+    monkeypatch.setenv("CRM_DB", str(tmp_path / "crm.db"))
     aid = crm.record_activity("example.com", "assessment_completed", detail="score 72", source="landing")
     assert aid
     rows = _crm_rows(tmp_path / "crm.db")
@@ -25,7 +25,7 @@ def test_record_activity_assessment_kind(tmp_path, monkeypatch):
 
 
 def test_booking_confirmed_kind_records(tmp_path, monkeypatch):
-    monkeypatch.setenv("SCORE_DB", str(tmp_path / "crm.db"))
+    monkeypatch.setenv("CRM_DB", str(tmp_path / "crm.db"))
     crm.record_activity("fleet.example.com", "booking_confirmed",
                         detail="2026-01-05T10:00 America/Chicago company=Acme", source="booking")
     rows = _crm_rows(tmp_path / "crm.db")
@@ -34,14 +34,14 @@ def test_booking_confirmed_kind_records(tmp_path, monkeypatch):
 
 
 def test_pro_report_downloaded_kind(tmp_path, monkeypatch):
-    monkeypatch.setenv("SCORE_DB", str(tmp_path / "crm.db"))
+    monkeypatch.setenv("CRM_DB", str(tmp_path / "crm.db"))
     crm.record_activity("example.com", "pro_report_downloaded", source="report")
     rows = _crm_rows(tmp_path / "crm.db")
     assert rows[0][1] == "pro_report_downloaded"
 
 
 def test_account_upsert_tracks_funnel_progression(tmp_path, monkeypatch):
-    monkeypatch.setenv("SCORE_DB", str(tmp_path / "crm.db"))
+    monkeypatch.setenv("CRM_DB", str(tmp_path / "crm.db"))
     crm.record_activity("example.com", "assessment_completed", now=1000.0)
     crm.record_activity("example.com", "pro_report_downloaded", now=2000.0)
     crm.record_activity("example.com", "booking_confirmed", now=3000.0)

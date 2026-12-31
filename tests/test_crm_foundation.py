@@ -9,7 +9,7 @@ import app.fleetscore.crm as crm
 
 @pytest.fixture()
 def db(tmp_path, monkeypatch):
-    monkeypatch.setenv("SCORE_DB", str(tmp_path / "score.db"))
+    monkeypatch.setenv("CRM_DB", str(tmp_path / "score.db"))
     conn = crm._conn()
     yield conn
     conn.close()

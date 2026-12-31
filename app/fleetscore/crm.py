@@ -58,7 +58,11 @@ CREATE INDEX IF NOT EXISTS idx_commission_period ON commission_ledger(period);
 
 
 def _db_path() -> str:
-    return os.environ.get("SCORE_DB", str(Path.cwd() / "data" / "score.db"))
+    # separate store from the assessment gate database BY DESIGN: the gate db pins a
+    # privacy invariant (assessment domains are never persisted in it, test-locked in
+    # test_fleetscore_gate). CRM recording is the deliberate exception the P0 spec
+    # mandates — internal funnel attribution — so it lives in its own database.
+    return os.environ.get("CRM_DB", str(Path.cwd() / "data" / "crm.db"))
 
 
 def _conn() -> sqlite3.Connection:
