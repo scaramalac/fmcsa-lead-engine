@@ -39,6 +39,7 @@ function showResult(r){
  priority.forEach((a,i)=>{let n=elem('div','','step');n.append(elem('strong',(i+1)+' · '+a.title),elem('p',a.action),elem('div','Suggested owner · '+a.owner,'micro'));by('nextList').append(n)});
  if(!priority.length)by('nextList').append(elem('p','All six indicators earned full points. Review policies after provider changes and confirm real billing and dispatch messages still authenticate.'));
  by('scopeList').replaceChildren(...scopes.map(([k,v])=>{let e=elem('div','','scopeRow');e.append(elem('strong',k),elem('span',v));return e}));
+ try{window.fsEmit&&window.fsEmit('assessment_completed')}catch(e){}
  by('result').hidden=false;by('start').hidden=true;by('resultDomain').focus({preventScroll:true});window.scrollTo(0,0)
 }
 function makePdf(){
@@ -123,8 +124,8 @@ function download(){
  a.href=url;a.download='Fleet_Domain_Score_'+(report.sample?"EXAMPLE":report.time.slice(0,10))+'.pdf';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)
 };
 
-by('download').onclick=download;
-by('proReport').onclick=async()=>{
+by('download').onclick=function(){try{window.fsEmit&&window.fsEmit('pdf_downloaded')}catch(e){}download()};
+by('proReport').onclick=async()=>{try{window.fsEmit&&window.fsEmit('pro_report_downloaded')}catch(e){}
  const btn=by('proReport'),status=by('proStatus'),token=btn.dataset.token;
  if(!token)return;
  btn.disabled=true;status.textContent='Building your full report — a few seconds…';
