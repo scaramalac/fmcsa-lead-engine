@@ -9654,12 +9654,37 @@ def track_open(token: str, request: Request):
     )
 
 
+def _ensure_click_events(conn) -> None:
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS click_events(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sent_message_id INTEGER,
+            dot_number TEXT,
+            token TEXT,
+            url TEXT,
+            user_agent TEXT,
+            bot INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT
+        )"""
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_click_events_dot ON click_events(dot_number)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_click_events_msg ON click_events(sent_message_id)")
+
+
 @router.get("/api/click/{token}")
 def track_click(token: str, request: Request, u: str = ""):
     from fastapi.responses import RedirectResponse
     conn = connect()
     valid_token = False
+    # decode the intended target up front so the click record captures WHICH link —
+    # operator requirement: per-link analytics, not just click counts
+    decoded_url = ""
     try:
+        decoded_url = base64.urlsafe_b64decode((u + "==").encode()).decode()[:1000]
+    except Exception:
+        decoded_url = ""
+    try:
+        _ensure_click_events(conn)
         row = conn.execute("SELECT * FROM sent_messages WHERE tracking_token=?", (token,)).fetchone()
         if row:
             valid_token = True
@@ -9696,6 +9721,13 @@ def track_click(token: str, request: Request, u: str = ""):
                     record_event(conn, row["dot_number"], "email_clicked", "email", row["template_id"], row["sequence_id"], row["recipient"])
                 elif first_click:
                     record_event(conn, row["dot_number"], "email_clicked_bot", "email", row["template_id"], row["sequence_id"], row["recipient"])
+                try:
+                    conn.execute(
+                        "INSERT INTO click_events(sent_message_id,dot_number,token,url,user_agent,bot,created_at) VALUES(?,?,?,?,?,?,?)",
+                        (row["id"], row["dot_number"], token, decoded_url, ua[:500], 1 if is_bot else 0, ts),
+                    )
+                except Exception:
+                    pass  # click detail is additive — never lose the count over it
                 conn.commit()
             db_write_retry(_write_click)
     finally:
@@ -12685,6 +12717,24 @@ def analytics_trend(days: int = 14, workspace: str = "", campaign: str = "", per
             """ + ws_sql + bound,
             (*ws_params, *bound_params),
         ).fetchone()
+        # top clicked links (human-only) inside the same scope+window — operator
+        # requirement: which links, not just how many clicks
+        top_links: list[dict] = []
+        try:
+            tl_rows = conn.execute(
+                """
+                SELECT ce.url, count(*) clicks, count(DISTINCT ce.dot_number) leads
+                FROM click_events ce
+                WHERE coalesce(ce.bot,0)=0 AND coalesce(ce.url,'')!=''
+                  AND ce.sent_message_id IN (SELECT id FROM sent_messages WHERE status='sent'
+                """ + ws_sql + bound + ")" + """
+                GROUP BY ce.url ORDER BY clicks DESC LIMIT 10
+                """,
+                (*ws_params, *bound_params),
+            ).fetchall()
+            top_links = [{"url": r["url"], "clicks": int(r["clicks"]), "leads": int(r["leads"])} for r in tl_rows]
+        except Exception:
+            top_links = []
         sent_all = int(tot["sent"] or 0)
         opened_all = int(tot["opened"] or 0)
         replied_all = int(tot["replied"] or 0)
@@ -12708,6 +12758,7 @@ def analytics_trend(days: int = 14, workspace: str = "", campaign: str = "", per
                 "click_rate": round(100.0 * clicked_all / sent_all, 2) if sent_all else 0,
                 "positive_rate": round(100.0 * (positive_all or 0) / sent_all, 2) if sent_all else 0,
             },
+            "top_links": top_links,
         }
     finally:
         conn.close()

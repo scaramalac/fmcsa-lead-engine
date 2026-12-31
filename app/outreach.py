@@ -1540,6 +1540,15 @@ def lead_timeline(dot_number: str):
     conn = connect()
     try:
         items: list[dict[str, Any]] = []
+        click_urls: dict[int, list[str]] = {}
+        try:
+            for cr in conn.execute(
+                "SELECT sent_message_id, url, count(*) n, max(created_at) last_at FROM click_events WHERE dot_number=? AND coalesce(bot,0)=0 AND coalesce(url,'')!='' GROUP BY sent_message_id, url",
+                (dot_number,),
+            ):
+                click_urls.setdefault(int(cr["sent_message_id"] or 0), []).append(cr["url"])
+        except Exception:
+            pass  # table may predate this feature — counts still surface without urls
         for r in conn.execute("SELECT id, subject, opened_at, open_count, clicked_at, click_count, replied_at, bounced_at, created_at, status FROM sent_messages WHERE dot_number=? ORDER BY created_at DESC LIMIT 100", (dot_number,)):
             _bits = []
             if r["opened_at"]:
@@ -1548,6 +1557,9 @@ def lead_timeline(dot_number: str):
                 _bits.append(f"clicked {int(r['click_count'] or 1)}x")
             if r["bounced_at"]:
                 _bits.append("bounced")
+            urls = click_urls.get(int(r["id"]), [])
+            if urls:
+                _bits.append("links: " + ", ".join(urls[:5]))
             items.append({
                 "kind": "email_sent",
                 "message_id": r["id"],
@@ -1558,6 +1570,7 @@ def lead_timeline(dot_number: str):
                 "clicked": bool(r["clicked_at"]),
                 "replied": bool(r["replied_at"]),
                 "bounced": bool(r["bounced_at"]),
+                "clicked_urls": urls,
             })
         for r in conn.execute("SELECT subject, snippet, classification, created_at FROM replies WHERE dot_number=? ORDER BY created_at DESC LIMIT 50", (dot_number,)):
             items.append({
