@@ -2218,10 +2218,17 @@ def dynamic_intake_target(conn: sqlite3.Connection, settings: dict[str, str], to
         operator_cap = int(settings.get("auto_queue_daily") or 2000)
     except Exception:
         operator_cap = 2000
-    # no floor override: the weekly sustainability budget is a hard constraint — intake
-    # that violates it generates a follow-up wave next week the capacity cannot absorb,
-    # which is exactly the starvation spiral this controller exists to prevent.
-    target = min(spare, weekly_remaining, operator_cap)
+    # empty-queue override (operator directive dec 31, reaffirmed: "the full daily
+    # available capacity should be used"): when the dispatch queue is fully drained,
+    # capacity is idling NOW — a certain loss — while the weekly budget only protects
+    # against a THEORETICAL future squeeze. lift the weekly ceiling up to spare in that
+    # state only; the follow-up wave this intake generates naturally suppresses future
+    # intake through the spare-capacity ceiling, so the system self-balances at full
+    # utilization instead of idling. when any work is staged the budget stays hard —
+    # the starvation spiral protection is unchanged for every non-empty state.
+    override = staged == 0 and spare > 0 and weekly_remaining < spare
+    effective_weekly = max(weekly_remaining, spare) if override else weekly_remaining
+    target = min(spare, effective_weekly, operator_cap)
     return {
         "target": max(0, int(target)),
         "capacity": int(capacity),
@@ -2231,6 +2238,7 @@ def dynamic_intake_target(conn: sqlite3.Connection, settings: dict[str, str], to
         "staged": int(staged),
         "due_unstaged": int(due_unstaged),
         "sent_today": int(sent_today),
+        "empty_queue_override": bool(override),
     }
 
 
