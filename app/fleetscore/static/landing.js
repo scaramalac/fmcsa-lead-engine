@@ -134,6 +134,50 @@ if (submitBtn) submitBtn.addEventListener("click", function () { emit("assessmen
 var heroVideo = by("heroVideoSlot");
 if (heroVideo) heroVideo.addEventListener("click", function () { emit("video_slot_click", "hero"); });
 
+/* ---- video slots: upgrade to real players only when operator-configured media
+   exists. No config → the honest empty-state stays. Never autoplay with sound. ---- */
+(function () {
+  function upgrade(frame, cfg) {
+    var slot = frame.getAttribute("data-video");
+    var media = cfg.slots[slot];
+    if (!media) return;
+    var video = document.createElement("video");
+    video.controls = true;
+    video.preload = "none";  /* never slow initial rendering — poster/first frame on demand */
+    video.playsInline = true;
+    video.src = media.url;
+    if (media.posterUrl) video.poster = media.posterUrl;
+    video.className = "slotvideo";
+    if (media.captionsUrl) {
+      var track = document.createElement("track");
+      track.kind = "captions"; track.label = "English captions"; track.srclang = "en";
+      track.src = media.captionsUrl; track.default = true;
+      video.appendChild(track);
+    }
+    video.addEventListener("play", function () { emit("video_slot_click", slot + ":play"); });
+    video.addEventListener("ended", function () { emit("video_slot_click", slot + ":complete"); });
+    frame.replaceChildren(video);
+    frame.classList.add("hasvideo");
+    /* transcript: swap the placeholder copy for the real file when present */
+    if (media.transcriptUrl) {
+      var details = frame.parentElement.querySelector(".transcript");
+      if (details) {
+        fetch(media.transcriptUrl, { credentials: "same-origin" }).then(function (r) {
+          return r.ok ? r.text() : null;
+        }).then(function (t) {
+          if (t) details.replaceChildren(Object.assign(document.createElement("p"), { textContent: t }));
+        }).catch(function () {});
+      }
+    }
+  }
+  fetch("/score/api/video-config", { credentials: "same-origin" }).then(function (r) {
+    return r.ok ? r.json() : null;
+  }).then(function (cfg) {
+    if (!cfg || !cfg.slots) return;
+    document.querySelectorAll(".videoframe").forEach(function (frame) { upgrade(frame, cfg); });
+  }).catch(function () {});
+})();
+
 /* ---- smooth anchor scrolling (respects reduced motion) ---- */
 const reduced=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 document.querySelectorAll('a[href^="#"]').forEach(a=>{

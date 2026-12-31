@@ -51,7 +51,7 @@ router = APIRouter()
 
 SCORE_CSP = ("default-src 'none'; script-src 'self' https://challenges.cloudflare.com; "
              "frame-src https://challenges.cloudflare.com; style-src 'self'; connect-src 'self'; "
-             "img-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
+             "img-src 'self' data:; media-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
 
 
 @dataclass(frozen=True)
@@ -591,3 +591,94 @@ async def sample_report(request: Request, template: str = "standard"):
         },
     )
     return _strict(resp)
+
+
+# ---------------- landing video slots (P0 section 5C/5I) ----------------
+# operator-configured via env, mirroring the booking media pattern:
+# SCORE_VIDEO_SLOTS — json object, e.g. {"fraud-awareness": {...}, "service-explainer": {...}}
+# each: {"file": "x.mp4", "poster": "x.jpg", "captions": "x.vtt", "transcript": "x.txt", "duration": 45}
+# absent/invalid config → slots stay honest empty-states; never fake playback.
+
+def _video_slots_config() -> dict:
+    raw = os.environ.get("SCORE_VIDEO_SLOTS", "").strip()
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            return {}
+        out = {}
+        for key, cfgv in data.items():
+            if not isinstance(cfgv, dict) or not isinstance(cfgv.get("file"), str):
+                continue
+            if not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", cfgv["file"]):
+                continue  # path traversal impossible by construction
+            entry = {"file": cfgv["file"]}
+            for opt in ("poster", "captions", "transcript"):
+                if isinstance(cfgv.get(opt), str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", cfgv[opt]):
+                    entry[opt] = cfgv[opt]
+            if isinstance(cfgv.get("duration"), (int, float)) and 0 < cfgv["duration"] < 3600:
+                entry["duration"] = cfgv["duration"]
+            out[re.sub(r"[^a-z0-9-]", "", key)[:40] or "slot"] = entry
+        return out
+    except Exception:
+        return {}
+
+
+_MEDIA_DIR = Path(os.environ.get("SCORE_MEDIA_DIR") or (Path(__file__).resolve().parent / "media"))
+
+
+@router.get("/score/api/video-config")
+async def video_config(request: Request):
+    """Which slots have real media — the client upgrades only those slots to players."""
+    cfg = _cfg_or_none()
+    if cfg is not None and not _host_ok(request, cfg):
+        return JSONResponse({"detail": "Wrong host."}, status_code=400)
+    slots = {}
+    for key, entry in _video_slots_config().items():
+        if not (_MEDIA_DIR / entry["file"]).is_file():
+            continue  # config pointing at missing media degrades to empty-state, honestly
+        slots[key] = {k: v for k, v in entry.items() if k != "file"}
+        slots[key]["url"] = "/score/api/media/" + entry["file"]
+        if entry.get("captions"):
+            slots[key]["captionsUrl"] = "/score/api/media/" + entry["captions"]
+        if entry.get("transcript"):
+            slots[key]["transcriptUrl"] = "/score/api/media/" + entry["transcript"]
+        if entry.get("poster"):
+            slots[key]["posterUrl"] = "/score/api/media/" + entry["poster"]
+    return _strict(JSONResponse({"slots": slots}))
+
+
+@router.get("/score/api/media/{name}")
+async def video_media(request: Request, name: str):
+    """Serve configured media only — the allowlist is the operator config itself,
+    so this endpoint can never be coerced into serving arbitrary files."""
+    cfg = _cfg_or_none()
+    if cfg is not None and not _host_ok(request, cfg):
+        return JSONResponse({"detail": "Wrong host."}, status_code=400)
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", name or ""):
+        raise HTTPException(404)
+    allowed = set()
+    for entry in _video_slots_config().values():
+        allowed.add(entry["file"])
+        for opt in ("poster", "captions", "transcript"):
+            if entry.get(opt):
+                allowed.add(entry[opt])
+    if name not in allowed:
+        raise HTTPException(404)
+    path = _MEDIA_DIR / name
+    if not path.is_file():
+        raise HTTPException(404)
+    suffix = path.suffix.lower()
+    types = {".mp4": "video/mp4", ".webm": "video/webm", ".vtt": "text/vtt",
+             ".txt": "text/plain; charset=utf-8", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+             ".png": "image/png", ".webp": "image/webp"}
+    if suffix not in types:
+        raise HTTPException(404)
+    resp = FileResponse(path, media_type=types[suffix])
+    resp.headers.update({
+        "Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
+        "Content-Security-Policy": SCORE_CSP,
+    })
+    return resp
