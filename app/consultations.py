@@ -97,9 +97,18 @@ def sweep_consultation_reminders(conn) -> int:
                 continue
             if hours_left > horizon or hours_left < 0:
                 continue
-            tpl = conn.execute("SELECT subject,body FROM templates WHERE id=? AND active=1", (int(tid),)).fetchone()
+            tpl = conn.execute("SELECT subject,body,channel FROM templates WHERE id=? AND active=1", (int(tid),)).fetchone()
             if not tpl:
                 break  # template missing/inactive — no further reminders can fire either
+            try:
+                if (tpl["channel"] or "email") != "email":
+                    # send_queue rows are emails — an sms-channel template would go out as a
+                    # blank-subject email. sms reminders need the sms machinery; until then the
+                    # reminder is skipped honestly rather than sent malformed.
+                    conn.execute(f"UPDATE consultations SET {flag}=1, updated_at=? WHERE id=?", (ts, c["id"]))
+                    continue
+            except (KeyError, IndexError):
+                pass  # older fixture schemas without channel column: treat as email
             body = (tpl["body"] or "").replace("{{appointment_time}}", c["appointment_ts"]).replace("{{contact_name}}", c["contact_name"] or "there")
             subject = (tpl["subject"] or "").replace("{{contact_name}}", c["contact_name"] or "there")
             dup = conn.execute(
