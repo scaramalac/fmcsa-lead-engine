@@ -758,39 +758,66 @@ def list_outreach_leads(
     try:
         conn.execute("ATTACH DATABASE ? AS fmcsa", (str(FMCSA_DB_PATH),))
         if nonlegacy_ws:
-            # workspace-scoped pipeline: enrollments joined to the registry, biggest fleets first.
-            # same row shape as the legacy list so the UI renders without translation.
+            # workspace-scoped pipeline — n7-01 fix: union enrollments AND legacy outreach_leads.
+            # legacy leads predate the enrollment architecture but ARE the operating pipeline
+            # (production: the nurture/re-engagement pools live in outreach_leads only) — hiding
+            # them made leads vanish from search and broke count/list agreement with the sidebar.
             try:
                 wid = int(workspace.strip())
             except Exception:
                 return {"rows": [], "total": 0, "page": 1, "page_size": page_size, "pages": 0}
-            ewhere = ["e.workspace_id=?"]
-            eparams: list[Any] = [wid]
+            # uniform filters apply to BOTH sources in the outer query
+            uwhere = ["1=1"]
+            uparams: list[Any] = []
+            if status and status != "all":
+                uwhere.append("u.status=?")
+                uparams.append(status)
+            if campaign:
+                uwhere.append("u.assigned_campaign=?")
+                uparams.append(campaign)
+            if tag:
+                uwhere.append("(u.tags LIKE ? OR u.tags LIKE ? OR u.tags LIKE ? OR u.tags=?)")
+                t = tag.strip().lower()
+                uparams.extend([t+",%", "%,"+t+",%", "%,"+t, t])
             if q:
                 like = f"%{q.strip()}%"
-                ewhere.append("(l.legal_name LIKE ? OR l.dba_name LIKE ? OR l.email_address LIKE ? OR e.dot_number LIKE ?)")
-                eparams.extend([like] * 4)
-            esql_where = " AND ".join(ewhere)
+                uwhere.append("(l.legal_name LIKE ? OR l.dba_name LIKE ? OR l.email_address LIKE ? OR u.dot_number LIKE ?)")
+                uparams.extend([like] * 4)
+            usql_where = " AND ".join(uwhere)
+            union_sql = """
+                SELECT e.dot_number dot_number, e.status status, '' tags, '' assigned_campaign,
+                       NULL next_follow_up, e.enrolled_at updated_at, e.enrolled_at created_at
+                FROM enrollments e WHERE e.workspace_id=?
+                UNION
+                SELECT ol.dot_number, ol.status, coalesce(ol.tags,''), coalesce(ol.assigned_campaign,''),
+                       ol.next_follow_up, ol.updated_at, ol.created_at
+                FROM outreach_leads ol
+                WHERE ol.dot_number NOT IN (SELECT dot_number FROM enrollments WHERE workspace_id=?)
+            """
+            base = f"FROM ({union_sql}) u LEFT JOIN fmcsa.leads l ON l.dot_number=u.dot_number WHERE {usql_where}"
+            base_joined = f"FROM ({union_sql}) u LEFT JOIN fmcsa.leads l ON l.dot_number=u.dot_number LEFT JOIN (SELECT dot_number, sum(case when coalesce(bot_open,0)=0 then coalesce(open_count,0) else 0 end) opens, count(replied_at) replies, count(clicked_at) clicks, count(bounced_at) bounces FROM sent_messages GROUP BY dot_number) sm ON sm.dot_number=u.dot_number WHERE {usql_where}"
             try:
-                total = conn.execute(f"SELECT count(*) FROM enrollments e LEFT JOIN fmcsa.leads l ON l.dot_number=e.dot_number WHERE {esql_where}", eparams).fetchone()[0]
-            except Exception:
-                return {"rows": [], "total": 0, "page": 1, "page_size": page_size, "pages": 0}
+                total = conn.execute(f"SELECT count(*) {base}", [wid, wid] + uparams).fetchone()[0]
+            except Exception as exc:
+                return {"rows": [], "total": 0, "page": 1, "page_size": page_size, "pages": 0, "error": str(exc)}
             page = max(page, 1)
             page_size = min(max(page_size, 10), 500)
-            order = "l.power_units DESC, e.enrolled_at DESC" if sort in (None, "", "trucks") else "e.enrolled_at DESC"
+            order = "l.power_units DESC, u.updated_at DESC" if sort in (None, "", "trucks") else "u.updated_at DESC"
             data = rows(
                 conn,
                 f"""
-                SELECT e.dot_number, e.status, e.enrolled_at updated_at, e.enrolled_at created_at, e.contact_email,
+                SELECT u.dot_number, u.status, u.tags, u.assigned_campaign, u.next_follow_up,
+                       u.updated_at, u.created_at,
                        l.legal_name, l.dba_name, l.company_officer, l.email_address, l.phone, l.cell_phone,
                        l.power_units, l.phy_city, l.phy_state, l.qualifying_date, l.fit_category,
-                       0 eng_opens, 0 eng_replies, 0 eng_clicks, 0 eng_bounces, 0 engagement_score
-                FROM enrollments e LEFT JOIN fmcsa.leads l ON l.dot_number=e.dot_number
-                WHERE {esql_where}
+                       coalesce(sm.opens,0) eng_opens, coalesce(sm.replies,0) eng_replies,
+                       coalesce(sm.clicks,0) eng_clicks, coalesce(sm.bounces,0) eng_bounces,
+                       (coalesce(sm.opens,0)*2 + coalesce(sm.replies,0)*15 + coalesce(sm.clicks,0)*5 - coalesce(sm.bounces,0)*10) engagement_score
+{base_joined}
                 ORDER BY {order}
                 LIMIT ? OFFSET ?
                 """,
-                (*eparams, page_size, (page - 1) * page_size),
+                ([wid, wid] + uparams) + [page_size, (page - 1) * page_size],
             )
             return {"rows": data, "total": total, "page": page, "page_size": page_size, "pages": max((total + page_size - 1) // page_size, 1), "workspace_pipeline": True}
         where = ["1=1"]
