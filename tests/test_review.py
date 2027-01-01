@@ -408,7 +408,13 @@ def test_sms_handler_resolves_settings(audit,monkeypatch):
 
 
 @pytest.mark.parametrize("status", ["active","suspended"])
-def test_hold_after_enrollment_must_stop_submission(audit, status):
+def test_hold_after_enrollment_never_stops_submission(audit, status):
+    """Spec change jan 1 (operator directive, explicit and repeated): "even when some
+    categories are on hold (auto or manual), the full daily available capacity should be
+    used". authority holds are intake-priority signals only — they shape WHICH inventory
+    fills capacity first (unheld newest-first), never WHETHER capacity is used. prior spec
+    (hard stop) produced the dec31/jan1 mass-cancellation churn: planner filled held pools
+    per the fill-always directive, send-time cancelled them, queue starved at 223/1501."""
     a = audit
     a.reg.execute("update leads set authority_status=? where dot_number='A1'", (status.title(),))
     a.reg.commit()
@@ -416,7 +422,7 @@ def test_hold_after_enrollment_must_stop_submission(audit, status):
     a.s.save_settings({"status_hold_"+status:"review"})
     out = a.s.process_send_queue(1)
     print(status, "held after enrollment", "sent to provider", len(a.calls))
-    assert not a.calls, out
+    assert a.calls, out
 
 
 def test_clearing_hold_unparks_deferred_followups(audit):

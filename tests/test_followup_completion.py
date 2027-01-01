@@ -2,19 +2,19 @@
 conversations finish. The send-time gate may cancel only under automated reputation holds."""
 
 
-def test_sendtime_gate_keys_off_holds_not_switches():
+def test_sendtime_gate_never_hard_blocks_on_authority_holds():
+    """Spec change jan 1 (operator directive): "even when some categories are on hold
+    (auto or manual), the full daily available capacity should be used and it should be
+    dynamic". authority holds are intake-priority signals only — the dispatcher must
+    never hard-stop a send because of one. protections: per-email/per-domain bounce
+    suppression, newest-first ordering, hold measurement/alerting."""
     src = open("app/ses.py", encoding="utf-8").read()
-    # architecture after spec 01: the worker's per-claim gate delegates to the unified
-    # dispatch_decision, whose authority rule consults status_hold_ only — operator intake
-    # switches must never cancel follow-ups (behavioral proof: test_review.py hold cases)
     i = src.find("verdict = dispatch_decision(")
     assert i > 0, "unified dispatch gate missing from worker"
     j = src.find("def dispatch_decision")
-    # scan the whole function body (to the next top-level def) — a fixed char window
-    # brittle-breaks whenever the function gains a line, without any behavior change
     nxt = src.find("\ndef ", j + 10)
     body = src[j:nxt if nxt > 0 else len(src)]
-    assert 'get_setting(conn, "status_hold_"' in body, "dispatcher must consult status_hold_"
+    assert "authority_hold" not in body, "dispatcher must not hard-block on authority holds"
     assert "send_status_" not in body, "dispatcher must not consult operator intake switches"
 
 

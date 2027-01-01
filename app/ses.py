@@ -4617,15 +4617,16 @@ def dispatch_decision(conn, recipient: str = "", dot_number: str = "", is_first_
                 return {"allow": False, "rule": "permission_ineligible", "reason": why_perm, "next_eligible": None}
         except Exception:
             pass
-    # 4. authority reputation hold — automated restriction stops bleeding even mid-sequence
-    if dot_number:
-        try:
-            auth_row = conn.execute("SELECT coalesce(authority_status,'') ast FROM fmcsa.leads WHERE dot_number=?", (dot_number,)).fetchone()
-            ast_key = canonical_authority_status((auth_row["ast"] if auth_row is not None else "") or "")
-            if (get_setting(conn, "status_hold_" + ast_key) or "").strip():
-                return {"allow": False, "rule": "authority_hold", "reason": f"authority status {ast_key} under reputation hold", "next_eligible": None}
-        except Exception:
-            pass
+    # 4. authority reputation hold — PRIORITY SIGNAL ONLY, never a hard stop (operator
+    # directive jan 1: "even when some categories are on hold (auto or manual), the full
+    # daily available capacity should be used"). holds shape intake ordering in the
+    # planner (held pools backfill last, newest-first); they never cancel sends.
+    # rationale: (a) follow-up recipients are already proven deliverable by the first
+    # successful send — cancelling them on pool statistics is logically wrong and was
+    # the dec31/jan1 mass-cancellation churn; (b) first-touch protection lives in
+    # per-email/per-domain bounce suppression and newest-first ordering, not pool blocks.
+    # enforcement measurement continues in enforce_status_health for visibility/alerting.
+
     # 4b. scoped operator holds (spec 01.3): hold unsent first touches / hold pending follow-ups —
     # deliberately separate from intake-only targeting switches and the global emergency stop.
     ft_key = "hold_first_touches" if is_first_touch else "hold_followups"
