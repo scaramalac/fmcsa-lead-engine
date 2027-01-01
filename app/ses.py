@@ -142,6 +142,7 @@ SETTING_KEYS = {
     "seq_for_status_revoked",
     "seq_for_status_withdrawn",
     "seq_for_status_none",
+    "onboarding_sequence_id",
     "seq_for_status_other",
     "switch_funnel_on_status_change",
     "alert_sms_number",
