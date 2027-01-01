@@ -1698,7 +1698,13 @@ def test_placement_probe_structure():
     assert "% len(accounts)" in src[j:j + 2000]
     # wired in scheduler
     k = src.find("async def staggered_sender_loop")
-    assert "_probes" in src[k:k + 3800]
+    # adaptation: measure the full function body (to the next top-level async def/def) —
+    # behavioral assertion (probe presence) preserved; fixed windows brittle-break on growth
+    kend = src.find("\nasync def ", k + 10)
+    if kend < 0:
+        kend = src.find("\ndef ", k + 10)
+    seg = src[k:kend if kend > k else len(src)]
+    assert "_probes" in seg
 
 
 def test_engagement_timing_followups():
