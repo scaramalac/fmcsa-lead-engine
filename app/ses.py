@@ -143,6 +143,8 @@ SETTING_KEYS = {
     "seq_for_status_withdrawn",
     "seq_for_status_none",
     "onboarding_sequence_id",
+    "consult_remind24_template_id",
+    "consult_remind1h_template_id",
     "seq_for_status_other",
     "switch_funnel_on_status_change",
     "alert_sms_number",
@@ -8163,6 +8165,17 @@ async def staggered_sender_loop() -> None:
             await asyncio.to_thread(enqueue_due_enrollment_steps, 40)
         except Exception as exc:
             _log_worker_error("enqueue_due_enrollment_steps", exc)
+        try:
+            def _consult_sweep():
+                conn = connect()
+                try:
+                    from app.consultations import sweep_consultation_reminders
+                    return sweep_consultation_reminders(conn)
+                finally:
+                    conn.close()
+            await asyncio.to_thread(_consult_sweep)
+        except Exception as exc:
+            _log_worker_error("consultation_reminder_sweep", exc)
         try:
             await asyncio.to_thread(recover_orphaned_processing)
         except Exception as exc:

@@ -77,6 +77,8 @@ app.include_router(outreach_router)
 app.include_router(ses_router)
 from app.onboarding_api import router as onboarding_router
 app.include_router(onboarding_router)
+from app.consultations import router as consultations_router
+app.include_router(consultations_router)
 try:
     from app.fleetscore.routes import router as score_router
     app.include_router(score_router)
