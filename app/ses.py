@@ -6645,7 +6645,7 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
                         WHERE smh.bounced_at IS NOT NULL AND smh.bounced_at >= clockts('-90 days')
                           AND lower(substr(smh.recipient, instr(smh.recipient,'@')+1)) = lower(substr(l.email_address, instr(l.email_address,'@')+1))) < 2)
                   {quality_sql}
-                ORDER BY {state_order_sql}l.qualifying_date DESC LIMIT ?
+                ORDER BY l.qualifying_date DESC, {state_order_sql}l.dot_number ASC LIMIT ?
                 """,
                 (excl_params + [shared_threshold, budget * 3]) if excl_params else (shared_threshold, budget * 3),
             )
