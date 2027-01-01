@@ -8382,7 +8382,10 @@ def status_change_funnel_sweep() -> int:
             seq = conn.execute("SELECT id FROM sequences WHERE id=? AND active=1", (sid,)).fetchone()
             if not seq:
                 continue
-            conn.execute("UPDATE outreach_leads SET sequence_id=?, current_step=0, updated_at=? WHERE dot_number=?", (sid, ts, dot))
+            # restart the clock: step-1 delay is relative to the SWITCH moment — keeping a
+            # nurture-parked next_follow_up (45d out) would defer a restart funnel's first
+            # touch by weeks after the authority event that triggered it.
+            conn.execute("UPDATE outreach_leads SET sequence_id=?, current_step=0, next_follow_up=?, updated_at=? WHERE dot_number=?", (sid, ts[:10], ts, dot))
             conn.execute("UPDATE send_queue SET status='cancelled',error='funnel switch on status change',updated_at=? WHERE dot_number=? AND status='pending'", (ts, dot))
             conn.execute(
                 "INSERT INTO outreach_events(dot_number,event_type,channel,sequence_id,notes,created_at) VALUES(?,?,?,?,?,?)",
