@@ -5179,7 +5179,7 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                                     _orig = conn.execute("SELECT next_follow_up FROM outreach_leads WHERE dot_number=?", (claim["dot_number"],)).fetchone()
                                     conn.execute(
                                         "INSERT INTO hold_deferrals(hold_key,dot_number,queue_id,original_next_follow_up,created_at) VALUES(?,?,?,?,?)",
-                                        (_ah_key, claim["dot_number"], claim["id"], (_orig["next_follow_up"] if _orig else ""), ts_ar),
+                                        (_ah_key, claim["dot_number"], claim["id"], ((_orig["next_follow_up"] or "") if _orig else ""), ts_ar),
                                     )
                             except Exception as _hd_exc:
                                 print(f"HOLD-DEFERRAL RECORD ERROR: {_hd_exc}", flush=True)
