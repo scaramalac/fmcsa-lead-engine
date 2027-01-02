@@ -8929,10 +8929,18 @@ def postmaster_stats_api(request: Request):
                         probe_data = {}
                 if _time.time() - float(probe_data.get("ts") or 0) > 21600:
                     from app.postmaster import get_refresh_token, _access_token
-                    tok = get_refresh_token(conn)
-                    verdict = "linked"
+                    # any failure anywhere in the probe — decrypt error, empty token,
+                    # missing env, HTTP 400 — means we cannot prove the link is alive,
+                    # so the honest verdict is invalid and the panel must offer re-consent
+                    # (production jan 1: dead token decrypt-raise escaped the inner try,
+                    # the outer swallow kept link_state "linked" forever — false badge).
                     try:
-                        _access_token(tok)
+                        tok = get_refresh_token(conn)
+                        if not tok:
+                            verdict = "invalid"
+                        else:
+                            _access_token(tok)
+                            verdict = "linked"
                     except Exception:
                         verdict = "invalid"
                     probe_data = {"ts": _time.time(), "verdict": verdict}
