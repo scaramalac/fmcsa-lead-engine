@@ -136,12 +136,14 @@ def pull_daily(conn, fire_alert=None) -> dict:
         domain = name.split("/")[-1]
         per_date: dict[str, dict] = {}
         try:
+            # v2 TimeQuery is a union type: dateRanges is an OBJECT wrapping a nested
+            # dateRanges list (not a bare list) — the bare list 400s with
+            # "Proto field is not repeating" (production-verified jan 2).
             result = _post(f"/v2/{name}/domainStats:query", {
-                "parent": name,
                 "metricDefinitions": metric_defs,
-                "timeQuery": {"dateRanges": [{"start": _ymd(start_d), "end": _ymd(end_d)}]},
+                "timeQuery": {"dateRanges": {"dateRanges": [{"start": _ymd(start_d), "end": _ymd(end_d)}]}},
                 "aggregationGranularity": "DAILY",
-                "pageSize": 500,
+                "pageSize": 200,
             })
         except Exception as exc:
             errors.append(f"{domain}: {str(exc)[:80]}")
