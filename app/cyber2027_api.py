@@ -95,8 +95,9 @@ def opt_out_check(conn, biz) -> bool:
         # truck-provider workspace must NOT stop a cybersecurity series — they're
         # different businesses, different conversations, different opt-in contexts.
         deal = conn.execute(
-            "SELECT count(*) c FROM opportunities WHERE dot_number=? AND stage NOT IN ('won','lost') AND workspace_id=?",
-            (dot, int(biz.get("workspace_id") or 0)),
+            "SELECT count(*) c FROM opportunities WHERE dot_number=? AND stage NOT IN ('won','lost') AND coalesce(workspace_id,0)=coalesce(?,0)",
+            # sqlite3.Row has no .get — attribute access only; default to legacy workspace 0
+            (dot, int((biz["workspace_id"] if "workspace_id" in (biz.keys() if hasattr(biz, "keys") else []) else (biz.get("workspace_id") if hasattr(biz, "get") else 0)) or 0)),
         ).fetchone()
         if deal and int(deal["c"] or 0) > 0:
             return True  # active deal — human sales motion owns the relationship

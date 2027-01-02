@@ -109,8 +109,8 @@ def test_bounce_accounting_suppresses_and_excludes_future_dispatch(env):
 
 def test_complaint_suppresses_immediately_and_permanently(env):
     """Complaint: suppressed/blocklisted, queue cancelled, and permission withdrawn (real behavior).
-    Note: current implementation stamps bounced_at/bounce_detail for permanent events (including
-    complaint) but does NOT stamp complained_at; this test pins that actual behavior."""
+    Note: post-audit corrected behavior — complaints stamp complained_at ONLY (never bounced_at),
+    with exact-message attribution falling back to the most recent send to the recipient."""
     seed_send(env)
     conn = env["db"]()
     _attach_fmcsa(conn, env)
@@ -137,9 +137,8 @@ def test_complaint_suppresses_immediately_and_permanently(env):
 
     assert out["notification_type"] == "Complaint"
     assert out["permanent"] is True
-    assert sm["bounced_at"] is not None
-    assert sm["bounce_detail"] == ""  # complaint path has no bounce diagnostic
-    assert sm["complained_at"] is None  # real current behavior (gap noted in PR)
+    assert sm["bounced_at"] is None  # audit-corrected: complaints never touch bounce counters
+    assert sm["complained_at"] is not None  # audit-corrected: complaint counter stamped
     assert lead["status"] == "do_not_contact"
     assert q["status"] == "cancelled"
     assert "SES Complaint" in (q["error"] or "")

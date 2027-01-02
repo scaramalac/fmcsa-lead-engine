@@ -107,15 +107,45 @@ def upsert(conn: sqlite3.Connection, rows: list[dict]) -> int:
         email = (row.get("email_address") or "").strip()
         phone = (row.get("phone") or "").strip()
         cell = (row.get("cell_phone") or "").strip()
+        # independent-audit P0.4 data preservation: never INSERT OR REPLACE — that rewrites the
+        # whole row and NULLs every evidence column this import lane does not own
+        # (authority_status, usdot_status, authority_type, fit_category from the flatbed
+        # classifier, cargo_types). upsert: insert new rows wholesale, but on conflict update
+        # ONLY census-fact columns this lane actually has evidence for.
         conn.execute(
             """
-            INSERT OR REPLACE INTO leads(
+            INSERT INTO leads(
               dot_number, docket_number, legal_name, dba_name, company_officer,
               email_address, phone, cell_phone, power_units, truck_units, total_drivers,
               classdef, carrier_operation, phy_street, phy_city, phy_state, phy_zip, phy_country,
               add_date, mcs150_date, cargo_types, fit_category, has_email, has_phone, has_cell,
               contact_score, last_synced_at
             ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(dot_number) DO UPDATE SET
+              docket_number=excluded.docket_number,
+              legal_name=excluded.legal_name,
+              dba_name=excluded.dba_name,
+              company_officer=excluded.company_officer,
+              email_address=excluded.email_address,
+              phone=excluded.phone,
+              cell_phone=excluded.cell_phone,
+              power_units=excluded.power_units,
+              truck_units=excluded.truck_units,
+              total_drivers=excluded.total_drivers,
+              classdef=excluded.classdef,
+              carrier_operation=excluded.carrier_operation,
+              phy_street=excluded.phy_street,
+              phy_city=excluded.phy_city,
+              phy_state=excluded.phy_state,
+              phy_zip=excluded.phy_zip,
+              phy_country=excluded.phy_country,
+              add_date=excluded.add_date,
+              mcs150_date=excluded.mcs150_date,
+              has_email=excluded.has_email,
+              has_phone=excluded.has_phone,
+              has_cell=excluded.has_cell,
+              contact_score=excluded.contact_score,
+              last_synced_at=excluded.last_synced_at
             """,
             (
                 dot,

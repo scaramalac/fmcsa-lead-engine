@@ -118,8 +118,9 @@ def test_daily_send_budget_warmup_effective_cap_used(monkeypatch):
         # day 5 from 2026-01-10 => 8 + 5*4 = 28
         clock.clock_override = datetime(2026, 1, 15, 12, 0, 0)
         assert ses.daily_send_budget(conn, {"daily_limit": "9999"}) == 28
-        # mid-day / next UTC day ramp increases cap without double-counting (cap only)
-        clock.clock_override = datetime(2026, 1, 16, 5, 0, 0)
+        # audit-corrected contract: the ramp advances at the CHICAGO day boundary, not UTC.
+        # 2026-01-16 07:00Z = 01:00 CST Jan 16 — business day 6 => cap 32.
+        clock.clock_override = datetime(2026, 1, 16, 7, 0, 0)
         assert ses.daily_send_budget(conn, {"daily_limit": "9999"}) == 32
     finally:
         clock.clock_override = old

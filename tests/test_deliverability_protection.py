@@ -261,10 +261,12 @@ def test_bounce_classification_routes_correctly(env):
     assert r_comp["permanent"] is True
     comp_lead = conn.execute("SELECT status FROM outreach_leads WHERE dot_number='DC'").fetchone()
     comp_q = conn.execute("SELECT status FROM send_queue WHERE dot_number='DC'").fetchone()
-    comp_msg = conn.execute("SELECT bounced_at FROM sent_messages WHERE dot_number='DC'").fetchone()
+    comp_msg = conn.execute("SELECT bounced_at, complained_at FROM sent_messages WHERE dot_number='DC'").fetchone()
     assert comp_lead["status"] == "do_not_contact"
     assert comp_q["status"] == "cancelled"
-    assert comp_msg["bounced_at"] is not None
+    # audit-corrected: complaints stamp complained_at, never the bounce counter
+    assert comp_msg["bounced_at"] is None
+    assert comp_msg["complained_at"] is not None
     assert ses.is_blocked(conn, "comp@example.test") is True
     perm = conn.execute("SELECT status, source FROM recipient_permissions WHERE contact='comp@example.test'").fetchone()
     assert perm is not None and perm["status"] == "withdrawn"

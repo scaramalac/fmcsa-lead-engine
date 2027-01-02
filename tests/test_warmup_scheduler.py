@@ -114,7 +114,9 @@ def test_warmup_cap_interacts_with_minute_pacing_budget(tmp_path, monkeypatch):
 
 
 def test_ramp_progression_across_day_boundaries_updates_cap_and_usage_window(tmp_path, monkeypatch):
-    """Ramp day uses UTC date; usage/capacity window uses Chicago business-day bounds."""
+    """Audit-corrected contract: the ramp day-count follows the America/Chicago BUSINESS day —
+    cap and usage windows advance together at the Chicago midnight boundary. (previously the
+    ramp used UTC date, creating a 6-hour mismatch window where caps grew early.)"""
     odb, _ = _env(tmp_path, monkeypatch)
     old = clock.clock_override
     try:
@@ -131,18 +133,17 @@ def test_ramp_progression_across_day_boundaries_updates_cap_and_usage_window(tmp
         assert ses.daily_send_budget(conn, {"daily_limit": "9999"}) == 28
         assert ses.pick_sender_account(conn, {"daily_limit": "9999"}) is None  # exactly at cap
 
-        # 2026-01-16 05:59:59Z: UTC date has advanced => ramp is day 6 (cap 32),
-        # but it is still Jan 15 in Chicago so usage window/capacity-used remain the same.
+        # 2026-01-16 05:59:59Z is 2026-01-15 23:59:59 CST — still the Jan 15 business day:
+        # under the business-day ramp contract the cap has NOT advanced yet (still day 5, 28),
+        # usage window unchanged — the sender remains exactly at cap and is not selectable.
         clock.clock_override = datetime(2026, 1, 16, 5, 59, 59)
-        cap_day6_utc = ses.effective_daily_cap({"daily_limit": 100, "warmup_enabled": 1, "ramp_start": "2026-01-10", "created_at": "2026-01-01"})
-        assert cap_day6_utc == 32
-        assert ses.account_sent_today(conn, 1) == 28  # still same Chicago business day
-        # cap grew (32) but usage is still 28 from same local day => sender is selectable again.
-        picked_mid = ses.pick_sender_account(conn, {"daily_limit": "9999"})
-        assert picked_mid is not None and int(picked_mid["id"]) == 1
+        cap_still_day5 = ses.effective_daily_cap({"daily_limit": 100, "warmup_enabled": 1, "ramp_start": "2026-01-10", "created_at": "2026-01-01"})
+        assert cap_still_day5 == 28
+        assert ses.account_sent_today(conn, 1) == 28
+        assert ses.pick_sender_account(conn, {"daily_limit": "9999"}) is None
 
-        # 2026-01-16 06:00:00Z is 2026-01-16 00:00:00 CST => new Chicago business day.
-        # Ramp remains day 6 by UTC date; usage window resets.
+        # 2026-01-16 06:00:00Z is 2026-01-16 00:00:00 CST => new Chicago business day:
+        # ramp advances to day 6 (cap 32) AND usage resets — the two windows move together.
         clock.clock_override = datetime(2026, 1, 16, 6, 0, 0)
         cap_day6 = ses.effective_daily_cap({"daily_limit": 100, "warmup_enabled": 1, "ramp_start": "2026-01-10", "created_at": "2026-01-01"})
         assert cap_day6 == 32

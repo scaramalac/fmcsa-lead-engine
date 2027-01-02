@@ -777,6 +777,31 @@ def run_ingest(months: int = 9, refresh: bool = False, include_authority_only: b
         log(f"FTS index rebuilt in {time.time()-t0:.0f}s")
     except Exception as exc:
         log(f"WARNING: FTS rebuild failed: {exc}")
+    # independent-audit P0.4 data preservation: the build-and-replace design must not ERASE
+    # carriers the refresh simply did not see (absent from this census export, filtered by
+    # scope, or dropped by a partial download). carriers are evidence — merge-forward every
+    # pre-existing row the new build does not contain before the replace.
+    preserved = 0
+    try:
+        if DB_PATH.exists():
+            try:
+                conn.execute("DETACH DATABASE olddb")
+            except Exception:
+                pass
+            conn.execute("ATTACH DATABASE ? AS olddb", (str(DB_PATH),))
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO leads SELECT * FROM olddb.leads WHERE dot_number NOT IN (SELECT dot_number FROM leads)"
+            )
+            preserved = cur.rowcount or 0
+            try:
+                conn.execute("DETACH DATABASE olddb")
+            except Exception:
+                pass
+            conn.commit()
+            if preserved:
+                log(f"Preserved {preserved:,} pre-existing carriers absent from this refresh")
+    except Exception as exc:
+        log(f"WARNING: cohort preservation failed: {exc}")
     conn.close()
     os.replace(BUILD_DB_PATH, DB_PATH)
     log(f"Wrote {written:,} leads to {DB_PATH}")

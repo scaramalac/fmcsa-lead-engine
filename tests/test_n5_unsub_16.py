@@ -32,8 +32,9 @@ def test_rfc8058_one_click_post_suppresses_and_blocks_future_sends(env):
     assert ok is False
     dec = u["s"].dispatch_decision(u["db"], recipient=u["recipient"], dot_number=u["dot"], is_first_touch=True, campaign_id=101)
     assert dec["allow"] is False
-    # campaign_id with no campaign/link row currently resolves to workspace_unknown (fail-closed) before suppression
-    assert dec["rule"] in ("recipient_suppressed", "permission_ineligible", "workspace_unknown")
+    # audit-corrected: a nonexistent campaign id is its own fail-closed refusal (campaign_missing);
+    # suppression remains refusal either way — the recipient is never sent regardless of rule order.
+    assert dec["rule"] in ("recipient_suppressed", "permission_ineligible", "campaign_missing")
     dec_no_campaign = u["s"].dispatch_decision(u["db"], recipient=u["recipient"], dot_number=u["dot"], is_first_touch=True, campaign_id=None)
     assert dec_no_campaign["allow"] is False
     assert dec_no_campaign["rule"] in ("recipient_suppressed", "permission_ineligible")
@@ -103,8 +104,9 @@ def test_global_blocklist_precedence_blocks_other_workspace_dispatch(env):
     for campaign_id in (101, 202):
         dec = s.dispatch_decision(db, recipient=recipient, dot_number="D9", is_first_touch=True, campaign_id=campaign_id)
         assert dec["allow"] is False
-        # unknown campaign/workspace linkage fails closed before suppression check
-        assert dec["rule"] == "workspace_unknown"
+        # audit-corrected: a nonexistent campaign id fails closed as campaign_missing;
+        # the suppressed recipient is refused on every campaign path regardless.
+        assert dec["rule"] == "campaign_missing"
     dec = s.dispatch_decision(db, recipient=recipient, dot_number="D9", is_first_touch=True, campaign_id=None)
     assert dec["allow"] is False
     assert dec["rule"] == "recipient_suppressed"

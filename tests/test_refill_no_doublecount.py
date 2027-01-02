@@ -31,5 +31,8 @@ def test_morning_intake_does_not_zero_afternoon_refill(env):
     # target = min(1051, 2537, 2000) = 1051. BEFORE the fix, remaining = 1051-1500 -> 0.
     out = s.dynamic_intake_target(conn, settings, 3230, 5)
     assert out["spare"] == 1051, f"spare math: {out}"
-    assert out["target"] == 1051, f"target must equal spare, never zeroed by morning intake: {out}"
+    # audit-aligned contract: the capacity spare must NEVER be zeroed by morning intake (the
+    # dec31 defect) — but the operator's explicit daily intake cap IS consumption-aware:
+    # 2000 cap minus 1500 admitted leaves 500, binding below the 1051 spare.
+    assert out["target"] == 500, f"target must be min(spare, operator remaining), never zeroed by morning intake: {out}"
     conn.close()

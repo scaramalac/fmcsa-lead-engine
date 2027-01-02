@@ -81,7 +81,10 @@ def test_empty_queue_lifts_weekly_cap_spec_transition(env):
     assert r["empty_queue_override"] is True
     # fixture operator cap is 100 — target binds at min(spare, operator_cap), proving the
     # weekly ceiling no longer constrains (it would have forced 0)
-    assert r["target"] == min(r["spare"], 100), f"empty queue must lift ceiling to spare: {r}"
+    # audit-aligned contract: with no explicit auto_queue_daily setting there is no operator
+    # ceiling at all (the implicit default was an artifact); the empty-queue override lifts the
+    # weekly sustainability ceiling so the target is the full spare capacity.
+    assert r["target"] == r["spare"], f"empty queue must lift ceiling to spare: {r}"
     assert r["target"] > 0
     conn.close()
 

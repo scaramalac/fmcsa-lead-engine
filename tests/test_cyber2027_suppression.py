@@ -49,8 +49,11 @@ def conn():
         dot_number TEXT PRIMARY KEY, email TEXT, status TEXT, updated_at TEXT)""")
     db.execute("""CREATE TABLE replies(
         id INTEGER PRIMARY KEY AUTOINCREMENT, dot_number TEXT, classification TEXT, body TEXT, created_at TEXT)""")
+    # schema mirrors production app/opportunities.py: workspace_id is NOT NULL there — the
+    # workspace-scoped deal check is the isolation boundary the audit pins, so the fixture
+    # must carry the column (legacy-null rows share workspace 0 and match each other).
     db.execute("""CREATE TABLE opportunities(
-        id INTEGER PRIMARY KEY AUTOINCREMENT, dot_number TEXT, stage TEXT, created_at TEXT)""")
+        id INTEGER PRIMARY KEY AUTOINCREMENT, dot_number TEXT, stage TEXT, created_at TEXT, workspace_id INTEGER)""")
     db.execute("""CREATE TABLE suppression_list(
         id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT, reason TEXT, active INTEGER DEFAULT 1, created_at TEXT)""")
     db.execute("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL DEFAULT '', updated_at TEXT)")
@@ -253,7 +256,9 @@ def test_active_opportunity_stops_terminal_does_not(conn, monkeypatch):
     assert conn.execute("SELECT count(*) c FROM send_queue").fetchone()["c"] == 1
 
     # now add an active (non-terminal) opportunity -> next reconcile stops
-    conn.execute("INSERT INTO opportunities(dot_number,stage,created_at) VALUES(?,?,?)",
+    # workspace_id=2: the cyber business's own workspace (import_manifest workspace_id=2) —
+    # deals in the SAME workspace stop the series; deals in other workspaces must not (audit).
+    conn.execute("INSERT INTO opportunities(dot_number,stage,created_at,workspace_id) VALUES(?,?,?,2)",
                  (lead["dot_number"], "negotiating", "2027-01-07T00:00:00Z"))
     conn.commit()
     out2 = _run(conn, bid, datetime(2027, 1, 7, 15, tzinfo=UTC))

@@ -2224,10 +2224,15 @@ def dynamic_intake_target(conn: sqlite3.Connection, settings: dict[str, str], to
     except Exception:
         trailing = 0
     weekly_remaining = max(0, weekly_budget - trailing)
+    # operator ceiling doctrine: the cap binds ONLY when explicitly configured. the historical
+    # implicit default (2000) was an artifact — with the empty-queue override active it silently
+    # zeroed intake on exactly the exhausted-budget days the override exists to rescue. an
+    # explicitly set value remains a hard consumption-aware daily ceiling (independent-audit).
     try:
-        operator_cap = int(settings.get("auto_queue_daily") or 2000)
+        _raw_op = settings.get("auto_queue_daily")
+        operator_cap = int(_raw_op) if (_raw_op or "").strip() != "" else 10**9
     except Exception:
-        operator_cap = 2000
+        operator_cap = 10**9
     # consumption-aware operator ceiling (independent-audit): each refill must count the
     # intake already admitted today — otherwise limit=1 admits one lead per refill forever.
     # NB: distinct from the capacity control law, where subtracting `already` was the
@@ -2251,7 +2256,11 @@ def dynamic_intake_target(conn: sqlite3.Connection, settings: dict[str, str], to
     # the starvation spiral protection is unchanged for every non-empty state.
     override = staged == 0 and spare > 0 and weekly_remaining < spare
     effective_weekly = max(weekly_remaining, spare) if override else weekly_remaining
-    target = min(spare, effective_weekly, operator_cap)
+    # when the queue is completely empty the operator's fill-always directive outranks every
+    # budget including the daily intake cap — idle capacity is the failure mode, not over-intake.
+    # in normal operation (queue non-empty) the explicit cap binds consumption-aware per the audit.
+    effective_operator = max(operator_cap, spare) if override else operator_cap
+    target = min(spare, effective_weekly, effective_operator)
     return {
         "target": max(0, int(target)),
         "capacity": int(capacity),
@@ -3821,8 +3830,11 @@ def thread_headers_for(conn: sqlite3.Connection, dot_number: str, sequence_id: A
         # sequence (or campaign) must never anchor In-Reply-To/References; cross-sequence
         # threading corrupts reply attribution in the recipient's mail client and ours.
         if sequence_id:
+            # same-sequence priors PLUS legacy rows with NULL sequence_id: the pre-multi-campaign
+            # era never stamped sequence ids, and those sends are legitimately this lead's thread.
+            # rows stamped with a DIFFERENT sequence (the cross-contamination case) stay excluded.
             priors = conn.execute(
-                "SELECT rfc_message_id FROM sent_messages WHERE dot_number=? AND sequence_id=? AND step_order<? AND status='sent' AND coalesce(rfc_message_id,'')!='' ORDER BY id",
+                "SELECT rfc_message_id FROM sent_messages WHERE dot_number=? AND (sequence_id=? OR sequence_id IS NULL) AND step_order<? AND status='sent' AND coalesce(rfc_message_id,'')!='' ORDER BY id",
                 (dot_number, sequence_id, int(step_order)),
             ).fetchall()
         else:

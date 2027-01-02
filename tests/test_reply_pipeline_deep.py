@@ -1075,14 +1075,16 @@ def test_thread_headers_later_steps_reference_priors_only(mem_conn):
     _mem_sent(mem_conn, 5, "D1", 3, "sent", "<step3@x.test>")      # same step: excluded for step 3
     _mem_sent(mem_conn, 6, "D2", 1, "sent", "<other-dot@x.test>")  # other dot: excluded
 
-    headers, _ = ses.thread_headers_for(mem_conn, "D1", 7, 3, "sender@truck.example")
+    headers, _ = ses.thread_headers_for(mem_conn, "D1", 1, 3, "sender@truck.example")
     assert headers["In-Reply-To"] == "<step1@x.test>", "In-Reply-To is the FIRST prior, not latest"
     assert headers["References"] == "<step1@x.test> <step2@x.test>"
 
-    # sequence_id does not scope the lookup — refs are stable per dot
+    # audit-corrected contract: sequence_id DOES scope the lookup — a different sequence must
+    # never anchor the thread (cross-sequence threading corrupts reply attribution). rows with
+    # NULL sequence_id are legacy-era sends and still thread; stamped foreign sequences don't.
     headers2, _ = ses.thread_headers_for(mem_conn, "D1", 12345, 3, "sender@truck.example")
-    assert headers2["In-Reply-To"] == headers["In-Reply-To"]
-    assert headers2["References"] == headers["References"]
+    assert "In-Reply-To" not in headers2
+    assert "References" not in headers2
 
 
 def test_thread_headers_message_id_unique_and_domain_fallback(mem_conn):

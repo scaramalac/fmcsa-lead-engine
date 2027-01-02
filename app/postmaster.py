@@ -6,7 +6,9 @@ import os
 import urllib.parse
 import urllib.request
 
-API_BASE = "https://gmailpostmastertools.googleapis.com/v1"
+# host-only base: every call path below carries its own /v2 prefix. the old "/v1" suffix
+# produced /v1/v2/domains — every postmaster call 404'd since the v2 migration.
+API_BASE = "https://gmailpostmastertools.googleapis.com"
 SCOPE = "https://www.googleapis.com/auth/postmaster.traffic.readonly https://www.googleapis.com/auth/postmaster.domain"
 
 
@@ -183,7 +185,10 @@ def pull_daily(conn, fire_alert=None) -> dict:
     if fire_alert:
         try:
             from app.ses import ses_settings as _ses_settings
-            badrep = [r["domain"] for r in conn.execute(
+            # row access by index: this connection has no row_factory guarantee — the old
+            # r["domain"] raised "tuple indices must be integers", silently killing every
+            # daily pull at the final step (after the rows were already written).
+            badrep = [r[0] for r in conn.execute(
                 "SELECT domain, reputation FROM postmaster_stats WHERE reputation IN ('LOW','BAD','FAIL','FAILING') AND date >= date('now','-2 days') GROUP BY domain"
             ).fetchall()]
             if badrep:
