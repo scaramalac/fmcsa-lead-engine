@@ -3063,12 +3063,6 @@ async function populateTagFilter() {
   } catch {}
 }
 
-function wireCrmEvents() {
-  document.querySelectorAll('.nav-tab').forEach(btn => btn.addEventListener('click', () => {
-    if (btn.dataset.section) openSection(btn.dataset.section);
-    else switchView(btn.dataset.view);
-  }));
-
 async function loadPostmaster() {
   const box = $('postmasterBox');
   if (!box) return;
@@ -3092,9 +3086,12 @@ async function loadPostmaster() {
     box.innerHTML = '<p class="help-text">Could not load Postmaster stats.</p>';
   }
 }
-// loadPostmaster is (accidentally) nested inside wireCrmEvents — expose it so the
-// settings/sending view loader can reach it without restructuring the wiring block.
-window.loadPostmaster = loadPostmaster;
+
+function wireCrmEvents() {
+  document.querySelectorAll('.nav-tab').forEach(btn => btn.addEventListener('click', () => {
+    if (btn.dataset.section) openSection(btn.dataset.section);
+    else switchView(btn.dataset.view);
+  }));
 
   // outside-click closer for the mobile drawer; must ignore taps on BOTH menu
   // buttons or the drawer opens and closes within the same tap.
