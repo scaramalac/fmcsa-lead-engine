@@ -91,8 +91,12 @@ def opt_out_check(conn, biz) -> bool:
     except Exception:
         pass
     try:
+        # workspace-scoped deal check (independent-audit P0): an open deal in the
+        # truck-provider workspace must NOT stop a cybersecurity series — they're
+        # different businesses, different conversations, different opt-in contexts.
         deal = conn.execute(
-            "SELECT count(*) c FROM opportunities WHERE dot_number=? AND stage NOT IN ('won','lost')", (dot,)
+            "SELECT count(*) c FROM opportunities WHERE dot_number=? AND stage NOT IN ('won','lost') AND workspace_id=?",
+            (dot, int(biz.get("workspace_id") or 0)),
         ).fetchone()
         if deal and int(deal["c"] or 0) > 0:
             return True  # active deal — human sales motion owns the relationship
@@ -113,14 +117,29 @@ def real_enqueue(conn, row: dict[str, Any]) -> bool:
         return False  # no verified sender for this workspace — hold everything
     ts = datetime.now(UTC).isoformat()
     from app.ses import campaign_id_for_workspace
+    # step ordinal persisted at enqueue (independent-audit P0): the send path classifies
+    # first-touch vs follow-up from step_order, and the audited code stored 0 for both
+    # intro-3 and newsletter-1 — every cyber email was misclassified as a first touch.
+    # ordinals: intros 1-4 = steps 1-4, newsletters 1-12 = steps 5-16.
+    step_order = 0
+    try:
+        lid = str(row["logical_id"] or "")
+        kindpart = lid.rsplit(":", 1)[-1]  # e.g. "i3" / "n1"
+        kind, n = kindpart[0], int(kindpart[1:])
+        if kind == "i":
+            step_order = n
+        elif kind == "n":
+            step_order = 4 + n
+    except Exception:
+        step_order = 0
     cur = conn.execute(
-        """INSERT INTO send_queue(dot_number,recipient,subject,body,status,scheduled_at,attempts,error,created_at,updated_at,logical_id,sender_account_id,cyber2027_series_id,campaign_id)
-           SELECT ?,?,?,?,'pending',?,0,'',?,?,?,?,?,?
+        """INSERT INTO send_queue(dot_number,recipient,subject,body,status,scheduled_at,attempts,error,created_at,updated_at,logical_id,sender_account_id,cyber2027_series_id,campaign_id,step_order)
+           SELECT ?,?,?,?,'pending',?,0,'',?,?,?,?,?,?,?
            WHERE NOT EXISTS (SELECT 1 FROM send_queue sq WHERE sq.logical_id=? AND sq.status IN ('pending','processing','uncertain','sent'))
              AND NOT EXISTS (SELECT 1 FROM send_attempts sa WHERE sa.logical_id=? AND sa.outcome='accepted')""",
         (row["dot_number"], row["recipient"], row["subject"], row["body"], ts, ts, ts, row["logical_id"],
          int(acct["id"] if isinstance(acct, sqlite3.Row) else acct[0]), row["series_id"],
-         campaign_id_for_workspace(conn, wsid), row["logical_id"], row["logical_id"]),
+         campaign_id_for_workspace(conn, wsid), step_order, row["logical_id"], row["logical_id"]),
     )
     conn.commit()
     return cur.rowcount > 0

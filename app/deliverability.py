@@ -69,7 +69,11 @@ def check_domain_auth(domain: str) -> dict:
         res["spf"] = "missing"
     for txt in dns_txt("_dmarc." + domain):
         if txt.startswith("v=DMARC1"):
-            res["dmarc"] = "pass"
+            # independent-audit: a record merely STARTING with v=DMARC1 is not a valid policy —
+            # "p=invalid" (or missing p entirely) passed as healthy. validate the policy tag.
+            import re as _re
+            pm = _re.search(r"(?:^|;)\s*p\s*=\s*(none|quarantine|reject)", txt, _re.I)
+            res["dmarc"] = "pass" if pm else "invalid"
     if res["dmarc"] is None:
         res["dmarc"] = "missing"
     real_tokens = ses_dkim_tokens(domain)
@@ -159,7 +163,7 @@ def ab_stats(conn) -> list[dict]:
     rows = conn.execute("""
         SELECT template_id, subject, COUNT(*) sends,
           SUM(CASE WHEN opened_at IS NOT NULL THEN 1 ELSE 0 END) opens,
-          SUM(CASE WHEN replied_at IS NOT NULL AND bot_open IS NULL THEN 1 ELSE 0 END) replies,
+          SUM(CASE WHEN replied_at IS NOT NULL AND coalesce(bot_open,0)=0 THEN 1 ELSE 0 END) replies,
           SUM(CASE WHEN bounced_at IS NOT NULL THEN 1 ELSE 0 END) bounces
         FROM sent_messages GROUP BY template_id, subject ORDER BY sends DESC
     """).fetchall()

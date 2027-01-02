@@ -49,6 +49,7 @@ def _fmcsa_path_str() -> str:
 router = APIRouter()
 
 SETTING_KEYS = {
+    "cyber_cta_origin", "cyber_cta_enabled",
     "region",
     "sender_name",
     "sender_email",
@@ -2124,7 +2125,12 @@ def effective_daily_cap(account: dict[str, Any]) -> int:
     start = (account["ramp_start"] or account["created_at"] or "")[:10]
     try:
         from app.clock import now_utc
-        days = (now_utc().date() - date.fromisoformat(start)).days
+        # independent-audit: the ramp day-count must follow the America/Chicago BUSINESS day —
+        # a naive-UTC date diff ramped senders 5-7 hours early (and a full day early in the
+        # last UTC evening hours), exceeding warmup ceilings before the business day turned.
+        from zoneinfo import ZoneInfo
+        today_ct = now_utc().replace(tzinfo=timezone.utc).astimezone(ZoneInfo("America/Chicago")).date()
+        days = (today_ct - date.fromisoformat(start)).days
     except Exception:
         days = 0
     return min(limit, 8 + max(0, days) * 4)
@@ -2165,7 +2171,8 @@ def dynamic_intake_target(conn: sqlite3.Connection, settings: dict[str, str], to
         sent_today = 0
     try:
         staged = int(conn.execute(
-            "SELECT count(*) FROM send_queue WHERE status IN ('pending','processing')"
+            "SELECT count(*) FROM send_queue WHERE status IN ('pending','processing') AND coalesce(scheduled_at,'') <= ?",
+            (today + "T23:59:59Z",),
         ).fetchone()[0] or 0)
     except Exception:
         staged = 0
@@ -2221,6 +2228,19 @@ def dynamic_intake_target(conn: sqlite3.Connection, settings: dict[str, str], to
         operator_cap = int(settings.get("auto_queue_daily") or 2000)
     except Exception:
         operator_cap = 2000
+    # consumption-aware operator ceiling (independent-audit): each refill must count the
+    # intake already admitted today — otherwise limit=1 admits one lead per refill forever.
+    # NB: distinct from the capacity control law, where subtracting `already` was the
+    # dec31 double-count defect; the operator ceiling is a plain daily admissions counter.
+    try:
+        today_str = date.today().isoformat()
+        intake_today = int(conn.execute(
+            "SELECT count(*) FROM outreach_events WHERE event_type='auto_queued' AND substr(created_at,1,10)=?",
+            (today_str,),
+        ).fetchone()[0] or 0)
+    except Exception:
+        intake_today = 0
+    operator_cap = max(0, operator_cap - intake_today)
     # empty-queue override (operator directive dec 31, reaffirmed: "the full daily
     # available capacity should be used"): when the dispatch queue is fully drained,
     # capacity is idling NOW — a certain loss — while the weekly budget only protects
@@ -2320,6 +2340,17 @@ def intraday_pace_state(conn: sqlite3.Connection, settings: dict[str, str]) -> d
     if cur_min <= start_min or cur_min >= end_min:
         return {"deficit": 0.0, "scale": 1.0}
     cap = sum(effective_daily_cap(dict(a)) for a in accounts)
+    try:
+        # zero global operator budget = zero authorized capacity (independent-audit: a zero
+        # global limit still produced a 4x catch-up scale and a phantom deficit) — pacing
+        # exists to distribute real capacity, never to invent it.
+        _glimit = parse_daily_limit(settings.get("daily_limit"))
+        if cap > 0 and _glimit > 0:
+            cap = min(cap, _glimit)
+        elif _glimit <= 0 and (settings.get("daily_limit") or "").strip() != "":
+            cap = 0
+    except Exception:
+        pass
     if cap <= 0:
         return {"deficit": 0.0, "scale": 1.0}
     try:
@@ -5015,7 +5046,13 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     if _lead is None:
                         _cancel = "registry record missing — unverifiable"
                     else:
-                        _dec = _c27.evaluate_eligibility(_lead)
+                        # warmup_active=None: the intake band (10-14 warmup / 15+ standard) is a
+                        # point-in-time FUNNEL policy, not a continuing-eligibility invariant.
+                        # a 12-truck carrier admitted during warmup must finish its series even
+                        # after warmup ends — re-applying the band here cancelled exactly those
+                        # carriers (independent-audit case). authority loss, opt-outs, replies
+                        # and deals still stop the series above.
+                        _dec = _c27.evaluate_eligibility(_lead, warmup_active=None)
                         if _dec["verdict"] != "eligible":
                             _cancel = "eligibility lost since enqueue: " + (_dec["reasons"][0] if _dec["reasons"] else "?")[:150]
                 if _cancel:
@@ -6558,7 +6595,9 @@ def auto_queue_leads(trigger: str = "scheduled") -> int:
         # system sends at full daily capacity — follow-ups reserve first, intake backfills
         # the rest, rolling weekly budget prevents future starvation.
         _fill = dynamic_intake_target(conn, settings, total_cap, steps_depth)
-        target = max(1, _fill["target"])
+        # no max(1) floor (independent-audit): an explicit zero — operator-disabled intake or
+        # genuinely exhausted capacity — must mean ZERO admissions, not one.
+        target = max(0, _fill["target"])
         today = date.today().isoformat()
         already = int(conn.execute("SELECT count(*) FROM outreach_events WHERE event_type='auto_queued' AND substr(created_at,1,10)=?", (today,)).fetchone()[0] or 0)
         # dec31 production defect: never subtract `already` from the dynamic target.

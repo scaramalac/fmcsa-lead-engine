@@ -1001,17 +1001,45 @@ def reconcile_all(conn: sqlite3.Connection, now: datetime, enqueue_fn=None,
                   eligibility_lookup=None, opt_out_check=None, limit: int = 200,
                   workspace_id: int | None = None) -> list[dict[str, Any]]:
     ensure_cyber2027_schema(conn)
+    # round-robin keyset cursor (independent-audit P0): a bare LIMIT re-reads the same
+    # first rows every pass — series that never advance starve every later business
+    # forever. the cursor persists per-workspace in settings, walks forward by series id,
+    # and wraps when the page comes back short. every business is reached within
+    # ceil(total/limit) passes regardless of how stuck the head of the table is.
+    cur_key = "cyber2027_reconcile_cursor_ws%s" % (workspace_id if workspace_id is not None else "all")
+    try:
+        row = conn.execute("SELECT value FROM settings WHERE key=?", (cur_key,)).fetchone()
+        cursor = int((row["value"] if hasattr(row, "keys") else row[0]) or 0) if row else 0
+    except Exception:
+        cursor = 0
     sql = """SELECT s.*, b.id as bid, b.workspace_id, b.dot_number, b.legal_name, b.email, b.arm,
                   b.permission_evidence, b.status as bstatus, b.subject_overrides
            FROM cyber2027_series s JOIN cyber2027_business b ON b.id=s.business_id
-           WHERE s.phase IN ('intro','newsletter') AND b.status='active'"""
-    params: list[Any] = []
+           WHERE s.phase IN ('intro','newsletter') AND b.status='active' AND s.id > ?"""
+    params: list[Any] = [cursor]
     if workspace_id is not None:
         sql += " AND b.workspace_id=?"
         params.append(int(workspace_id))
-    sql += " LIMIT ?"
+    sql += " ORDER BY s.id LIMIT ?"
     params.append(limit)
     rows = conn.execute(sql, params).fetchall()
+    if rows:
+        try:
+            last_id = max(int(r["id"]) for r in rows)
+            wrapped = len(rows) < limit
+            conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES (?,?,?)",
+                         (cur_key, "0" if wrapped else str(last_id), datetime.utcnow().isoformat()))
+            conn.commit()
+        except Exception:
+            pass
+    else:
+        # nothing beyond the cursor — wrap to the beginning so the next pass starts over
+        try:
+            conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES (?,?,?)",
+                         (cur_key, "0", datetime.utcnow().isoformat()))
+            conn.commit()
+        except Exception:
+            pass
     traces = []
     for r in rows:
         series_row = {"id": r["id"], "business_id": r["business_id"], "phase": r["phase"],
@@ -1066,7 +1094,7 @@ def autofill_scan_batch(conn: sqlite3.Connection, job_id: int, batch_size: int =
         _cur_pu, _cur_dot = -1, ""
     try:
         rows_batch = conn.execute(
-            """SELECT * FROM fmcsa.leads WHERE power_units >= 15 AND (coalesce(power_units, 999999) > ? OR (coalesce(power_units, 999999) = ? AND dot_number > ?))
+            """SELECT * FROM fmcsa.leads WHERE power_units >= 10 AND (coalesce(power_units, 999999) > ? OR (coalesce(power_units, 999999) = ? AND dot_number > ?))
                ORDER BY coalesce(power_units, 999999) ASC, dot_number ASC LIMIT ?""",
             (_cur_pu, _cur_pu, _cur_dot, int(batch_size)),
         ).fetchall()
@@ -1176,7 +1204,7 @@ def autofill_commit_batch(conn: sqlite3.Connection, job_id: int, batch_size: int
     ts = datetime.now(UTC).isoformat()
     try:
         rows_batch = conn.execute(
-            """SELECT * FROM fmcsa.leads WHERE power_units >= 15 AND (coalesce(power_units, 999999) > ? OR (coalesce(power_units, 999999) = ? AND dot_number > ?))
+            """SELECT * FROM fmcsa.leads WHERE power_units >= 10 AND (coalesce(power_units, 999999) > ? OR (coalesce(power_units, 999999) = ? AND dot_number > ?))
                ORDER BY coalesce(power_units, 999999) ASC, dot_number ASC LIMIT ?""",
             (_cur_pu, _cur_pu, _cur_dot, int(batch_size)),
         ).fetchall()

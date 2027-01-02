@@ -43,7 +43,10 @@ def _fake_now(monkeypatch, ct_hhmm):
 
 
 def _settings():
-    return {"send_window_start": "07:00", "send_window_end": "19:00"}
+    # include a realistic global daily limit: parse_daily_limit's missing-key default is a
+    # conservative 20 (system-wide doctrine), which would legitimately clamp the 200-cap
+    # fixture and make the assertions test the wrong thing.
+    return {"send_window_start": "07:00", "send_window_end": "19:00", "daily_limit": "5000"}
 
 
 def test_on_pace_scale_is_one(monkeypatch):

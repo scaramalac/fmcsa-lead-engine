@@ -53,9 +53,12 @@ def record_consultation(conn, contact_email: str, appointment_ts: str, dot_numbe
     if not _parse_ts(appointment_ts):
         return {"ok": False, "error": "appointment_ts must be ISO-8601"}
     ts = now_iso()
+    # dedupe scope includes workspace (independent-audit P0): the same contact at the same
+    # time in TWO different businesses are independent appointments — cross-workspace
+    # coalescing silently dropped one tenant's consultation and its reminders.
     existing = conn.execute(
-        "SELECT id FROM consultations WHERE contact_email=? AND appointment_ts=? AND source=?",
-        (email, appointment_ts, source)).fetchone()
+        "SELECT id FROM consultations WHERE contact_email=? AND appointment_ts=? AND source=? AND workspace_id=?",
+        (email, appointment_ts, source, int(workspace_id or 1))).fetchone()
     if existing:
         return {"ok": True, "id": existing["id"], "duplicate": True}
     cur = conn.execute(

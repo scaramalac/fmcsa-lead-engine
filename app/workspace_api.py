@@ -511,8 +511,21 @@ def fill_audience(conn, campaign_id: int, workspace_id: int, min_trucks: int = 5
             supp_sql = " AND NOT EXISTS(SELECT 1 FROM suppressions s WHERE lower(s.email)=lower(l.email_address))"
         except Exception:
             pass
-        camp_row = conn.execute("SELECT sequence_id FROM campaigns WHERE id=?", (campaign_id,)).fetchone()
+        camp_row = conn.execute("SELECT sequence_id, statuses_include FROM campaigns WHERE id=?", (campaign_id,)).fetchone()
         camp_seq = int(camp_row["sequence_id"]) if camp_row and camp_row["sequence_id"] else None
+        # statuses_include is the campaign's authoritative audience contract (independent-audit
+        # P0): the fill admitted carriers of EVERY authority status even when the campaign was
+        # configured active-only — inactive/revoked/withdrawn/no-status leads enrolled and
+        # received copy written for active carriers. preview and fill must agree exactly.
+        status_sql, status_params = "", []
+        try:
+            inc = [s.strip().lower() for s in ((camp_row["statuses_include"] if camp_row else "") or "").split(",") if s.strip()]
+            if inc:
+                ph = ",".join("?" for _ in inc)
+                status_sql = " AND lower(coalesce(l.authority_status,'')) IN (" + ph + ")"
+                status_params = inc
+        except Exception:
+            status_sql, status_params = "", []
         # P17: the campaign's persisted tag spec narrows the fill — identical semantics to
         # audience_preview so what the operator previewed is what actually enrolls.
         tag_sql, tag_params = "", []
@@ -539,11 +552,11 @@ def fill_audience(conn, campaign_id: int, workspace_id: int, min_trucks: int = 5
             SELECT l.dot_number, l.email_address, l.power_units FROM fmcsa.leads l
             WHERE l.power_units >= ? AND l.email_address IS NOT NULL AND l.email_address != ''
               AND NOT EXISTS(SELECT 1 FROM enrollments e WHERE e.campaign_id=? AND e.dot_number=l.dot_number)
-            """ + supp_sql + tag_sql + """
+            """ + supp_sql + status_sql + tag_sql + """
             ORDER BY l.power_units DESC, l.dot_number ASC
             LIMIT ?
             """,
-            [int(min_trucks), campaign_id] + tag_params + [remaining],
+            [int(min_trucks), campaign_id] + status_params + tag_params + [remaining],
         ).fetchall()
         for r in rows_out:
             try:
