@@ -8944,7 +8944,7 @@ def postmaster_stats_api(request: Request):
                     except Exception:
                         verdict = "invalid"
                     probe_data = {"ts": _time.time(), "verdict": verdict}
-                    conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('postmaster_probe',?)", (json.dumps(probe_data),))
+                    conn.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('postmaster_probe',?,?)", (json.dumps(probe_data), now_iso()))
                     conn.commit()
                 if probe_data.get("verdict") == "invalid":
                     link_state = "invalid"
