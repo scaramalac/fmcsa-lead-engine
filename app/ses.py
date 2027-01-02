@@ -4969,8 +4969,17 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
             "SELECT count(*) total, sum(case when bounced_at is not null then 1 else 0 end) bnc FROM sent_messages WHERE status='sent' AND created_at>=? AND created_at<?",
             (_bstart, _bend),
         ).fetchone()
-        if today_stat and int(today_stat["total"] or 0) >= 10 and (int(today_stat["bnc"] or 0) / int(today_stat["total"])) > 0.08:
-            return {"processed": 0, "items": [], "deferred": "auto-paused: bounce rate above 8% today"}
+        # trailing 3h window, not the calendar day: a calendar-day measure deadlocks —
+        # once tripped it blocks the very sends that would dilute the ratio back under
+        # the ceiling, so one dirty tranche kills the whole day (production jan 2: 19
+        # bounces in a single morning hour paused 9+ hours of clean capacity). a trailing
+        # window keeps the protection real — sustained high bounce still pauses — but the
+        # pause expires naturally as the dirty window slides out.
+        trail_stat = conn.execute(
+            "SELECT count(*) total, sum(case when bounced_at is not null then 1 else 0 end) bnc FROM sent_messages WHERE status='sent' AND created_at >= clockts('-3 hours')",
+        ).fetchone()
+        if trail_stat and int(trail_stat["total"] or 0) >= 10 and (int(trail_stat["bnc"] or 0) / int(trail_stat["total"])) > 0.08:
+            return {"processed": 0, "items": [], "deferred": "auto-paused: bounce rate above 8% in trailing 3h"}
         rolling = conn.execute(
             "SELECT count(*) total, sum(case when bounced_at is not null then 1 else 0 end) bnc, sum(case when complained_at is not null then 1 else 0 end) cmp FROM sent_messages WHERE status='sent' AND created_at >= clockts('-7 days')",
         ).fetchone()
