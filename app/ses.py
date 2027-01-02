@@ -4626,7 +4626,13 @@ def dispatch_decision(conn, recipient: str = "", dot_number: str = "", is_first_
         # behavior identical (real clock), but tests can pin determinism at one source
         try:
             from app.clock import now_utc as _clock_now
-            when = _clock_now()
+            # now_utc() returns NAIVE UTC, but sending_policy's documented naive-input
+            # semantic is business-local wall clock (the test corpus depends on it) —
+            # passing the naive value through made production weekday/holiday evaluation
+            # wrong by the UTC offset: friday 4-5pm PT evaluated as saturday and follow-ups
+            # were refused in the last hour of every friday window. pin the correct
+            # timezone here so the policy layer's astimezone conversion is truthful.
+            when = _clock_now().replace(tzinfo=timezone.utc)
         except Exception:
             when = None
     # 1. global emergency stop — no marketing submissions from any entry point

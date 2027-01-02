@@ -54,6 +54,13 @@ def test_first_touch_blanks_click_base_even_when_caller_passes_one(env, monkeypa
 
 
 def test_followup_keeps_click_tracking(env, monkeypatch):
+    # pin the business clock to a wednesday afternoon LA — the follow-up/day-policy gate is
+    # calendar-dependent (weekend follow-ups are disabled by operator policy) and this test
+    # must not become a weekend-only failure.
+    from datetime import datetime as _dt
+    from zoneinfo import ZoneInfo as _ZI
+    import app.clock as _clock
+    monkeypatch.setattr(_clock, "clock_override", _dt(2026, 12, 30, 20, 0))  # wed noon LA
     captured = _submit(env, monkeypatch, first_touch=False,
                        click_base="https://portal.truck-provider.com/api/click/tok")
     assert captured.get("click_base") == "https://portal.truck-provider.com/api/click/tok"
