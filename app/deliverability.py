@@ -144,7 +144,10 @@ def daily_auth_check(conn, fire_alert=None):
         # google-workspace sender domains legitimately have no amazonses include — they
         # never send through SES. only SES-identity domains are held to that bar.
         is_ses_domain = bool(ses_dkim_tokens(d))
-        keys = ("spf", "dmarc") if is_ses_domain else ("dmarc",)
+        # independent-audit: DKIM health must be actionable — the wrong-target failure was
+        # recorded in the report but never surfaced in `problems`, so the daily check alerted
+        # nothing while every email failed authentication.
+        keys = ("spf", "dkim", "dmarc") if is_ses_domain else ("dmarc",)
         problems = [f"{k}={r[k]}" for k in keys if r[k] != "pass" and r[k]]
         r["problems"] = problems
         if problems and fire_alert:

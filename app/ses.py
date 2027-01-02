@@ -3817,10 +3817,19 @@ def thread_headers_for(conn: sqlite3.Connection, dot_number: str, sequence_id: A
     rfc_id = f"<{secrets.token_urlsafe(18)}@{dom}>"
     headers: dict[str, str] = {"Message-ID": rfc_id}
     if int(step_order or 0) > 1:
-        priors = conn.execute(
-            "SELECT rfc_message_id FROM sent_messages WHERE dot_number=? AND step_order<? AND status='sent' AND coalesce(rfc_message_id,'')!='' ORDER BY id",
-            (dot_number, int(step_order)),
-        ).fetchall()
+        # independent-audit: thread only within the SAME sequence — a message from an unrelated
+        # sequence (or campaign) must never anchor In-Reply-To/References; cross-sequence
+        # threading corrupts reply attribution in the recipient's mail client and ours.
+        if sequence_id:
+            priors = conn.execute(
+                "SELECT rfc_message_id FROM sent_messages WHERE dot_number=? AND sequence_id=? AND step_order<? AND status='sent' AND coalesce(rfc_message_id,'')!='' ORDER BY id",
+                (dot_number, sequence_id, int(step_order)),
+            ).fetchall()
+        else:
+            priors = conn.execute(
+                "SELECT rfc_message_id FROM sent_messages WHERE dot_number=? AND step_order<? AND status='sent' AND coalesce(rfc_message_id,'')!='' ORDER BY id",
+                (dot_number, int(step_order)),
+            ).fetchall()
         ids = [r["rfc_message_id"] for r in priors]
         if ids:
             headers["In-Reply-To"] = ids[0]
@@ -4281,7 +4290,15 @@ def execute_authorized_submission(conn, settings, client, *, recipient: str, sub
         # two concurrent workers competing for the final global slot can never both reserve it.
         # usage reconciles attempt reservations with pre-migration sent_messages rows exactly
         # once (matched by provider_message_id).
-        global_limit = parse_daily_limit(settings.get("daily_limit"))
+        # independent-audit: re-read the operator limit from the settings table INSIDE the
+        # reservation transaction — a limit lowered after claim but before handoff must stop
+        # the submission. the caller's settings snapshot is stale by construction here.
+        try:
+            _live = conn.execute("SELECT value FROM settings WHERE key='daily_limit'").fetchone()
+            _live_limit = parse_daily_limit((_live[0] if _live else None) if _live else settings.get("daily_limit"))
+        except Exception:
+            _live_limit = parse_daily_limit(settings.get("daily_limit"))
+        global_limit = min(parse_daily_limit(settings.get("daily_limit")), _live_limit)
         if global_limit <= 0:
             conn.rollback()
             raise DispatchRefused("global_cap_zero: explicit global daily limit is zero — zero authorized sends on every path")
@@ -4544,7 +4561,9 @@ def classify_send_error(error: str) -> tuple[str, bool, int]:
     # spec 02.3: errors AFTER bytes may have reached the provider are UNCERTAIN handoffs —
     # a timeout/reset mid-conversation can mean the provider accepted and the ack died.
     # these are never automatically resubmitted: they quarantine for reconciliation.
-    if any(t in e for t in ("timeout", "timed out", "connection reset", "reset by peer", "broken pipe", "eof", "incomplete")):
+    # "unexpectedly closed"/"server disconnected": the classic post-acceptance smtp death —
+    # DATA or final dot was already transmitted, ack never arrived. ambiguous = uncertain.
+    if any(t in e for t in ("timeout", "timed out", "connection reset", "reset by peer", "broken pipe", "eof", "incomplete", "unexpectedly closed", "server disconnected", "connection closed")):
         return "uncertain_handoff", False, 0
     # provably pre-submission failures (nothing reached the wire) are safe retryables
     if any(t in e for t in ("refused", "unreachable", "try again", "temporar", "421", "450", "452", "name or service", "dns")):
@@ -4673,7 +4692,9 @@ def dispatch_decision(conn, recipient: str = "", dot_number: str = "", is_first_
     if campaign_id:
         try:
             crow = conn.execute("SELECT active FROM campaigns WHERE id=?", (campaign_id,)).fetchone()
-            if crow is not None and not int(crow["active"] or 0):
+            if crow is None:
+                return {"allow": False, "rule": "campaign_missing", "reason": f"campaign {campaign_id} does not exist — nothing is eligible for it", "next_eligible": None}
+            if not int(crow["active"] or 0):
                 return {"allow": False, "rule": "campaign_paused", "reason": f"campaign {campaign_id} delivery paused", "next_eligible": None}
         except Exception:
             # eligibility data unreadable — deny rather than guess (spec 01.2)
@@ -4689,6 +4710,12 @@ def dispatch_decision(conn, recipient: str = "", dot_number: str = "", is_first_
         if lrow == "unreadable":
             return {"allow": False, "rule": "workspace_unknown", "reason": "workspace link state unreadable — fail closed", "next_eligible": None}
         if lrow is not None:
+            try:
+                lws = conn.execute("SELECT workspace_id FROM campaign_workspace_link WHERE campaign_id=?", (campaign_id,)).fetchone()
+                if lws is not None and workspace_id and int(lws["workspace_id"] or 0) != int(workspace_id):
+                    return {"allow": False, "rule": "workspace_mismatch", "reason": f"submission workspace {workspace_id} does not match campaign {campaign_id} workspace — misrouted, never send", "next_eligible": None}
+            except Exception:
+                return {"allow": False, "rule": "workspace_unknown", "reason": "workspace membership unreadable — fail closed", "next_eligible": None}
             lc = (lrow["lifecycle"] or "").strip().lower()
             if lc in ("paused", "archived", "draft"):
                 return {"allow": False, "rule": "workspace_" + lc, "reason": f"campaign {campaign_id} workspace lifecycle is {lc} — no submissions", "next_eligible": None}
@@ -4708,7 +4735,8 @@ def dispatch_decision(conn, recipient: str = "", dot_number: str = "", is_first_
             if not ok_perm:
                 return {"allow": False, "rule": "permission_ineligible", "reason": why_perm, "next_eligible": None}
         except Exception:
-            pass
+            # independent-audit: an UNREADABLE permission ledger is not consent — fail closed.
+            return {"allow": False, "rule": "permission_unknown", "reason": "permission ledger unreadable — fail closed", "next_eligible": None}
     # 4. authority reputation hold — PRIORITY SIGNAL ONLY, never a hard stop (operator
     # directive jan 1: "even when some categories are on hold (auto or manual), the full
     # daily available capacity should be used"). holds shape intake ordering in the
@@ -5164,7 +5192,32 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                 except Exception:
                     row_settings = settings  # overlay failure must never change behavior — fall back to global
                 open_now, next_open = recipient_window(row_settings, state)
-                if not open_now and next_open is not None:
+                # independent-audit: a CLOSED window must defer regardless of whether a next-open
+                # instant was computed. with recipient tz unavailable the fallback returns
+                # next_open=None and the old double condition fell through and SENT. compute the
+                # next business-window open in America/Chicago as the conservative defer target.
+                if not open_now:
+                    if next_open is None:
+                        try:
+                            from zoneinfo import ZoneInfo
+                            _ctz = ZoneInfo("America/Chicago")
+                            _sh, _sm = (int(x) for x in (row_settings.get("send_window_start") or "08:00").split(":"))
+                            from app.clock import now_utc as _nw
+                            _now_ct = _nw().replace(tzinfo=timezone.utc).astimezone(_ctz)
+                            for _off in range(0, 9):
+                                _d = _now_ct.date() + timedelta(days=_off)
+                                if (row_settings.get("send_weekdays_only") or "0") == "1" and _d.weekday() >= 5:
+                                    continue
+                                _cand = datetime(_d.year, _d.month, _d.day, _sh, _sm, tzinfo=_ctz)
+                                if _cand > _now_ct:
+                                    next_open = _cand
+                                    break
+                        except Exception:
+                            next_open = None
+                    if next_open is None:
+                        # cannot compute ANY future window — fail closed: defer one hour,
+                        # never send outside a window we cannot evaluate.
+                        next_open = now_utc().replace(tzinfo=timezone.utc) + timedelta(hours=1)
                     conn.execute(
                         "UPDATE send_queue SET status='pending',scheduled_at=?,error='',updated_at=? WHERE id=?",
                         (iso_z(next_open.astimezone(timezone.utc).replace(tzinfo=None)), now_iso(), claim["id"]),
@@ -5475,6 +5528,30 @@ def process_send_queue(max_items: int = 1) -> dict[str, Any]:
                     # acceptance evidence is now durable independently of everything below —
                     # a lock in record_accepted_send can never erase proof the provider said yes.
                 except SuppressedRecipient as supp:
+                    # independent-audit: distinguish SYSTEM-level health holds (complaint-rate
+                    # ceiling) from recipient-specific suppression. a health hold is a pause,
+                    # not a verdict on the recipient: the row HOLDS (pending, retried when the
+                    # ceiling clears), the lead is NOT withdrawn, and no open send-attempt
+                    # leaks unfinished.
+                    _sys_hold = "complaint rate at/above" in str(supp) or "auto-paused" in str(supp)
+                    if _sys_hold:
+                        ts_h = now_iso()
+                        conn.execute(
+                            "UPDATE send_attempts SET finished_at=?,outcome='not_submitted' WHERE queue_id=? AND finished_at IS NULL",
+                            (ts_h, claim["id"]),
+                        )
+                        conn.execute(
+                            "UPDATE send_queue SET status='pending',scheduled_at=substr(clockts('+3 hours'),1,19)||'Z',error=?,updated_at=? WHERE id=?",
+                            ("system health hold: " + str(supp)[:200], ts_h, claim["id"]),
+                        )
+                        conn.commit()
+                        item.update({"status": "deferred", "note": "system health hold — row held, never a contact withdrawal"})
+                        processed.append(item)
+                        continue
+                    conn.execute(
+                        "UPDATE send_attempts SET finished_at=?,outcome='not_submitted' WHERE queue_id=? AND finished_at IS NULL",
+                        (now_iso(), claim["id"]),
+                    )
                     conn.execute(
                         "UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE id=?",
                         ("suppressed at send time: " + str(supp), now_iso(), claim["id"]),
@@ -9107,7 +9184,44 @@ def process_ses_payload(conn: sqlite3.Connection, payload: dict[str, Any]) -> di
                     permission_withdraw(conn, email, "email", "spam complaint", source="recipient_complaint")
                 ts_evt = now_iso()
                 conn.execute("UPDATE send_queue SET status='cancelled',error=?,updated_at=? WHERE lower(recipient)=lower(?) AND status='pending'", (f"SES {notification_type}", ts_evt, email))
-                conn.execute("UPDATE sent_messages SET bounced_at=?, bounce_detail=? WHERE lower(recipient)=lower(?) AND status='sent' AND bounced_at IS NULL", (ts_evt, bounce_details.get(email.lower(), ""), email))
+                # independent-audit P0.2 feedback truth: attribute the event to the EXACT
+                # provider message id when present (SES includes it in mail.messageId) —
+                # the old recipient-only update rewrote EVERY prior send to that recipient,
+                # fabricating bounce history. and complaints must hit complained_at, not
+                # bounced_at — the old statement mixed both counters into bounced_at.
+                _mid = ""
+                try:
+                    _mid = str((payload.get("mail") or {}).get("messageId") or "")
+                except Exception:
+                    _mid = ""
+                _col = "complained_at" if notification_type == "Complaint" else "bounced_at"
+                _other = "bounced_at" if notification_type == "Complaint" else "complained_at"
+                if _col == "bounced_at":
+                    _set = "bounced_at=?, bounce_detail=?"
+                    _vals = (ts_evt, bounce_details.get(email.lower(), ""))
+                else:
+                    _set = "complained_at=?"
+                    _vals = (ts_evt,)
+                if _mid:
+                    _cur = conn.execute(
+                        f"UPDATE sent_messages SET {_set} WHERE provider_message_id=? AND status='sent' AND {_col} IS NULL",
+                        _vals + (_mid,),
+                    )
+                    if (_cur.rowcount or 0) == 0:
+                        # provider id not persisted on the send row (legacy/untracked sends):
+                        # fall back to the most recent unmatched send to this recipient rather
+                        # than dropping the feedback entirely.
+                        conn.execute(
+                            f"UPDATE sent_messages SET {_set} WHERE id IN (SELECT id FROM sent_messages WHERE lower(recipient)=lower(?) AND status='sent' AND {_col} IS NULL ORDER BY id DESC LIMIT 1)",
+                            _vals + (email,),
+                        )
+                else:
+                    # no message id: fall back to the single MOST RECENT unmatched send to this
+                    # recipient — never rewrite history wholesale.
+                    conn.execute(
+                        f"UPDATE sent_messages SET {_set} WHERE id IN (SELECT id FROM sent_messages WHERE lower(recipient)=lower(?) AND status='sent' AND {_col} IS NULL ORDER BY id DESC LIMIT 1)",
+                        _vals + (email,),
+                    )
     paused_domains = enforce_domain_health(conn)
     paused_statuses = enforce_status_health(conn) if permanent else []
     return {
@@ -9559,6 +9673,10 @@ def poll_sqs_messages(settings: dict[str, str], conn: sqlite3.Connection, max_ba
                 outcome = process_ses_payload(conn, payload)
                 processed += 1
                 suppressed += int(outcome.get("suppressed") or 0)
+                # independent-audit: commit BEFORE the sqs ack — deleting the message while the
+                # suppression write is still inside an open transaction means a crash after the
+                # ack permanently loses feedback truth (the event is gone AND unrecorded).
+                conn.commit()
                 sqs.delete_message(QueueUrl=queue_url, ReceiptHandle=msg["ReceiptHandle"])
             except Exception as exc:
                 errors.append(clean_aws_error(exc))
@@ -11374,6 +11492,8 @@ def ensure_campaigns_schema(conn):
         cols = [r[1] for r in conn.execute("PRAGMA table_info(campaigns)").fetchall()]
         if "stop_conditions" not in cols:
             conn.execute("ALTER TABLE campaigns ADD COLUMN stop_conditions TEXT")
+        if "statuses_include" not in cols:
+            conn.execute("ALTER TABLE campaigns ADD COLUMN statuses_include TEXT")
         # spec phase 12: historical versions — every state change snapshots the prior row.
         conn.execute("CREATE TABLE IF NOT EXISTS campaign_versions(id INTEGER PRIMARY KEY AUTOINCREMENT, campaign_id INTEGER, version INTEGER, snapshot TEXT, changed_by TEXT, change_reason TEXT, created_at TEXT)")
         conn.commit()

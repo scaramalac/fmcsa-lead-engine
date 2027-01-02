@@ -511,7 +511,12 @@ def fill_audience(conn, campaign_id: int, workspace_id: int, min_trucks: int = 5
             supp_sql = " AND NOT EXISTS(SELECT 1 FROM suppressions s WHERE lower(s.email)=lower(l.email_address))"
         except Exception:
             pass
-        camp_row = conn.execute("SELECT sequence_id, statuses_include FROM campaigns WHERE id=?", (campaign_id,)).fetchone()
+        try:
+            camp_row = conn.execute("SELECT sequence_id, statuses_include FROM campaigns WHERE id=?", (campaign_id,)).fetchone()
+        except sqlite3.OperationalError:
+            # pre-migration databases without statuses_include: no status contract exists, so
+            # no filter applies — same behavior as an empty statuses_include.
+            camp_row = conn.execute("SELECT sequence_id FROM campaigns WHERE id=?", (campaign_id,)).fetchone()
         camp_seq = int(camp_row["sequence_id"]) if camp_row and camp_row["sequence_id"] else None
         # statuses_include is the campaign's authoritative audience contract (independent-audit
         # P0): the fill admitted carriers of EVERY authority status even when the campaign was
@@ -519,7 +524,11 @@ def fill_audience(conn, campaign_id: int, workspace_id: int, min_trucks: int = 5
         # received copy written for active carriers. preview and fill must agree exactly.
         status_sql, status_params = "", []
         try:
-            inc = [s.strip().lower() for s in ((camp_row["statuses_include"] if camp_row else "") or "").split(",") if s.strip()]
+            try:
+                _si_raw = camp_row["statuses_include"] if camp_row else ""
+            except (IndexError, KeyError):
+                _si_raw = ""
+            inc = [s.strip().lower() for s in ((_si_raw or "")).split(",") if s.strip()]
             if inc:
                 ph = ",".join("?" for _ in inc)
                 status_sql = " AND lower(coalesce(l.authority_status,'')) IN (" + ph + ")"
