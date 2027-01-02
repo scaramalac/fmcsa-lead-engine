@@ -75,6 +75,10 @@ def store_refresh_token(conn, refresh_token: str) -> None:
         "INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('postmaster_refresh_token',?,?)",
         (enc_password(refresh_token), now_iso()),
     )
+    # a fresh consent invalidates any cached dead-token probe verdict — otherwise the
+    # panel keeps offering re-link for up to 6h after a successful re-consent
+    # (production jan 2: stan re-consented, stale verdict kept the button showing).
+    conn.execute("DELETE FROM settings WHERE key='postmaster_probe'")
     conn.commit()
 
 
