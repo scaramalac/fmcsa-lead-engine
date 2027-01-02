@@ -3075,7 +3075,8 @@ async function loadPostmaster() {
   try {
     const d = await fetchJson('/api/ses/postmaster-stats');
     if (!d.linked) {
-      box.innerHTML = `<p class="help-text">Not linked — one-time step: click below while logged into the Google account that verified the domains in Postmaster Tools.</p><a class="button primary" href="/auth/postmaster/start">Link Google Postmaster</a>`;
+      const dead = d.link_state === 'invalid';
+      box.innerHTML = `<p class="help-text">${dead ? 'The stored Google consent has expired or been revoked — re-link below while logged into the Google account that verified the domains in Postmaster Tools.' : 'Not linked — one-time step: click below while logged into the Google account that verified the domains in Postmaster Tools.'}</p><a class="button primary" href="/auth/postmaster/start">${dead ? 'Re-link Google Postmaster' : 'Link Google Postmaster'}</a>`;
       return;
     }
     if (!d.rows || !d.rows.length) {

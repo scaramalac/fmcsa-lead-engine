@@ -8910,7 +8910,42 @@ def postmaster_stats_api(request: Request):
             "SELECT domain, date, spam_rate, reputation, spf, dkim, dmarc, encryption FROM postmaster_stats ORDER BY date DESC, domain LIMIT 200"
         ).fetchall()
         linked = bool(conn.execute("SELECT 1 FROM settings WHERE key='postmaster_refresh_token'").fetchone())
-        return {"linked": linked, "rows": [dict(r) for r in rows]}
+        # honest link state: a stored token that fails to refresh is NOT a link — it's a dead
+        # credential. probe once per 6h (cached in settings) so the panel can offer re-consent
+        # instead of a false "Linked" badge (production jan 1: token present since dec 12,
+        # refresh returning 400 the whole time, panel showing linked).
+        link_state = "none"
+        if linked:
+            link_state = "linked"
+            try:
+                import time as _time
+                probed = conn.execute("SELECT value FROM settings WHERE key='postmaster_probe'").fetchone()
+                probe_data = {}
+                if probed:
+                    try:
+                        import json as _json
+                        probe_data = _json.loads(probed[0] or "{}")
+                    except Exception:
+                        probe_data = {}
+                if _time.time() - float(probe_data.get("ts") or 0) > 21600:
+                    from app.postmaster import get_refresh_token, _access_token
+                    tok = get_refresh_token(conn)
+                    verdict = "linked"
+                    try:
+                        _access_token(tok)
+                    except Exception:
+                        verdict = "invalid"
+                    probe_data = {"ts": _time.time(), "verdict": verdict}
+                    conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('postmaster_probe',?)", (json.dumps(probe_data),))
+                    conn.commit()
+                if probe_data.get("verdict") == "invalid":
+                    link_state = "invalid"
+            except Exception:
+                pass
+        out = {"linked": linked and link_state == "linked", "link_state": link_state, "rows": [dict(r) for r in rows]}
+        if link_state in ("none", "invalid"):
+            out["consent_url"] = "/auth/postmaster/start"
+        return out
     except Exception as exc:
         return {"linked": False, "rows": [], "error": str(exc)[:100]}
     finally:
