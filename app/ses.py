@@ -2286,6 +2286,58 @@ def account_throttled(conn: sqlite3.Connection, account_id: int) -> bool:
     return False
 
 
+def intraday_pace_state(conn: sqlite3.Connection, settings: dict[str, str]) -> dict:
+    """Operator directive (jan 1): the full daily capacity must go out even when hours are
+    missed — missed volume redistributes into the remaining window. Returns the even-pace
+    deficit and a batch scale factor: 1.0 on-pace, up to 4x when heavily behind. Never below
+    1 — idle capacity is the enemy, not early sends."""
+    try:
+        accounts = rows(conn, "SELECT * FROM sender_accounts WHERE enabled=1")
+    except Exception:
+        accounts = []
+    if not accounts:
+        return {"deficit": 0.0, "scale": 1.0}
+    ws = (settings.get("send_window_start") or "").strip()
+    we = (settings.get("send_window_end") or "").strip()
+    if not ws or not we:
+        return {"deficit": 0.0, "scale": 1.0}
+    try:
+        sh, sm = (int(x) for x in ws.split(":"))
+        eh, em = (int(x) for x in we.split(":"))
+    except Exception:
+        return {"deficit": 0.0, "scale": 1.0}
+    end_min = eh * 60 + em
+    start_min = sh * 60 + sm
+    if end_min <= start_min:
+        return {"deficit": 0.0, "scale": 1.0}
+    from app.clock import now_utc
+    try:
+        from zoneinfo import ZoneInfo
+        now = now_utc().replace(tzinfo=timezone.utc).astimezone(ZoneInfo("America/Chicago"))
+    except Exception:
+        return {"deficit": 0.0, "scale": 1.0}
+    cur_min = now.hour * 60 + now.minute + now.second / 60.0
+    if cur_min <= start_min or cur_min >= end_min:
+        return {"deficit": 0.0, "scale": 1.0}
+    cap = sum(effective_daily_cap(dict(a)) for a in accounts)
+    if cap <= 0:
+        return {"deficit": 0.0, "scale": 1.0}
+    try:
+        sent = sum(account_sent_today(conn, int(a["id"])) for a in accounts)
+    except Exception:
+        return {"deficit": 0.0, "scale": 1.0}
+    frac = (cur_min - start_min) / (end_min - start_min)
+    expected = cap * frac
+    deficit = max(0.0, expected - sent)
+    remaining_frac = max(0.02, 1.0 - frac)
+    # rate the rest of the window must run at, relative to even pace, for the FULL daily
+    # capacity to be used by window close. bounded at 4x: beyond that, the per-hour burst
+    # itself becomes a spam signal and the residual rolls to tomorrow's intake instead.
+    required_ratio = ((cap - sent) / remaining_frac) / cap if cap else 1.0
+    scale = min(4.0, max(1.0, required_ratio))
+    return {"deficit": deficit, "scale": scale, "cap": cap, "sent": sent, "frac": frac}
+
+
 def pick_sender_account(conn: sqlite3.Connection, settings: dict[str, str], slack: int = 0) -> sqlite3.Row | None:
     ensure_sender_accounts(conn, settings)
     accounts = rows(conn, "SELECT * FROM sender_accounts WHERE enabled=1 ORDER BY id")
@@ -8157,12 +8209,27 @@ async def staggered_sender_loop() -> None:
         print(f"WORKER ERROR [{task}]: {type(exc).__name__}: {str(exc)[:200]}", flush=True)
 
     while True:
+        # operator directive (jan 1): missed hours redistribute into the remaining window —
+        # scale enqueue + dispatch batches by the intraday pace deficit so the full daily
+        # capacity goes out even when the morning stalls. scale is 1.0 on-pace, up to 4x.
         try:
-            await asyncio.to_thread(enqueue_due_funnel_steps, 12)
+            def _pace():
+                c = connect()
+                try:
+                    return intraday_pace_state(c, ses_settings(c))
+                finally:
+                    c.close()
+            _pace_state = await asyncio.to_thread(_pace)
+        except Exception as exc:
+            _log_worker_error("intraday_pace_state", exc)
+            _pace_state = {"scale": 1.0}
+        _pscale = max(1.0, min(4.0, float((_pace_state or {}).get("scale") or 1.0)))
+        try:
+            await asyncio.to_thread(enqueue_due_funnel_steps, int(round(12 * _pscale)))
         except Exception as exc:
             _log_worker_error("enqueue_due_funnel_steps", exc)
         try:
-            await asyncio.to_thread(enqueue_due_enrollment_steps, 40)
+            await asyncio.to_thread(enqueue_due_enrollment_steps, int(round(40 * _pscale)))
         except Exception as exc:
             _log_worker_error("enqueue_due_enrollment_steps", exc)
         try:
@@ -8181,7 +8248,7 @@ async def staggered_sender_loop() -> None:
         except Exception as exc:
             _log_worker_error("recover_orphaned_processing", exc)
         try:
-            await asyncio.to_thread(process_send_queue, 12)
+            await asyncio.to_thread(process_send_queue, int(round(12 * _pscale)))
         except Exception as exc:
             _log_worker_error("process_send_queue", exc)
         if time.time() - _last_imap_poll > 60:
